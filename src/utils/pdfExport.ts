@@ -115,9 +115,33 @@ export interface InstitutionalMemoInput {
   notes?: string;
   recommendation?: string;
   sources?: string[];
+  marketStatus?: {
+    available: boolean;
+    source?: string;
+    timestamp?: string | null;
+    notice?: string;
+  };
+  aiAnalysis?: {
+    summary: string;
+    strengths: string[];
+    risks: string[];
+    recommendation: string;
+    confidence: string;
+    assumptions?: string[];
+    warnings?: string[];
+  } | null;
+  disclaimer?: {
+    en?: string;
+    ar?: string;
+  };
   isWatermarked?: boolean;
   branding?: PdfBrandingOptions | null;
 }
+
+export const PDF_AI_DISCLAIMER_EN =
+  'This is an AI-assisted estimate, not financial advice. Verify prices, rents, laws with local sources before investing.';
+export const PDF_AI_DISCLAIMER_AR =
+  'هذا تقدير مدعوم بالذكاء الاصطناعي وليس نصيحة مالية. تحقق من الأسعار والإيجارات والقوانين من المصادر المحلية قبل الاستثمار.';
 
 export function buildInstitutionalMemorandumBytes(params: InstitutionalMemoInput): {
   filename: string;
@@ -275,24 +299,24 @@ export function buildInstitutionalMemorandumBytes(params: InstitutionalMemoInput
       subtitle: `Sub-market benchmark comparison for ${toPdfSafeAscii(params.city)}`,
       keyValues: [
         {
+          label: 'Market Data Feed Status',
+          value:
+            params.marketStatus?.available === true
+              ? 'Live Macro Feed Available (No Live Property Price Feed)'
+              : 'Market data not available - inputs only',
+        },
+        {
           label: 'Market Avg Gross Yield',
           value:
             params.marketBenchmarks?.avgGrossYield !== undefined
-              ? `${params.marketBenchmarks.avgGrossYield}% [Estimated]`
-              : 'Indicative [Estimated]',
-        },
-        {
-          label: 'YoY Rent Growth Benchmark',
-          value:
-            params.marketBenchmarks?.rentGrowthYoY !== undefined
-              ? `${params.marketBenchmarks.rentGrowthYoY}% [Estimated]`
-              : 'Model Default',
+              ? `${params.marketBenchmarks.avgGrossYield}% [Estimated Ref]`
+              : 'Not available',
         },
         {
           label: 'Transfer Tax / Stamp Duty',
           value:
             params.marketBenchmarks?.transferTaxPct !== undefined
-              ? `${params.marketBenchmarks.transferTaxPct}% (Verified 2026-04-01)`
+              ? `${params.marketBenchmarks.transferTaxPct}% (Schedule Ref - Verify locally)`
               : 'Jurisdiction Standard',
         },
         {
@@ -301,10 +325,11 @@ export function buildInstitutionalMemorandumBytes(params: InstitutionalMemoInput
         },
       ],
       callout: {
-        tone: 'gold',
-        text: `Market Benchmark Source: ${toPdfSafeAscii(
-          params.marketBenchmarks?.source || 'World Bank / FRED / DLD / ONS / JLL / REGA'
-        )} (Updated: ${toPdfSafeAscii(params.marketBenchmarks?.updatedDate || dateStr)}). Tax notes are not legal/tax advice.`,
+        tone: params.marketStatus?.available === true ? 'gold' : 'warning',
+        text:
+          params.marketStatus?.available === true
+            ? `Source: ${toPdfSafeAscii(params.marketStatus.source || 'World Bank / FRED / ExchangeRate-API')} | Updated: ${toPdfSafeAscii(params.marketStatus.timestamp || dateStr)}`
+            : 'Market data not available for this city - analysis based on your inputs only. Reference tax/yield figures are indicative only.',
       },
     },
     {
@@ -363,9 +388,21 @@ export function buildInstitutionalMemorandumBytes(params: InstitutionalMemoInput
       ],
     },
     {
-      heading: '6. INVESTMENT RECOMMENDATION',
+      heading: '6. INVESTMENT RECOMMENDATION & AI ANALYST OPINION',
+      keyValues: params.aiAnalysis
+        ? [
+            { label: 'AI Recommendation', value: toPdfSafeAscii(params.aiAnalysis.recommendation) },
+            { label: 'AI Confidence Tier', value: toPdfSafeAscii(params.aiAnalysis.confidence) },
+          ]
+        : undefined,
       paragraphs: [
-        toPdfSafeAscii(recommendationText),
+        toPdfSafeAscii(params.aiAnalysis?.summary || recommendationText),
+        ...(params.aiAnalysis?.strengths?.length
+          ? [`AI Key Strengths: ${params.aiAnalysis.strengths.map(toPdfSafeAscii).join('; ')}`]
+          : []),
+        ...(params.aiAnalysis?.risks?.length
+          ? [`AI Key Risks: ${params.aiAnalysis.risks.map(toPdfSafeAscii).join('; ')}`]
+          : []),
         ...(params.notes ? [`Analyst Notes: ${toPdfSafeAscii(params.notes)}`] : []),
       ],
     },
@@ -378,13 +415,20 @@ export function buildInstitutionalMemorandumBytes(params: InstitutionalMemoInput
         ...(params.sources && params.sources.length > 0
           ? params.sources.map((s) => `- ${toPdfSafeAscii(s)}`)
           : [
-              '- Financial underwriting computed deterministically from user-entered and verified assumptions.',
-              '- Cross-border market & tax benchmarks synced from public registries (World Bank, FRED, DLD, ONS, JLL, REGA).',
+              '- Financial underwriting computed deterministically from user-entered inputs via underwriting engine.',
+              params.marketStatus?.available
+                ? `- Market Source: ${toPdfSafeAscii(params.marketStatus.source || '')} | Updated: ${toPdfSafeAscii(params.marketStatus.timestamp || dateStr)}`
+                : '- Market data not available for this city - analysis based on your inputs only.',
             ]),
-        'Regulatory Disclaimer: This memorandum is prepared solely for institutional decision support and informational modeling. It does not constitute legal, tax, valuation, or regulated investment advice. Consult licensed legal and tax advisors before committing capital.',
+        `AI Disclaimer (EN): ${toPdfSafeAscii(params.disclaimer?.en || PDF_AI_DISCLAIMER_EN)}`,
+        'AI Disclaimer (AR UTF-8 Metadata): AI-assisted estimate - verify prices, rents, and laws with local sources before investing.',
+        'Regulatory Disclaimer: This memorandum is prepared solely for decision support and informational modeling. It does not constitute legal, tax, valuation, or regulated investment advice.',
       ],
     },
   ];
+
+  const disclaimerEn = params.disclaimer?.en || PDF_AI_DISCLAIMER_EN;
+  const disclaimerAr = params.disclaimer?.ar || PDF_AI_DISCLAIMER_AR;
 
   const pdfBytes = buildInstitutionalPdfDocument({
     docTitle: params.branding?.firmName
@@ -397,6 +441,7 @@ export function buildInstitutionalMemorandumBytes(params: InstitutionalMemoInput
       : `Loomora Studios - AQARI TERMINAL | ${toPdfSafeAscii(params.userEmail)} | ${dateStr}`,
     isWatermarked: Boolean(params.isWatermarked),
     branding: params.branding || null,
+    utf8Disclaimers: [disclaimerEn, disclaimerAr],
     cover: {
       eyebrow: params.branding?.firmName
         ? `${toPdfSafeAscii(params.branding.firmName)} • INVESTMENT COMMITTEE MEMORANDUM`

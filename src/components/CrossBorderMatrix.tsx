@@ -84,7 +84,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
               <TableHead className="py-4 px-5 text-[11px]">Capital Gains Tax</TableHead>
               <TableHead className="py-4 px-5 text-[11px]">Golden Visa Tier</TableHead>
               <TableHead className="py-4 px-5 text-[11px]">Rental YoY</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Source &amp; Verified</TableHead>
+              <TableHead className="py-4 px-5 text-[11px]">Source &amp; Reference</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody className="divide-y divide-white/[0.05] text-zinc-300">
@@ -163,7 +163,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                       {row.taxSource || row.source || 'Official Registry'}
                     </div>
                     <div className="text-zinc-500">
-                      Updated: {updatedDate} • Tax verified: {taxVerified}
+                      Updated: {updatedDate} • Schedule Ref: {taxVerified}
                     </div>
                   </TableCell>
                 </TableRow>
@@ -187,7 +187,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
 
         <div className="px-5 py-3 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span>
-            Official Tax/Visa Sources: Oman MoHUP, Dubai DLD/FTA, Saudi REGA/ZATCA, IRS/Florida/NYS, UK HMRC, Singapore IRAS (Verified 2026-04-01).
+            Reference Tax/Visa Schedules: Oman MoHUP, Dubai DLD/FTA, Saudi REGA/ZATCA, IRS/Florida/NYS, UK HMRC, Singapore IRAS (Ref 2026-04-01 — Verify locally).
           </span>
           <span className="font-bold text-amber-300 shrink-0">
             Not legal/tax advice. Verify rates with licensed local counsel.

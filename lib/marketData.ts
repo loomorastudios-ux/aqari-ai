@@ -1,4 +1,5 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+import { getRedisClient, isRedisConfigured } from './serverStore';
 
 export interface LiveMarketCity {
   city: string;
@@ -50,10 +51,51 @@ export interface LiveMarketResponse {
   stale: boolean;
 }
 
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+export interface MarketDataPayload {
+  inflationPct: number | null;
+  inflationYear: string | null;
+  us10yYieldPct: number | null;
+  us2yYieldPct: number | null;
+  fxRateToUSD: number | null;
+  currencyCode: string | null;
+  liveMacroSources: string[];
+  propertyFeedAvailable: false;
+}
+
+export interface MarketDataResult {
+  available: boolean;
+  source: string;
+  timestamp: string | null;
+  cached?: boolean;
+  city: string;
+  country: string;
+  notice: string;
+  data: MarketDataPayload | null;
+}
+
+export const MARKET_CACHE_TTL_SECONDS = 24 * 60 * 60; // 24 hours
+export const MARKET_CACHE_TTL_MS = MARKET_CACHE_TTL_SECONDS * 1000;
+const CACHE_TTL_MS = MARKET_CACHE_TTL_MS;
+
 let cachedMarketResponse: LiveMarketResponse | null = null;
 let cachedAt = 0;
 
+const memoryCityMarketCache = new Map<string, { expiresAt: number; value: MarketDataResult }>();
+
+const TRACKED_MACRO_CITY_MAP: Record<
+  string,
+  { city: string; country: string; countryIso3: string; currencyCode: string }
+> = {
+  muscat: { city: 'Muscat', country: 'Oman', countryIso3: 'OMN', currencyCode: 'OMR' },
+  dubai: { city: 'Dubai', country: 'UAE', countryIso3: 'ARE', currencyCode: 'AED' },
+  riyadh: { city: 'Riyadh', country: 'Saudi Arabia', countryIso3: 'SAU', currencyCode: 'SAR' },
+  miami: { city: 'Miami', country: 'United States', countryIso3: 'USA', currencyCode: 'USD' },
+  london: { city: 'London', country: 'United Kingdom', countryIso3: 'GBR', currencyCode: 'GBP' },
+  'new york': { city: 'New York', country: 'United States', countryIso3: 'USA', currencyCode: 'USD' },
+  singapore: { city: 'Singapore', country: 'Singapore', countryIso3: 'SGP', currencyCode: 'SGD' },
+};
+
+// Static reference schedules used only as [Estimated] baseline UI comparison rows (NOT live property feeds)
 const OFFICIAL_CITIES = [
   {
     city: 'Muscat',
@@ -68,8 +110,8 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '0% (Tax-Free)',
     golden_visa_tier: '$650K',
     rental_yoy: 7.2,
-    benchmark_label: 'ITC Cap Rate 8.4%',
-    source: 'Savills Oman (Q1 2026)',
+    benchmark_label: 'ITC Ref 8.4% [Est.]',
+    source: 'Savills Oman Ref (Q1 2026, Static)',
   },
   {
     city: 'Dubai',
@@ -84,8 +126,8 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '0% (Tax-Free)',
     golden_visa_tier: '$545K',
     rental_yoy: 11.5,
-    benchmark_label: 'DLD Index 184.2 pts',
-    source: 'Dubai Land Department (DLD Q1 2026)',
+    benchmark_label: 'DLD Ref 184.2 pts [Est.]',
+    source: 'Dubai DLD Ref (Q1 2026, Static)',
   },
   {
     city: 'Riyadh',
@@ -100,8 +142,8 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '0% for Individuals',
     golden_visa_tier: '$1.06M',
     rental_yoy: 14.8,
-    benchmark_label: 'KAFD Rental +380 bps',
-    source: 'JLL Riyadh (Q1 2026)',
+    benchmark_label: 'KAFD Ref +380 bps [Est.]',
+    source: 'JLL Riyadh Ref (Q1 2026, Static)',
   },
   {
     city: 'Miami',
@@ -116,8 +158,8 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '15%-20% Fed / 0% FL State',
     golden_visa_tier: '$800K',
     rental_yoy: 6.4,
-    benchmark_label: 'Brickell Gross 6.7%',
-    source: 'Miami Realtors / FRED',
+    benchmark_label: 'Brickell Ref 6.7% [Est.]',
+    source: 'Miami Realtors / FRED Ref (Static)',
   },
   {
     city: 'London',
@@ -132,8 +174,8 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '18%-28% Non-Resident',
     golden_visa_tier: 'None',
     rental_yoy: 5.8,
-    benchmark_label: 'UK HPI 20.8x P/E',
-    source: 'ONS UK House Price Index',
+    benchmark_label: 'UK HPI Ref 20.8x P/E [Est.]',
+    source: 'ONS UK HPI Ref (Static)',
   },
   {
     city: 'New York',
@@ -148,8 +190,8 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '20% Fed + NY State',
     golden_visa_tier: '$800K',
     rental_yoy: 4.9,
-    benchmark_label: 'Tribeca 4.6% Gross',
-    source: 'StreetEasy Manhattan Index',
+    benchmark_label: 'Tribeca Ref 4.6% [Est.]',
+    source: 'StreetEasy Ref (Static)',
   },
   {
     city: 'Singapore',
@@ -165,7 +207,7 @@ const OFFICIAL_CITIES = [
     golden_visa_tier: '$7.5M',
     rental_yoy: 3.5,
     benchmark_label: 'Foreign ABSD 60%',
-    source: 'IRAS Singapore',
+    source: 'IRAS Singapore Schedule (Static)',
   },
 ];
 
@@ -243,6 +285,161 @@ async function fetchExchangeRates(): Promise<Record<string, number> | null> {
   }
 }
 
+function normalizeMarketCacheKey(city: string, country?: string): string {
+  const c1 = String(city || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
+  const c2 = String(country || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_');
+  return `aqari:market_cache:v1:${c1 || 'unknown'}:${c2 || 'any'}`;
+}
+
+async function readMarketCityCache(redisKey: string): Promise<MarketDataResult | null> {
+  if (isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      const raw = await redis.get<string>(redisKey);
+      if (raw) {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && typeof parsed === 'object' && typeof parsed.available === 'boolean') {
+          return { ...(parsed as MarketDataResult), cached: true };
+        }
+      }
+    } catch {
+      // Fall through to memory cache check cleanly
+    }
+  }
+  const mem = memoryCityMarketCache.get(redisKey);
+  if (mem && mem.expiresAt > Date.now()) {
+    return { ...mem.value, cached: true };
+  }
+  return null;
+}
+
+async function writeMarketCityCache(redisKey: string, value: MarketDataResult): Promise<void> {
+  const stored: MarketDataResult = { ...value, cached: false };
+  memoryCityMarketCache.set(redisKey, {
+    expiresAt: Date.now() + MARKET_CACHE_TTL_MS,
+    value: stored,
+  });
+  if (isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      await redis.set(redisKey, JSON.stringify(stored), { ex: MARKET_CACHE_TTL_SECONDS });
+    } catch {
+      // Non-fatal cache write failure
+    }
+  }
+}
+
+/**
+ * Honest city-level market data lookup with 24-hour Redis cache.
+ * - Only returns real live macro/FX feeds from World Bank / FRED / ExchangeRate-API when available for tracked markets.
+ * - NEVER returns hardcoded fake property prices/yields or invented city metrics.
+ * - If unavailable, returns { available: false, source: 'none', timestamp: null, data: null }.
+ */
+export async function getMarketData(
+  city: string,
+  country?: string,
+  options?: {
+    forceRefresh?: boolean;
+    disableLiveFetch?: boolean;
+  }
+): Promise<MarketDataResult> {
+  const cleanCity = String(city || '').trim() || 'Unknown';
+  const cleanCountry = String(country || '').trim() || 'Unknown';
+  const cacheKey = normalizeMarketCacheKey(cleanCity, cleanCountry);
+
+  if (!options?.forceRefresh) {
+    const cached = await readMarketCityCache(cacheKey);
+    if (cached) {
+      console.log(`[MARKET_CACHE_HIT] key=${cacheKey} available=${cached.available}`);
+      return cached;
+    }
+  }
+
+  console.log(`[MARKET_CACHE_MISS] key=${cacheKey}`);
+
+  const unavailableResult: MarketDataResult = {
+    available: false,
+    source: 'none',
+    timestamp: null,
+    cached: false,
+    city: cleanCity,
+    country: cleanCountry,
+    notice: 'Market data not available for this city - analysis based on your inputs only',
+    data: null,
+  };
+
+  const disableFetch =
+    Boolean(options?.disableLiveFetch) ||
+    process.env.AQARI_DISABLE_LIVE_MARKET_FETCH === 'true';
+
+  const tracked = TRACKED_MACRO_CITY_MAP[cleanCity.toLowerCase()];
+  if (!tracked || disableFetch) {
+    await writeMarketCityCache(cacheKey, unavailableResult);
+    return unavailableResult;
+  }
+
+  const [wbRes, dgs10Res, dgs2Res, fxRes] = await Promise.allSettled([
+    fetchWorldBankInflation(),
+    fetchFredSeriesLatest('DGS10'),
+    fetchFredSeriesLatest('DGS2'),
+    fetchExchangeRates(),
+  ]);
+
+  const inflationMap = wbRes.status === 'fulfilled' ? wbRes.value : {};
+  const wbEntry = inflationMap[tracked.countryIso3];
+  const dgs10 = dgs10Res.status === 'fulfilled' ? dgs10Res.value : null;
+  const dgs2 = dgs2Res.status === 'fulfilled' ? dgs2Res.value : null;
+  const fxRates = fxRes.status === 'fulfilled' ? fxRes.value : null;
+  const fxVal =
+    fxRates && typeof fxRates[tracked.currencyCode] === 'number'
+      ? fxRates[tracked.currencyCode]
+      : tracked.currencyCode === 'USD' && fxRates
+      ? 1
+      : null;
+
+  const liveSources: string[] = [];
+  if (wbEntry) liveSources.push(`World Bank CPI (${tracked.countryIso3})`);
+  if (dgs10 !== null || dgs2 !== null) liveSources.push('FRED US Treasury');
+  if (fxVal !== null) liveSources.push('ExchangeRate-API');
+
+  if (liveSources.length === 0) {
+    await writeMarketCityCache(cacheKey, unavailableResult);
+    return unavailableResult;
+  }
+
+  const nowIso = new Date().toISOString();
+  const sourceLabel = `${liveSources.join(' + ')} (Macro only; no live local property price/rent feed)`;
+
+  const realResult: MarketDataResult = {
+    available: true,
+    source: sourceLabel,
+    timestamp: nowIso,
+    cached: false,
+    city: tracked.city,
+    country: cleanCountry !== 'Unknown' ? cleanCountry : tracked.country,
+    notice: `Source: ${sourceLabel} | Updated: ${nowIso}`,
+    data: {
+      inflationPct: wbEntry ? wbEntry.value : null,
+      inflationYear: wbEntry ? wbEntry.year : null,
+      us10yYieldPct: dgs10,
+      us2yYieldPct: dgs2,
+      fxRateToUSD: fxVal,
+      currencyCode: tracked.currencyCode,
+      liveMacroSources: liveSources,
+      propertyFeedAvailable: false,
+    },
+  };
+
+  await writeMarketCityCache(cacheKey, realResult);
+  return realResult;
+}
+
 function buildResponse(params: {
   now: number;
   inflation: Record<string, { value: number; year: string }>;
@@ -299,11 +496,11 @@ function buildResponse(params: {
       us_10y_yield: params.dgs10,
       dubai_dld_index: 184.2,
     },
-    sources: ['World Bank', 'FRED', 'ExchangeRate-API', 'DLD', 'ONS', 'JLL', 'Savills', 'IRAS', 'StreetEasy'],
+    sources: ['World Bank (Live Macro)', 'FRED (Live Rates)', 'ExchangeRate-API (Live FX)', 'City Property Yields: [Estimated Static Reference]'],
     last_updated: params.now,
     last_synced_iso: iso,
     last_synced_display: display,
-    cache_ttl_hours: 6,
+    cache_ttl_hours: 24,
     stale: params.stale,
   };
 }
@@ -340,6 +537,24 @@ export async function getLiveMarketDataWithCache(forceRefresh = false): Promise<
   const now = Date.now();
   if (!forceRefresh && cachedMarketResponse && now - cachedAt < CACHE_TTL_MS) {
     return cachedMarketResponse;
+  }
+
+  const redisGlobalKey = 'aqari:market_cache:v1:global_live_response';
+  if (!forceRefresh && isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      const raw = await redis.get<string>(redisGlobalKey);
+      if (raw) {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && Array.isArray(parsed.cities) && parsed.cities.length > 0) {
+          cachedMarketResponse = parsed as LiveMarketResponse;
+          cachedAt = Number(parsed.last_updated || now);
+          return cachedMarketResponse;
+        }
+      }
+    } catch {
+      // Ignore Redis cache error and fetch live macro
+    }
   }
 
   const [wbRes, dgs10Res, dgs2Res, fxRes] = await Promise.allSettled([
@@ -393,5 +608,35 @@ export async function getLiveMarketDataWithCache(forceRefresh = false): Promise<
 
   cachedMarketResponse = built;
   cachedAt = now;
+
+  if (anySuccess && isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      await redis.set(redisGlobalKey, JSON.stringify(built), { ex: MARKET_CACHE_TTL_SECONDS });
+    } catch {
+      // Ignore cache error
+    }
+  }
+
   return built;
 }
+
+export async function clearMarketDataCache(city?: string, country?: string): Promise<void> {
+  cachedMarketResponse = null;
+  cachedAt = 0;
+  memoryCityMarketCache.clear();
+  if (isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      const keysToDelete = ['aqari:market_cache:v1:global_live_response'];
+      if (city) {
+        keysToDelete.push(normalizeMarketCacheKey(city, country));
+      }
+      await Promise.all(keysToDelete.map((k) => redis.del(k).catch(() => 0)));
+    } catch {
+      // Ignore cache clear failure
+    }
+  }
+}
+
+

@@ -341,6 +341,36 @@ export interface LastResultsData {
       monteCarlo: any | null;
     };
     created_at: string;
+    marketData?: {
+      available: boolean;
+      source: string;
+      timestamp: string | null;
+      cached?: boolean;
+      notice: string;
+      data: any;
+    };
+    aiAnalysis?: {
+      summary: string;
+      strengths: string[];
+      risks: string[];
+      recommendation: 'BUY' | 'HOLD' | 'AVOID' | 'NEEDS_REVIEW';
+      confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+      assumptions: string[];
+      warnings: string[];
+    };
+    aiError?: string | null;
+    aiMeta?: {
+      status: string;
+      error?: string | null;
+      model?: string;
+      temperature?: number;
+      maxTokens?: number;
+      marketDataAvailable?: boolean;
+    };
+    disclaimer?: {
+      en: string;
+      ar: string;
+    };
   } | null;
   deal_finder?: {
     inputs: {

@@ -75,6 +75,15 @@ import {
   computePortfolioAggregation,
   type UnderwritingInputs,
 } from '../lib/underwriting';
+import { getMarketData } from '../lib/marketData';
+import {
+  AI_MODEL,
+  AI_TEMPERATURE,
+  AI_MAX_OUTPUT_TOKENS,
+  AI_DISCLAIMER_EN,
+  AI_DISCLAIMER_AR,
+  generateValidatedPropertyAnalysis,
+} from '../lib/ai';
 
 // =========================================================================
 // 1. INLINED PLANS & TIER MAPPING
@@ -1301,6 +1310,11 @@ interface PersistedLastResults {
     cityData?: any;
     results: Record<string, any>;
     created_at: string;
+    marketData?: any;
+    aiAnalysis?: any;
+    aiError?: string | null;
+    aiMeta?: any;
+    disclaimer?: any;
   } | null;
   deal_finder?: {
     inputs: {
@@ -6113,7 +6127,7 @@ export default async function handler(req: any, res: any) {
           return res.status(401).json({ error: 'Authentication required to run underwriting analysis' });
         }
 
-        const rl = await checkRateLimit(`analyze:${email}`, 20, 60 * 1000);
+        const rl = await checkRateLimit(`analyze:${email}`, 10, 60 * 60 * 1000);
         if (!rl.allowed) {
           return res.status(429).json({
             error: 'too many requests',
@@ -6430,6 +6444,50 @@ export default async function handler(req: any, res: any) {
           monteCarlo,
         };
 
+        const marketData = await getMarketData(city, cityEntry.country, {
+          forceRefresh: body.refreshMarket === true,
+          disableLiveFetch: body.disableLiveMarket === true,
+        });
+
+        const aiRun = await generateValidatedPropertyAnalysis({
+          propertyTitle,
+          city,
+          country: cityEntry.country,
+          inputs: uwInputs,
+          underwriting: uw,
+          marketData,
+          timestamp: analyzedAt,
+          disableCache: body.refreshAi === true,
+        });
+
+        const marketPayload = {
+          available: marketData.available,
+          source: marketData.source,
+          timestamp: marketData.timestamp,
+          cached: Boolean(marketData.cached),
+          notice: marketData.available
+            ? `Source: ${marketData.source} | Updated: ${marketData.timestamp}`
+            : 'Market data not available for this city - analysis based on your inputs only',
+          data: marketData.data,
+        };
+        const aiPayload = aiRun.ok ? aiRun.analysis : aiRun.fallback;
+        const aiError = aiRun.ok ? null : aiRun.error || 'AI validation failed';
+        const aiFallback = aiRun.ok ? null : aiRun.fallback;
+        const aiMeta = {
+          status: aiRun.ok ? 'validated' : 'fallback',
+          error: aiError,
+          reason: aiRun.ok ? null : aiRun.reason || null,
+          model: AI_MODEL,
+          temperature: AI_TEMPERATURE,
+          maxTokens: AI_MAX_OUTPUT_TOKENS,
+          cached: Boolean(aiRun.cached),
+          marketDataAvailable: marketData.available,
+        };
+        const disclaimerPayload = {
+          en: AI_DISCLAIMER_EN,
+          ar: AI_DISCLAIMER_AR,
+        };
+
         const updatedUser = await recordUserAnalysis(
           userRecord,
           {
@@ -6449,6 +6507,11 @@ export default async function handler(req: any, res: any) {
                 cityData: cityEntry,
                 results: analysisResultPayload,
                 created_at: analyzedAt,
+                marketData: marketPayload,
+                aiAnalysis: aiPayload,
+                aiError,
+                aiMeta,
+                disclaimer: disclaimerPayload,
               },
             },
           },
@@ -6466,6 +6529,12 @@ export default async function handler(req: any, res: any) {
           cityData: cityEntry,
           result: analysisResultPayload,
           results: analysisResultPayload,
+          marketData: marketPayload,
+          aiAnalysis: aiPayload,
+          aiError,
+          fallback: aiFallback,
+          aiMeta,
+          disclaimer: disclaimerPayload,
           last_results: updatedUser.last_results || {},
           analyses_left: nextLock.analysesLeft,
           analyses_total: nextLicense.analysesLimit,
@@ -7882,11 +7951,7 @@ export default async function handler(req: any, res: any) {
         const budgetFmt = `$${Math.round(budget).toLocaleString('en-US')}`;
         const estAnnualIncomeUSD = Math.round(budget * (cityAvgCapRate / 100));
         const estMonthlyIncomeUSD = Math.round(estAnnualIncomeUSD / 12);
-        const citySeed = cityEntry.city
-          .split('')
-          .reduce((acc, ch, i) => acc + ch.charCodeAt(0) * (i + 5), 0);
-        const rentGrowth12M = Number((2.0 + ((citySeed % 30) / 10)).toFixed(1));
-        const priceGrowth12M = Number((3.0 + (((citySeed * 3 + 7) % 40) / 10)).toFixed(1));
+        const advisorMarket = await getMarketData(cityEntry.city, cityEntry.country);
 
         const recommendation: 'Buy' | 'Hold' | 'Wait' =
           cityAvgCapRate >= 6.0 && cityEntry.taxRate <= 8
@@ -7900,10 +7965,15 @@ export default async function handler(req: any, res: any) {
 
         const headline = `${recommendation} stance on ${cityEntry.city}, ${cityEntry.country} for ${budgetFmt}: benchmark ${cityAvgCapRate}% cap rate implies ~$${estAnnualIncomeUSD.toLocaleString('en-US')}/yr unlevered NOI.`;
 
+        const macroLine =
+          advisorMarket.available && advisorMarket.data
+            ? `Macro Context (${advisorMarket.source}, Updated ${advisorMarket.timestamp || 'N/A'}): Inflation CPI ${advisorMarket.data.inflationPct !== null ? `${advisorMarket.data.inflationPct}%` : 'Data not available'}, US 10Y Treasury ${advisorMarket.data.us10yYieldPct !== null ? `${advisorMarket.data.us10yYieldPct}%` : 'Data not available'}. Live street-level rent/price growth: Data not available${wantsAppreciation ? ' — verify local comps directly.' : '.'}`
+            : `Market data unavailable for ${cityEntry.city}: live rent growth and price appreciation data are not available — analysis based on your inputs and reference cap rate schedule only.`;
+
         const reasoning: string[] = [
-          `Market Yield Benchmark: ${cityEntry.city} delivers an institutional average Cap Rate of ${cityAvgCapRate}%, translating a ${budgetFmt} deployment into ~$${estAnnualIncomeUSD.toLocaleString('en-US')}/yr (~$${estMonthlyIncomeUSD.toLocaleString('en-US')}/mo) unlevered net income.`,
-          `Growth & Income Trajectory: Baseline projections indicate +${rentGrowth12M}% 12-month rent growth and +${priceGrowth12M}% capital appreciation${wantsAppreciation ? ', prioritizing total return over immediate cash yield.' : '.'}`,
-          `Jurisdiction & Residency Fit: ${cityEntry.country} applies a ${cityEntry.taxRate}% transfer/acquisition tax with policy guidance "${cityEntry.visaNote}" relevant to your ${budgetFmt} ticket size.`,
+          `Reference Yield Benchmark (Static Schedule): ${cityEntry.city} reference Cap Rate is ${cityAvgCapRate}%, translating a ${budgetFmt} deployment into ~$${estAnnualIncomeUSD.toLocaleString('en-US')}/yr (~$${estMonthlyIncomeUSD.toLocaleString('en-US')}/mo) unlevered net income.`,
+          macroLine,
+          `Jurisdiction & Residency Fit: ${cityEntry.country} reference schedule lists ${cityEntry.taxRate}% transfer/acquisition tax with policy guidance "${cityEntry.visaNote}" relevant to your ${budgetFmt} ticket size.`,
         ];
         if (secondaryCity) {
           const secCap = Number(secondaryCity.avgCapRate.toFixed(2));
@@ -7918,9 +7988,10 @@ export default async function handler(req: any, res: any) {
         }
 
         const riskFactors: string[] = [
+          ...(advisorMarket.available ? [] : ['Market data unavailable — Confidence: LOW.']),
           `Rate & Financing Risk: A +200bps interest rate shock can compress leveraged Cash-on-Cash returns if debt-to-value exceeds 70% in ${cityEntry.city}.`,
           `Friction & Regulatory Costs: Factor ${cityEntry.taxRate}% transfer tax, local HOA/service charges, and closing legal fees (~1.5%) into total ${budgetFmt} cash required.`,
-          `Vacancy & Liquidity Exposure: Unbudgeted lease-up gaps beyond 4-6 weeks reduce realized yield below the ${cityAvgCapRate}% ${cityEntry.city} benchmark.`,
+          `Vacancy & Liquidity Exposure: Unbudgeted lease-up gaps beyond 4-6 weeks reduce realized yield below the ${cityAvgCapRate}% ${cityEntry.city} reference schedule.`,
         ];
 
         const nextSteps: string[] = [
@@ -7932,8 +8003,7 @@ export default async function handler(req: any, res: any) {
         ];
 
         const advisorCreatedAt = new Date().toISOString();
-        const disclaimer =
-          'Institutional AI Advisor - Educational analysis based on market averages - Not financial advice';
+        const disclaimer = `${AI_DISCLAIMER_EN} | ${AI_DISCLAIMER_AR}`;
 
         const result = {
           id: `adv_${Date.now()}`,
@@ -7947,6 +8017,12 @@ export default async function handler(req: any, res: any) {
           estAnnualIncomeUSD,
           estMonthlyIncomeUSD,
           recommendation,
+          confidence: advisorMarket.available ? 'MEDIUM' : 'LOW',
+          marketData: {
+            available: advisorMarket.available,
+            source: advisorMarket.source,
+            timestamp: advisorMarket.timestamp,
+          },
           headline,
           reasoning,
           riskFactors,
@@ -10188,55 +10264,26 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const hashSeed = `${resolvedCity}:${resolvedCountry}`
-          .split('')
-          .reduce((acc, ch) => acc + ch.charCodeAt(0) * 17, 0);
-        const isGCC = /oman|saudi|united arab emirates|uae|qatar|bahrain|kuwait/i.test(resolvedCountry);
-        const basePriceSqMUSD = isGCC ? 1850 + (hashSeed % 2200) : 2600 + (hashSeed % 6800);
-        const grossYield = Number(
-          (isGCC ? 6.8 + (hashSeed % 24) / 10 : 4.6 + (hashSeed % 28) / 10).toFixed(1)
-        );
-        const priceUSD = Math.round((basePriceSqMUSD * 140) / 1000) * 1000;
-        const rentUSD = Math.round((priceUSD * (grossYield / 100)) / 12);
+        const cityMarket = await getMarketData(resolvedCity, resolvedCountry, {
+          disableLiveFetch: body.disableLiveMarket === true,
+        });
 
         const cityCard: CustomCityRecord = {
           id: `custom_${resolvedCity.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
           city: resolvedCity,
           country: resolvedCountry,
-          estimatedAvgPriceUSD: priceUSD,
-          estimatedAvgRentUSD: rentUSD,
-          grossYield,
-          source: 'OpenStreetMap Nominatim + AQARI Regional Yield Model (Estimated)',
+          estimatedAvgPriceUSD: 0,
+          estimatedAvgRentUSD: 0,
+          grossYield: 0,
+          source: cityMarket.available
+            ? cityMarket.source
+            : 'OpenStreetMap Nominatim (Market data not available - enter property price and rent manually)',
           isEstimated: true,
           addedAt: Date.now(),
         };
 
-        const cityCharge = await chargeCreditsAtomically(userRecord, 1);
-        if (!cityCharge.ok) {
-          return res.status(cityCharge.status).json({
-            ...cityCharge.payload,
-            plan: license.planKey,
-            displayName: license.displayName,
-          });
-        }
-
-        const afterCreditUser = await recordUserAnalysis(
-          userRecord,
-          {
-            property: `${resolvedCity} Prime Residential`,
-            city: resolvedCity,
-            priceUSD,
-            capRate: Number((grossYield * 0.85).toFixed(2)),
-            cashOnCash: Number((grossYield * 0.92).toFixed(2)),
-            resultSummary: `Custom City Benchmark: ${grossYield}% Gross`,
-          },
-          undefined,
-          1,
-          { preDecrementedRemaining: cityCharge.remaining }
-        );
-
-        const existingCities = Array.isArray(afterCreditUser.custom_cities)
-          ? afterCreditUser.custom_cities
+        const existingCities = Array.isArray(userRecord.custom_cities)
+          ? userRecord.custom_cities
           : [];
         const dedupedCities: CustomCityRecord[] = [
           cityCard,
@@ -10253,9 +10300,14 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({
           success: true,
           cityCard,
+          marketData: cityMarket,
+          available: cityMarket.available,
           coordinates: { lat: resolvedLat, lon: resolvedLon },
           isEstimated: true,
           source: cityCard.source,
+          notice: cityMarket.available
+            ? cityMarket.notice
+            : 'Market data not available for this city - analysis based on your inputs only',
           custom_cities: savedUser.custom_cities || [],
           analyses_left: nextLicense.analysesLeft,
           analyses_total: nextLicense.analysesLimit,
@@ -10910,11 +10962,13 @@ export default async function handler(req: any, res: any) {
         });
 
         const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: AI_MODEL,
           contents: { parts },
           config: {
             systemInstruction:
               'You are an institutional real estate underwriting extraction analyst. Never hallucinate numbers. Distinguish strictly between explicitly extracted figures vs AI visual estimates vs missing fields.',
+            temperature: AI_TEMPERATURE,
+            maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -11483,7 +11537,7 @@ export default async function handler(req: any, res: any) {
 
         if (studioAi) {
           const resp = await studioAi.models.generateContent({
-            model: 'gemini-4-hydrogen',
+            model: AI_MODEL,
             contents: `Write institutional real estate marketing & underwriting prose in English for:
 - Title: ${title}
 - Location: ${areaDistrict}, ${city}, ${country}
@@ -11500,6 +11554,8 @@ STRICT GUARDRAILS:
 3. NEVER claim or promise guaranteed returns.
 4. If Mode is VIRTUAL CONCEPT, state clearly inside the description: "Virtual Concept - Not a real listing."`,
             config: {
+              temperature: AI_TEMPERATURE,
+              maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
               responseMimeType: 'application/json',
               responseSchema: {
                 type: Type.OBJECT,
@@ -11926,11 +11982,13 @@ Return JSON with:
         });
 
         const resp = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: AI_MODEL,
           contents: { parts },
           config: {
             systemInstruction:
               'You are a sovereign real estate legal & financial auditor. Flag every discrepancy and missing document strictly with exact source citations.',
+            temperature: AI_TEMPERATURE,
+            maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -12137,7 +12195,7 @@ Return JSON with:
             goldenVisaUSD: stats.goldenVisaUSD,
             riskScore,
             liquidityScore,
-            taxSource: `${stats.source} (Verified 2026-04-01)`,
+            taxSource: `${stats.source} (Schedule Ref 2026-04-01)`,
           };
         });
 

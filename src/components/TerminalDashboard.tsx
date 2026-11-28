@@ -959,6 +959,38 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         methodology: string;
       };
     } | null;
+    marketData?: {
+      available: boolean;
+      source: string;
+      timestamp: string | null;
+      cached?: boolean;
+      notice?: string;
+      data?: Record<string, unknown> | null;
+    };
+    aiAnalysis?: {
+      summary: string;
+      strengths: string[];
+      risks: string[];
+      recommendation: 'BUY' | 'HOLD' | 'AVOID' | 'NEEDS_REVIEW' | string;
+      confidence: 'HIGH' | 'MEDIUM' | 'LOW' | string;
+      assumptions?: string[];
+      warnings?: string[];
+    } | null;
+    aiError?: string | null;
+    aiMeta?: {
+      status: string;
+      error?: string | null;
+      reason?: string | null;
+      model?: string;
+      temperature?: number;
+      maxTokens?: number;
+      cached?: boolean;
+      marketDataAvailable?: boolean;
+    } | null;
+    disclaimer?: {
+      en?: string;
+      ar?: string;
+    };
   } | null>(null);
   const [monteCarloResult, setMonteCarloResult] = useState<{
     cycles: number;
@@ -1301,6 +1333,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
             noExitValue: Boolean(inp.noExitValue),
           },
           ...lr.analysis.results,
+          marketData: lr.analysis.marketData,
+          aiAnalysis: lr.analysis.aiAnalysis ?? null,
+          aiError: lr.analysis.aiError ?? null,
+          aiMeta: lr.analysis.aiMeta ?? null,
+          disclaimer: lr.analysis.disclaimer,
         });
         setMonteCarloResult(lr.analysis.results.monteCarlo || null);
         setStressTestActive(Boolean(lr.analysis.results.monteCarlo));
@@ -3362,6 +3399,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
             noExitValue,
           },
           ...data.result,
+          marketData: data.marketData,
+          aiAnalysis: data.aiAnalysis ?? data.fallback ?? null,
+          aiError: data.aiError ?? null,
+          aiMeta: data.aiMeta ?? null,
+          disclaimer: data.disclaimer,
         });
         setMonteCarloResult(data.result.monteCarlo || null);
         setStressTestActive(Boolean(data.result.monteCarlo));
@@ -3804,9 +3846,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         transferTaxPct: cityBench?.transferTaxPct,
         capitalGainsTax: cityBench?.capitalGainsTax,
         rentGrowthYoY: cityBench?.rentalGrowthYoY,
-        source: cityBench?.source || 'World Bank / FRED / DLD / ONS / JLL / REGA',
-        updatedDate: cityBench?.updatedDate || '2026-04-01',
+        source: r.marketData?.available
+          ? r.marketData.source
+          : cityBench?.source || 'Static Reference Schedule (Not Live)',
+        updatedDate: r.marketData?.timestamp || cityBench?.updatedDate || 'Not live',
       },
+      marketStatus: r.marketData,
+      aiAnalysis: r.aiAnalysis ?? null,
+      disclaimer: r.disclaimer,
       monteCarlo: mc || null,
       assumptions: r.assumptions,
       warnings: r.warnings || [],
@@ -4747,7 +4794,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               {/* Presets & Add Your City */}
               <div className="glass-panel p-5 sm:p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm font-mono text-zinc-300">
-                  <span>Quick Load Verified Sovereign Listing:</span>
+                  <span>Quick Load Sovereign Reference Listing:</span>
                   <span className="text-[#D4AF37] font-bold">7 Prime Global Assets</span>
                 </div>
 
@@ -5636,7 +5683,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
                           : 'text-amber-400 bg-amber-500/10 border-amber-500/20'
                       }`}>
-                        {hasRunAnalysis && runResult ? 'VERIFIED RUN' : 'AWAITING RUN'}
+                        {hasRunAnalysis && runResult ? 'SERVER RUN' : 'AWAITING RUN'}
                       </span>
                       {hasRunAnalysis && runResult && (
                         <button
@@ -5922,6 +5969,96 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           </div>
                         );
                       })()}
+
+                      {/* Honest Market Data Status + AI Analyst Opinion + Bilingual Disclaimer */}
+                      <div className="space-y-3 pt-1">
+                        <div className="p-3 rounded-xl bg-white/[0.025] border border-white/10 text-[11px] font-mono space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-zinc-400 uppercase font-semibold">Market Data Status</span>
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                runResult.marketData?.available
+                                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                              }`}
+                            >
+                              {runResult.marketData?.available ? 'LIVE MACRO' : 'INPUTS ONLY'}
+                            </span>
+                          </div>
+                          {runResult.marketData?.available ? (
+                            <div className="text-zinc-300 leading-relaxed">
+                              Source: {runResult.marketData.source} | Updated: {runResult.marketData.timestamp || 'N/A'}
+                              {runResult.marketData.cached ? ' (24h Cache)' : ''}
+                            </div>
+                          ) : (
+                            <div className="text-amber-300 leading-relaxed">
+                              Market data not available for this city - analysis based on your inputs only
+                            </div>
+                          )}
+                        </div>
+
+                        {runResult.aiAnalysis && (
+                          <div className="p-3 rounded-xl bg-white/[0.025] border border-[#D4AF37]/25 text-[11px] font-mono space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[#D4AF37] uppercase font-bold">AI Analyst Opinion</span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded bg-white/[0.06] border border-white/15 text-white font-bold text-[10px]">
+                                  {runResult.aiAnalysis.recommendation}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                    runResult.aiAnalysis.confidence === 'HIGH'
+                                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                      : runResult.aiAnalysis.confidence === 'MEDIUM'
+                                      ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
+                                      : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                                  }`}
+                                >
+                                  Confidence: {runResult.aiAnalysis.confidence}
+                                </span>
+                              </div>
+                            </div>
+                            <p className="text-zinc-200 leading-relaxed">{runResult.aiAnalysis.summary}</p>
+                            {runResult.aiError && (
+                              <div className="text-amber-300 text-[10px]">
+                                Note: {runResult.aiError} (showing calculated metrics &amp; safe fallback)
+                              </div>
+                            )}
+                            {Array.isArray(runResult.aiAnalysis.warnings) && runResult.aiAnalysis.warnings.length > 0 && (
+                              <div className="space-y-0.5 text-amber-300 text-[10px]">
+                                {runResult.aiAnalysis.warnings.map((w, idx) => (
+                                  <div key={idx}>• {w}</div>
+                                ))}
+                              </div>
+                            )}
+                            {Array.isArray(runResult.aiAnalysis.strengths) && runResult.aiAnalysis.strengths.length > 0 && (
+                              <div className="space-y-0.5 text-emerald-300 text-[10px]">
+                                {runResult.aiAnalysis.strengths.slice(0, 3).map((s, idx) => (
+                                  <div key={idx}>+ {s}</div>
+                                ))}
+                              </div>
+                            )}
+                            {Array.isArray(runResult.aiAnalysis.risks) && runResult.aiAnalysis.risks.length > 0 && (
+                              <div className="space-y-0.5 text-rose-300 text-[10px]">
+                                {runResult.aiAnalysis.risks.slice(0, 3).map((rItem, idx) => (
+                                  <div key={idx}>- {rItem}</div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="p-3 rounded-xl bg-amber-500/[0.08] border border-amber-500/25 text-[10px] font-mono text-amber-200 space-y-1 leading-relaxed">
+                          <div>
+                            {runResult.disclaimer?.en ||
+                              'This is an AI-assisted estimate, not financial advice. Verify prices, rents, laws with local sources before investing.'}
+                          </div>
+                          <div dir="rtl" className="text-amber-100">
+                            {runResult.disclaimer?.ar ||
+                              'هذا تقدير مدعوم بالذكاء الاصطناعي وليس نصيحة مالية. تحقق من الأسعار والإيجارات والقوانين من المصادر المحلية قبل الاستثمار.'}
+                          </div>
+                        </div>
+                      </div>
 
                       {/* PDF Memorandum / Mobile PDF Screen Preview & Binary Download */}
                       <div className="pt-2 space-y-2">
@@ -8091,7 +8228,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-200 space-y-1">
                     <div>{ddResult.disclaimer}</div>
                     <div className="text-[11px] text-amber-300 font-bold">
-                      Source: Official Land Registry &amp; Tax Schedule ({ddResult.country}) • Verified: 2026-04-01 • Not legal/tax advice.
+                      Source: Official Land Registry &amp; Tax Schedule ({ddResult.country}) • Schedule Ref: 2026-04-01 • Not legal/tax advice.
                     </div>
                   </div>
                 </FadeInCard>
@@ -9481,7 +9618,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         <th className="py-3.5 px-4 font-semibold">Transfer Tax</th>
                         <th className="py-3.5 px-4 font-semibold">Capital Gains Tax</th>
                         <th className="py-3.5 px-4 font-semibold">Golden Visa</th>
-                        <th className="py-3.5 px-4 font-semibold">Source &amp; Tax Verified</th>
+                        <th className="py-3.5 px-4 font-semibold">Source &amp; Reference</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/[0.04]">
@@ -9518,7 +9655,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               {row.taxSource || row.source || 'Official Registry'}
                             </div>
                             <div className="text-zinc-500">
-                              Updated: {row.updatedDate || '2026-04-01'} • Verified: {row.taxVerifiedDate || '2026-04-01'}
+                              Updated: {row.updatedDate || '2026-04-01'} • Schedule Ref: {row.taxVerifiedDate || '2026-04-01'}
                             </div>
                           </td>
                         </tr>
@@ -9527,7 +9664,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </table>
                 </div>
                 <div className="px-4 py-2.5 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200 flex flex-wrap items-center justify-between gap-2">
-                  <span>Official Tax &amp; Registry Sources: MoHUP Oman, DLD/FTA, REGA/ZATCA, IRS, HMRC, IRAS (Verified 2026-04-01).</span>
+                  <span>Reference Tax &amp; Registry Schedules: MoHUP Oman, DLD/FTA, REGA/ZATCA, IRS, HMRC, IRAS (Ref 2026-04-01 — Verify locally).</span>
                   <span className="font-bold text-amber-300">Not legal/tax advice. Verify with licensed counsel.</span>
                 </div>
                 {!canFullMatrix && (

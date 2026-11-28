@@ -4270,5 +4270,322 @@ test('Step 3.12 — Parity across Dashboard engine, /api/app?action=run-analysis
   );
 });
 
+test('Phase 8 — Honest Market Data, Anti-Hallucination AI Validation, 24h Cache, Rate Limit 10/h, No GEMINI in src/, & Bilingual Disclaimers', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { getMarketData, clearMarketDataCache } = await import('../lib/marketData');
+  const {
+    AI_TEMPERATURE,
+    AI_MAX_OUTPUT_TOKENS,
+    AI_SYSTEM_PROMPT,
+    AI_DISCLAIMER_EN,
+    AI_DISCLAIMER_AR,
+    validateAiAnalysisOutput,
+    generateValidatedPropertyAnalysis,
+    setAiTestGenerator,
+    clearAiTestCache,
+  } = await import('../lib/ai');
+  const { buildInstitutionalMemorandumBytes, PDF_AI_DISCLAIMER_EN, PDF_AI_DISCLAIMER_AR } =
+    await import('../src/utils/pdfExport');
+
+  // 1. Prompt parameters & anti-hallucination directives
+  assert.equal(AI_TEMPERATURE, 0.2, 'AI temperature must be 0.2');
+  assert.ok(AI_MAX_OUTPUT_TOKENS <= 1000 && AI_MAX_OUTPUT_TOKENS > 0, 'maxOutputTokens must be <= 1000');
+  assert.ok(AI_SYSTEM_PROMPT.includes('NEVER invent prices'), 'Prompt must include NEVER invent prices');
+  assert.ok(AI_SYSTEM_PROMPT.includes('Data not available'), 'Prompt must instruct saying Data not available');
+  assert.ok(AI_SYSTEM_PROMPT.includes('Market data unavailable'), 'Prompt must enforce Market data unavailable warning');
+
+  // 2. No GEMINI in src/ (server-only SDK & key)
+  const srcRoot = path.resolve(process.cwd(), 'src');
+  const walkFiles = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkFiles(full));
+      else out.push(full);
+    }
+    return out;
+  };
+  const geminiMatches: string[] = [];
+  for (const file of walkFiles(srcRoot)) {
+    const content = fs.readFileSync(file, 'utf8');
+    if (content.includes('GEMINI')) {
+      geminiMatches.push(path.relative(process.cwd(), file));
+    }
+  }
+  assert.deepEqual(geminiMatches, [], `GEMINI must not appear anywhere in src/: found ${geminiMatches.join(', ')}`);
+
+  // 3. Honest Market Data when unavailable + 24h Redis caching when live
+  await clearMarketDataCache('Atlantis City', 'Utopia');
+  const unavailableRes = await getMarketData('Atlantis City', 'Utopia', {
+    disableLiveFetch: true,
+    forceRefresh: true,
+  });
+  assert.equal(unavailableRes.available, false);
+  assert.equal(unavailableRes.source, 'none');
+  assert.equal(unavailableRes.timestamp, null);
+  assert.equal(unavailableRes.data, null);
+
+  // Mock external macro APIs briefly to verify real macro parsing + 24h Redis cache hit
+  const originalFetch = globalThis.fetch;
+  let macroFetchCount = 0;
+  (globalThis as any).fetch = async (url: any, init?: any) => {
+    const s = String(url);
+    if (s.includes('worldbank.org') || s.includes('fred.stlouisfed.org') || s.includes('exchangerate-api.com')) {
+      macroFetchCount += 1;
+      if (s.includes('worldbank.org')) {
+        return {
+          ok: true,
+          json: async () => [{ page: 1 }, [{ countryiso3code: 'OMN', date: '2025', value: 2.15 }]],
+        } as any;
+      }
+      if (s.includes('fred.stlouisfed.org')) {
+        return {
+          ok: true,
+          text: async () => 'DATE,DGS10\n2026-04-01,4.25\n',
+        } as any;
+      }
+      return {
+        ok: true,
+        json: async () => ({ rates: { OMR: 0.3845 }, time_last_update_utc: '2026-04-01T00:00:00Z' }),
+      } as any;
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    await clearMarketDataCache('Muscat', 'Oman');
+    const firstMacro = await getMarketData('Muscat', 'Oman', { disableLiveFetch: false });
+    assert.equal(firstMacro.available, true);
+    assert.equal(firstMacro.cached, false);
+    assert.ok(firstMacro.data && firstMacro.data.inflationPct === 2.15);
+    assert.ok(firstMacro.data && firstMacro.data.us10yYieldPct === 4.25);
+    const fetchesAfterFirst = macroFetchCount;
+    assert.ok(fetchesAfterFirst >= 2);
+
+    const secondMacro = await getMarketData('Muscat', 'Oman', { disableLiveFetch: false });
+    assert.equal(secondMacro.available, true);
+    assert.equal(secondMacro.cached, true);
+    assert.equal(macroFetchCount, fetchesAfterFirst, 'Repeated getMarketData within 24h must hit Redis/memory cache');
+  } finally {
+    (globalThis as any).fetch = originalFetch;
+    await clearMarketDataCache('Muscat', 'Oman');
+  }
+
+  // 4. AI validation rejects >0.1% metric overrides & invalid JSON, enforces LOW confidence when market data missing
+  const uwInputs = {
+    priceUSD: 1_000_000,
+    rentUSD: 7_500,
+    downPaymentPct: 30,
+    interestRatePct: 5.5,
+    operatingExpensePct: 15,
+  };
+  const uw = calculateUnderwriting(uwInputs);
+  // Calculated capRate is 7.65%
+  const overrideJson = JSON.stringify({
+    summary: `This property achieves an extraordinary Cap Rate of 12.50% which beats expectations.`,
+    strengths: ['Good location'],
+    risks: ['Rate sensitivity'],
+    recommendation: 'BUY',
+    confidence: 'HIGH',
+    assumptions: [],
+    warnings: [],
+  });
+  const overrideCheck = validateAiAnalysisOutput(overrideJson, uw, false);
+  assert.equal(overrideCheck.ok, false);
+  assert.equal(overrideCheck.error, 'AI validation failed');
+  assert.equal(overrideCheck.fallback.recommendation, 'NEEDS_REVIEW');
+  assert.equal(overrideCheck.fallback.confidence, 'LOW');
+
+  const invalidJsonCheck = validateAiAnalysisOutput('{broken json!!!', uw, false);
+  assert.equal(invalidJsonCheck.ok, false);
+  assert.equal(invalidJsonCheck.error, 'AI validation failed');
+  assert.equal(invalidJsonCheck.fallback.summary, 'Analysis unavailable, calculated metrics only');
+
+  const validMissingMarket = validateAiAnalysisOutput(
+    JSON.stringify({
+      summary: `Based strictly on your inputs, Cap Rate is ${uw.capRate?.toFixed(2)}%.`,
+      strengths: ['Positive unlevered yield'],
+      risks: ['Interest rate exposure'],
+      recommendation: 'HOLD',
+      confidence: 'HIGH', // AI tried HIGH despite missing market data — validator must downgrade to LOW + add warning
+      assumptions: [],
+      warnings: [],
+    }),
+    uw,
+    false
+  );
+  assert.equal(validMissingMarket.ok, true);
+  if (validMissingMarket.ok) {
+    assert.equal(validMissingMarket.analysis.confidence, 'LOW');
+    assert.ok(
+      validMissingMarket.analysis.warnings.some((w) => /Market data unavailable/i.test(w)),
+      'Must inject Market data unavailable warning when marketData.available is false'
+    );
+  }
+
+  // Direct AI 24h Redis cache test
+  await clearAiTestCache();
+  let directAiCalls = 0;
+  const cachedInputRun1 = await generateValidatedPropertyAnalysis({
+    propertyTitle: 'Cache Test Tower',
+    city: 'Muscat',
+    country: 'Oman',
+    inputs: uwInputs,
+    underwriting: uw,
+    marketData: unavailableRes,
+    timestamp: new Date().toISOString(),
+    generateFn: async () => {
+      directAiCalls += 1;
+      return JSON.stringify({
+        summary: `Cap Rate is ${uw.capRate?.toFixed(2)}%.`,
+        strengths: ['Solid gross rent coverage'],
+        risks: ['No live market comps'],
+        recommendation: 'HOLD',
+        confidence: 'LOW',
+        assumptions: uw.assumptions,
+        warnings: ['Market data unavailable'],
+      });
+    },
+  });
+  assert.equal(cachedInputRun1.ok, true);
+  assert.equal(cachedInputRun1.cached, false);
+  const cachedInputRun2 = await generateValidatedPropertyAnalysis({
+    propertyTitle: 'Cache Test Tower',
+    city: 'Muscat',
+    country: 'Oman',
+    inputs: uwInputs,
+    underwriting: uw,
+    marketData: unavailableRes,
+    timestamp: new Date().toISOString(),
+    generateFn: async () => {
+      directAiCalls += 1;
+      return '{}';
+    },
+  });
+  assert.equal(cachedInputRun2.ok, true);
+  assert.equal(cachedInputRun2.cached, true);
+  assert.equal(directAiCalls, 1, 'Repeated identical AI analysis within 24h must use cached response');
+
+  // 5. End-to-end /api/app?action=analyze tests (AI override rejection, caching, 10/h rate limit) + PDF disclaimers
+  const prevDisableLive = process.env.AQARI_DISABLE_LIVE_MARKET_FETCH;
+  const prevAllowAiTest = process.env.AQARI_ALLOW_AI_TEST_OVERRIDE;
+  process.env.AQARI_DISABLE_LIVE_MARKET_FETCH = 'true';
+  process.env.AQARI_ALLOW_AI_TEST_OVERRIDE = '1';
+
+  const p8Email = `phase8_${Date.now()}@aqari.test`;
+  await seedTestStoreUser(p8Email, {
+    email: p8Email,
+    name: 'Phase8 Tester',
+    plan: 'pro',
+    analyses_total: 100,
+    analyses_left: 100,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+  const p8Cookie = await createTestSessionCookie(p8Email, 'Phase8 Tester');
+  t.after(async () => {
+    setAiTestGenerator(null);
+    await clearAiTestCache();
+    await clearMarketDataCache();
+    await deleteTestUsers(p8Email);
+    if (prevDisableLive === undefined) delete process.env.AQARI_DISABLE_LIVE_MARKET_FETCH;
+    else process.env.AQARI_DISABLE_LIVE_MARKET_FETCH = prevDisableLive;
+    if (prevAllowAiTest === undefined) delete process.env.AQARI_ALLOW_AI_TEST_OVERRIDE;
+    else process.env.AQARI_ALLOW_AI_TEST_OVERRIDE = prevAllowAiTest;
+  });
+
+  // 5a: Invalid AI JSON on /api/app?action=analyze -> aiError = "AI validation failed", safe fallback, underwriting intact
+  await clearAiTestCache();
+  setAiTestGenerator(async () => 'NOT_VALID_JSON');
+  const invalidApiRes = await invokeApi({
+    action: 'analyze',
+    headers: { cookie: p8Cookie },
+    body: {
+      propertyTitle: 'Bad AI Asset',
+      city: 'Muscat',
+      refreshAi: true,
+      ...uwInputs,
+    },
+  });
+  assert.equal(invalidApiRes.statusCode, 200);
+  assert.equal(invalidApiRes.data.marketData.available, false);
+  assert.equal(
+    invalidApiRes.data.marketData.notice,
+    'Market data not available for this city - analysis based on your inputs only'
+  );
+  assert.equal(invalidApiRes.data.aiError, 'AI validation failed');
+  assert.equal(invalidApiRes.data.fallback.recommendation, 'NEEDS_REVIEW');
+  assert.equal(invalidApiRes.data.fallback.confidence, 'LOW');
+  assert.equal(invalidApiRes.data.results.capRate, uw.capRate, 'Underwriting engine output must NEVER be altered by AI');
+  assert.equal(invalidApiRes.data.disclaimer.en, AI_DISCLAIMER_EN);
+  assert.equal(invalidApiRes.data.disclaimer.ar, AI_DISCLAIMER_AR);
+
+  // 5b: PDF includes Source/Status + Confidence + EN + AR disclaimers
+  const { pdfBytes: p8Pdf } = buildInstitutionalMemorandumBytes({
+    title: 'Bad AI Asset',
+    city: 'Muscat',
+    userEmail: p8Email,
+    planDisplay: 'PRO',
+    valuationUSD: uwInputs.priceUSD,
+    monthlyRentUSD: uwInputs.rentUSD,
+    noiUSD: uw.netOperatingIncomeUSD,
+    capRate: uw.capRate,
+    cashOnCash: uw.cashOnCash,
+    irr5Yr: uw.irr5Yr,
+    irrError: uw.irrError,
+    dscr: uw.dscr,
+    monthlyCashflowUSD: uw.monthlyCashflowUSD,
+    marketStatus: invalidApiRes.data.marketData,
+    aiAnalysis: invalidApiRes.data.aiAnalysis,
+    disclaimer: invalidApiRes.data.disclaimer,
+  });
+  const p8PdfUtf8 = Buffer.from(p8Pdf).toString('utf8');
+  assert.ok(p8PdfUtf8.includes(PDF_AI_DISCLAIMER_EN), 'PDF must contain English AI disclaimer');
+  assert.ok(p8PdfUtf8.includes(PDF_AI_DISCLAIMER_AR), 'PDF must contain Arabic AI disclaimer');
+  assert.ok(
+    p8PdfUtf8.includes('AI Confidence Tier') && p8PdfUtf8.includes('LOW'),
+    'PDF must display AI confidence tier'
+  );
+  assert.ok(p8PdfUtf8.includes('Market data not available'), 'PDF must state when market data is unavailable');
+
+  // 5c: Rate limit 10 analyses / user / hour -> 11th request returns 429 (1st already counted above)
+  setAiTestGenerator(async () =>
+    JSON.stringify({
+      summary: `Cap Rate verified at ${uw.capRate?.toFixed(2)}% on inputs.`,
+      strengths: ['Input coverage'],
+      risks: ['Market data unavailable'],
+      recommendation: 'HOLD',
+      confidence: 'LOW',
+      assumptions: uw.assumptions,
+      warnings: ['Market data unavailable'],
+    })
+  );
+  for (let i = 2; i <= 10; i++) {
+    const okRes = await invokeApi({
+      action: 'analyze',
+      headers: { cookie: p8Cookie },
+      body: {
+        propertyTitle: `Rate Limit Asset #${i}`,
+        city: 'Muscat',
+        ...uwInputs,
+      },
+    });
+    assert.equal(okRes.statusCode, 200, `Analysis request #${i} within limit should succeed`);
+  }
+  const blockedRes = await invokeApi({
+    action: 'analyze',
+    headers: { cookie: p8Cookie },
+    body: {
+      propertyTitle: 'Rate Limit Asset #11',
+      city: 'Muscat',
+      ...uwInputs,
+    },
+  });
+  assert.equal(blockedRes.statusCode, 429, '11th analyze request within 1 hour must be rate-limited with 429');
+});
+
+
 
 

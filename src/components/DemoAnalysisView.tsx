@@ -510,7 +510,7 @@ export const DemoAnalysisView: React.FC<DemoAnalysisViewProps> = ({
                 </div>
                 <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 space-y-1">
                   <div>
-                    Source: Official {demo.country} Land Registry &amp; Tax Authority • Verified: 2026-04-01 • [Estimated / Demo]
+                    Source: {demo.country} Land Registry &amp; Tax Schedule • Ref: 2026-04-01 • [Estimated / Demo]
                   </div>
                   <div className="font-bold text-amber-300">
                     Not legal/tax advice. Consult a qualified attorney and tax advisor before acquiring property.

@@ -293,7 +293,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/20 text-xs font-mono text-[#D4AF37] mb-2">
             <FileUp className="w-3.5 h-3.5" />
-            <span>ANALYZE FROM IMAGE / PDF • GEMINI MULTIMODAL</span>
+            <span>ANALYZE FROM IMAGE / PDF • MULTIMODAL DOCUMENT AI</span>
           </div>
           <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
             Analyze Property from Image or PDF

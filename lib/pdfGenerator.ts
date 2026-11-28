@@ -62,6 +62,7 @@ export interface PdfBuildOptions {
   footer: string;
   isWatermarked?: boolean;
   branding?: PdfBrandingOptions | null;
+  utf8Disclaimers?: string[];
 }
 
 export interface InstitutionalPdfKpi {
@@ -120,12 +121,39 @@ export interface InstitutionalPdfOptions {
     contactLines?: string[];
   };
   sections: InstitutionalPdfSection[];
+  utf8Disclaimers?: string[];
 }
 
-function finalizePdfFromPageStreams(pageStreams: string[]): Uint8Array {
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(str: string): number {
+  return utf8Encoder.encode(str).length;
+}
+
+function escapePdfUtf8Literal(input: string): string {
+  return String(input || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)')
+    .replace(/\r|\n/g, ' ');
+}
+
+function finalizePdfFromPageStreams(
+  pageStreams: string[],
+  utf8Disclaimers: string[] = []
+): Uint8Array {
   const objects: string[] = [];
   const pageObjNums: number[] = [];
   let nextObjNum = 5;
+
+  const cleanDisclaimers = utf8Disclaimers.map((s) => String(s || '').trim()).filter(Boolean);
+  let infoObjNum: number | null = null;
+  if (cleanDisclaimers.length > 0) {
+    infoObjNum = nextObjNum++;
+    objects[infoObjNum] = `<< /Producer (AQARI Terminal) /Subject (${escapePdfUtf8Literal(
+      cleanDisclaimers.join(' | ')
+    )}) >>`;
+  }
 
   for (let i = 0; i < pageStreams.length; i++) {
     const pageNum = nextObjNum++;
@@ -133,7 +161,7 @@ function finalizePdfFromPageStreams(pageStreams: string[]): Uint8Array {
     pageObjNums.push(pageNum);
     objects[pageNum] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>`;
     const stream = pageStreams[i];
-    objects[contentNum] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+    objects[contentNum] = `<< /Length ${utf8ByteLength(stream)} >>\nstream\n${stream}\nendstream`;
   }
 
   objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
@@ -142,25 +170,25 @@ function finalizePdfFromPageStreams(pageStreams: string[]): Uint8Array {
   objects[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>';
 
   let pdf = '%PDF-1.4\n';
+  let byteCursor = utf8ByteLength(pdf);
   const offsets: number[] = [0];
   for (let i = 1; i < nextObjNum; i++) {
-    offsets[i] = pdf.length;
-    pdf += `${i} 0 obj\n${objects[i]}\nendobj\n`;
+    offsets[i] = byteCursor;
+    const objStr = `${i} 0 obj\n${objects[i]}\nendobj\n`;
+    pdf += objStr;
+    byteCursor += utf8ByteLength(objStr);
   }
 
-  const xrefStart = pdf.length;
+  const xrefStart = byteCursor;
   pdf += `xref\n0 ${nextObjNum}\n`;
   pdf += '0000000000 65535 f \n';
   for (let i = 1; i < nextObjNum; i++) {
     pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   }
-  pdf += `trailer\n<< /Size ${nextObjNum} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+  const infoRef = infoObjNum ? ` /Info ${infoObjNum} 0 R` : '';
+  pdf += `trailer\n<< /Size ${nextObjNum} /Root 1 0 R${infoRef} >>\nstartxref\n${xrefStart}\n%%EOF\n`;
 
-  const bytes = new Uint8Array(pdf.length);
-  for (let i = 0; i < pdf.length; i++) {
-    bytes[i] = pdf.charCodeAt(i) & 0xff;
-  }
-  return bytes;
+  return utf8Encoder.encode(pdf);
 }
 
 /**
@@ -250,7 +278,7 @@ export function buildPdfDocument(opts: PdfBuildOptions): Uint8Array {
     return ops.join('\n');
   });
 
-  return finalizePdfFromPageStreams(pageStreams);
+  return finalizePdfFromPageStreams(pageStreams, opts.utf8Disclaimers);
 }
 
 /**
@@ -675,5 +703,5 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
     return footerOps.join('\n');
   });
 
-  return finalizePdfFromPageStreams(finalStreams);
+  return finalizePdfFromPageStreams(finalStreams, opts.utf8Disclaimers);
 }
