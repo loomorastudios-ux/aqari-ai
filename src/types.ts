@@ -245,6 +245,7 @@ export interface User {
 
 export interface LastResultsData {
   analysis?: {
+    analysisId?: string;
     inputs: {
       propertyTitle: string;
       city: string;

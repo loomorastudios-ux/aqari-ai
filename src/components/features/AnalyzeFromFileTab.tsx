@@ -932,7 +932,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
                     });
                   }
                 } catch {}
-                downloadInstitutionalMemorandumPdf({
+                await downloadInstitutionalMemorandumPdf({
                   title: report.inputs.propertyTitle,
                   city: report.inputs.city,
                   country: report.inputs.country,

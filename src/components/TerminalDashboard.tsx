@@ -820,6 +820,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [stressTestActive, setStressTestActive] = useState(false);
   const [analysisCreatedAt, setAnalysisCreatedAt] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<{
+    analysisId?: string;
     analyzedAt: string;
     inputs: {
       propertyTitle: string;
@@ -1307,6 +1308,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           setNoExitValue(inp.noExitValue);
         }
         setRunResult({
+          analysisId: lr.analysis.analysisId || undefined,
           analyzedAt: lr.analysis.created_at || new Date().toISOString(),
           inputs: {
             propertyTitle: String(inp.propertyTitle || 'Institutional Asset'),
@@ -3373,6 +3375,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
       if (data?.result) {
         setRunResult({
+          analysisId: data.analysisId || data.last_results?.analysis?.analysisId || undefined,
           analyzedAt: analyzedAtStr,
           inputs: data.inputs || {
             propertyTitle: propertyName,
@@ -3811,6 +3814,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       (m) => m.city.toLowerCase() === targetCity.toLowerCase()
     );
     return {
+      analysisId: r.analysisId,
+      createdAt: r.analyzedAt,
       title,
       city: targetCity,
       country: selectedCityEntry?.country || cityBench?.country || undefined,
@@ -3920,15 +3925,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ...(typeof data?.analyses_used === 'number' ? { analysesUsed: data.analyses_used } : {}),
         ...(typeof data?.pdfs_used === 'number' ? { pdfsUsed: data.pdfs_used } : {}),
       });
-      const filename = downloadInstitutionalMemorandumPdf({
+      const filename = await downloadInstitutionalMemorandumPdf({
         ...memoPayload,
         isWatermarked: Boolean(data?.isWatermarked ?? license.planKey === 'free'),
         branding: data?.branding || (canWhiteLabelReports ? user.branding || null : null),
       });
       showToast(`Downloaded Institutional Memorandum PDF: ${filename}`);
-    } catch {
-      const filename = downloadInstitutionalMemorandumPdf(memoPayload);
-      showToast(`Downloaded Institutional Memorandum PDF: ${filename}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to export PDF from server. Please try again.');
     }
   };
 

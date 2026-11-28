@@ -22,6 +22,9 @@ import {
   updateUserPartial,
   decrementCredits,
   saveAnalysis,
+  getAnalyses,
+  getRedisClient,
+  isRedisConfigured,
   getPayment,
   savePayment,
   updatePaymentStatus,
@@ -84,6 +87,13 @@ import {
   AI_DISCLAIMER_AR,
   generateValidatedPropertyAnalysis,
 } from '../lib/ai';
+import {
+  buildServerAnalysisPdfBytes,
+  buildInstitutionalMemorandumBytes,
+  buildServerMemorandumPdfBytes,
+  buildServerPropertyStudioPdfBytes,
+  buildServerWhiteGlovePdfBytes,
+} from '../lib/pdfGenerator';
 
 // =========================================================================
 // 1. INLINED PLANS & TIER MAPPING
@@ -1306,6 +1316,7 @@ interface CustomCityRecord {
 
 interface PersistedLastResults {
   analysis?: {
+    analysisId?: string;
     inputs: Record<string, any>;
     cityData?: any;
     results: Record<string, any>;
@@ -2892,7 +2903,11 @@ async function recordUserAnalysis(
   entry: Omit<ForensicAnalysisEntry, 'id' | 'timestamp'>,
   extraPatch?: Partial<ServerUserRecord>,
   creditCost = 1,
-  options?: { preDecrementedRemaining?: number }
+  options?: {
+    preDecrementedRemaining?: number;
+    analysisId?: string;
+    fullAnalysisPayload?: Record<string, any>;
+  }
 ): Promise<ServerUserRecord> {
   const user: ServerUserRecord =
     typeof userOrEmail === 'string' ? await getOrCreateServerUser(userOrEmail) : userOrEmail;
@@ -2922,8 +2937,11 @@ async function recordUserAnalysis(
       ? Math.max(0, options.preDecrementedRemaining)
       : nextPlanAnalysesLeft + nextExtraCredits;
   const successfulNum = (user.successful_analyses || 0) + 1;
+  const resolvedAnalysisId = String(
+    options?.analysisId || `ana_${now}_${Math.random().toString(36).slice(2, 6)}`
+  ).trim();
   const logEntry: ForensicAnalysisEntry = {
-    id: `ana_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    id: resolvedAnalysisId,
     timestamp: iso,
     ...entry,
   };
@@ -2937,10 +2955,23 @@ async function recordUserAnalysis(
 
   const uid = user.userId || getUserIdForEmail(user.email);
   await saveAnalysis(uid, {
+    ...(options?.fullAnalysisPayload || {}),
     ...logEntry,
+    id: resolvedAnalysisId,
     email: user.email,
     userId: uid,
   });
+  if (isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      await redis.set(
+        `aqari:analysis_owner:${resolvedAnalysisId}`,
+        JSON.stringify({ userId: uid, email: user.email })
+      );
+    } catch {
+      // Non-fatal owner index write
+    }
+  }
 
   return updateServerUser(
     user.email,
@@ -6488,6 +6519,16 @@ export default async function handler(req: any, res: any) {
           ar: AI_DISCLAIMER_AR,
         };
 
+        const analysisId = `ana_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const cityStats = getServerCityMarketStats(cityEntry);
+        const marketBenchmarksPayload = {
+          avgGrossYield: cityEntry.avgCapRate,
+          transferTaxPct: cityStats.transferTaxPct ?? cityEntry.taxRate,
+          capitalGainsTax: cityStats.capitalGainsTax,
+          source: marketPayload.available ? marketPayload.source : cityStats.source || 'Static Reference Schedule',
+          updatedDate: marketPayload.timestamp || 'Not live',
+        };
+
         const updatedUser = await recordUserAnalysis(
           userRecord,
           {
@@ -6503,6 +6544,7 @@ export default async function handler(req: any, res: any) {
             last_results: {
               ...(userRecord.last_results || {}),
               analysis: {
+                analysisId,
                 inputs: inputsPayload,
                 cityData: cityEntry,
                 results: analysisResultPayload,
@@ -6516,7 +6558,25 @@ export default async function handler(req: any, res: any) {
             },
           },
           CREDIT_COSTS['run-analysis'],
-          { preDecrementedRemaining: creditCharge.remaining }
+          {
+            preDecrementedRemaining: creditCharge.remaining,
+            analysisId,
+            fullAnalysisPayload: {
+              propertyTitle,
+              city,
+              country: cityEntry.country,
+              inputs: uwInputs,
+              underwriting: analysisResultPayload,
+              marketData: marketPayload,
+              marketBenchmarks: marketBenchmarksPayload,
+              monteCarlo,
+              aiAnalysis: aiPayload,
+              aiError,
+              aiMeta,
+              disclaimer: disclaimerPayload,
+              createdAt: analyzedAt,
+            },
+          }
         );
         const nextLicense = await computeServerLicenseStatus(updatedUser);
         const nextLock = evaluateLockState(updatedUser);
@@ -6524,6 +6584,7 @@ export default async function handler(req: any, res: any) {
 
         return res.status(200).json({
           success: true,
+          analysisId,
           analyzedAt,
           inputs: inputsPayload,
           cityData: cityEntry,
@@ -8819,6 +8880,340 @@ export default async function handler(req: any, res: any) {
           analyses_used: nextLicense.analysesUsed,
           analyses_total: nextLicense.analysesLimit,
         });
+      }
+
+      case 'exportpdf':
+      case 'export-pdf':
+      case 'generatereport':
+      case 'generate-report': {
+        if (req.method !== 'POST' && req.method !== 'GET') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const body = req.method === 'POST' ? parsedBody : {};
+        const email = (await getSessionEmailFromReq(req)) || '';
+        if (!email) {
+          return res.status(401).json({ success: false, error: 'Authentication required' });
+        }
+        const sessionUserId = getUserIdForEmail(email);
+
+        // Max 20 PDF exports / user / hour -> return 429 if exceeded
+        const pdfRl = await checkRateLimit(`exportPDF:${sessionUserId}`, 20, 60 * 60 * 1000);
+        if (!pdfRl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded: max 20 PDF exports per hour',
+            retryAfterSec: pdfRl.retryAfterSec,
+          });
+        }
+
+        const userRecord =
+          (await getUserFromDb(email)) || (await getOrCreateServerUser(email));
+        const license = await computeServerLicenseStatus(userRecord);
+        const lockState = evaluateLockState(userRecord);
+        const quotas = resolveEffectiveQuotas(userRecord);
+        const featurePlanKey = getEffectiveFeaturePlanKey(userRecord);
+
+        if (lockState.locked) {
+          return res.status(403).json({
+            success: false,
+            error: lockState.error || 'Account is currently locked',
+            locked: true,
+          });
+        }
+        if (license.isExpired) {
+          return res.status(403).json({
+            success: false,
+            error: 'Your 30-day plan expired. Buy a plan to unlock exports.',
+            code: 'LICENSE_EXPIRED',
+          });
+        }
+        if (!canUseFeature(featurePlanKey, 'pdfExport')) {
+          return res.status(403).json({
+            success: false,
+            error: getUpgradeMessage('pdfExport'),
+            code: 'FEATURE_LOCKED',
+            feature: 'pdfExport',
+          });
+        }
+
+        const branding = quotas.whiteLabelEnabled ? userRecord.branding || null : null;
+        const isWatermarked = license.planKey === 'free';
+        const reportKind = String(body?.reportKind || '').trim().toLowerCase();
+
+        if (reportKind === 'memorandum' && body?.memorandumInput && typeof body.memorandumInput === 'object') {
+          const inp = body.memorandumInput;
+          const built = buildInstitutionalMemorandumBytes({
+            ...inp,
+            userEmail: email,
+            planDisplay: license.displayName,
+            isWatermarked,
+            branding,
+          });
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="${built.filename}"`);
+          res.setHeader('Cache-Control', 'no-store, private');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          return res.status(200).send(Buffer.from(built.pdfBytes));
+        }
+
+        if (reportKind === 'summary' && body?.summaryInput && typeof body.summaryInput === 'object') {
+          const si = body.summaryInput;
+          const built = buildServerMemorandumPdfBytes({
+            title: String(si.title || 'Report'),
+            city: String(si.city || 'Global'),
+            userEmail: email,
+            planDisplay: license.displayName,
+            metricsLines: Array.isArray(si.metricsLines) ? si.metricsLines.map(String) : [],
+            notes: typeof si.notes === 'string' ? si.notes : undefined,
+            isWatermarked,
+            branding,
+          });
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="${built.filename}"`);
+          res.setHeader('Cache-Control', 'no-store, private');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          return res.status(200).send(Buffer.from(built.pdfBytes));
+        }
+
+        if (reportKind === 'studio' && body?.studioInput && typeof body.studioInput === 'object') {
+          const built = buildServerPropertyStudioPdfBytes({
+            ...body.studioInput,
+            contactEmail: email,
+            isWatermarked,
+            branding,
+          });
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="${built.filename}"`);
+          res.setHeader('Cache-Control', 'no-store, private');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          return res.status(200).send(Buffer.from(built.pdfBytes));
+        }
+
+        if (reportKind === 'whiteglove' && body?.whiteGloveInput?.deliverable) {
+          const built = buildServerWhiteGlovePdfBytes({
+            deliverable: body.whiteGloveInput.deliverable,
+            userEmail: email,
+          });
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="${built.filename}"`);
+          res.setHeader('Cache-Control', 'no-store, private');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          return res.status(200).send(Buffer.from(built.pdfBytes));
+        }
+
+        // Standard Analysis PDF Export by analysisId (server-authoritative lookup + ownership check)
+        const rawAnalysisId =
+          getQueryParam(req, url, 'analysisId') ||
+          getQueryParam(req, url, 'id') ||
+          body?.analysisId ||
+          body?.id ||
+          '';
+        const idCheck = validateSafeId(rawAnalysisId, 'analysisId');
+        if (!idCheck.ok) {
+          return res.status(400).json({
+            success: false,
+            error: idCheck.error || 'Valid analysisId is required',
+            code: 'INVALID_INPUTS',
+          });
+        }
+        const targetAnalysisId = idCheck.value;
+
+        let ownedPayload: any = null;
+        let ownedCreatedAt: string | undefined;
+        let resolvedOwnerId: string | null = null;
+
+        // 1. Check caller's stored analyses in Redis
+        const callerAnalyses = await getAnalyses(sessionUserId);
+        const directMatch = callerAnalyses.find((a) => String(a.id) === targetAnalysisId);
+        if (directMatch) {
+          resolvedOwnerId = String(directMatch.userId || directMatch.payload?.userId || sessionUserId);
+          ownedPayload = directMatch.payload;
+          ownedCreatedAt = directMatch.createdAt;
+        }
+
+        // 2. Check caller's last_results.analysis or saved_analyses matching targetAnalysisId
+        if (!ownedPayload && userRecord.last_results?.analysis?.analysisId === targetAnalysisId) {
+          const lrAna = userRecord.last_results.analysis;
+          resolvedOwnerId = sessionUserId;
+          ownedPayload = {
+            id: targetAnalysisId,
+            userId: sessionUserId,
+            email,
+            propertyTitle: lrAna.inputs?.propertyTitle,
+            city: lrAna.inputs?.city,
+            country: lrAna.inputs?.country || lrAna.cityData?.country,
+            inputs: lrAna.inputs,
+            marketData: lrAna.marketData,
+            aiAnalysis: lrAna.aiAnalysis,
+            monteCarlo: lrAna.results?.monteCarlo,
+            createdAt: lrAna.created_at,
+          };
+          ownedCreatedAt = lrAna.created_at;
+        }
+
+        if (!ownedPayload && Array.isArray(userRecord.saved_analyses)) {
+          const savedMatch = userRecord.saved_analyses.find(
+            (s: any) => String(s?.id) === targetAnalysisId
+          );
+          if (savedMatch) {
+            resolvedOwnerId = String(savedMatch.ownerId || sessionUserId);
+            if (savedMatch.ownerEmail && normalizeEmail(savedMatch.ownerEmail) !== email) {
+              return res.status(403).json({
+                success: false,
+                error: 'Forbidden: you do not own this analysis',
+                code: 'FORBIDDEN',
+              });
+            }
+            ownedPayload = {
+              id: targetAnalysisId,
+              userId: resolvedOwnerId,
+              email,
+              propertyTitle: savedMatch.property || savedMatch.propertyTitle || 'Saved Property',
+              city: savedMatch.city || 'Muscat',
+              country: savedMatch.country,
+              inputs: savedMatch.inputs || {
+                priceUSD: Number(savedMatch.price || savedMatch.priceUSD || 0),
+                rentUSD: Number(savedMatch.rent || savedMatch.rentUSD || 0),
+                downPaymentPct: Number(savedMatch.downPaymentPct ?? 30),
+                interestRatePct: Number(savedMatch.interestRatePct ?? 5.5),
+                operatingExpensePct: Number(savedMatch.operatingExpensePct ?? 15),
+              },
+              createdAt: savedMatch.date ? new Date(savedMatch.date).toISOString() : undefined,
+            };
+            ownedCreatedAt = ownedPayload.createdAt;
+          }
+        }
+
+        // 3. If not found for caller, check whether another user owns this analysisId -> 403
+        if (!ownedPayload) {
+          if (isRedisConfigured()) {
+            try {
+              const redis = getRedisClient();
+              const ownerRaw = await redis.get<string>(`aqari:analysis_owner:${targetAnalysisId}`);
+              const ownerParsed =
+                ownerRaw && typeof ownerRaw === 'string'
+                  ? JSON.parse(ownerRaw)
+                  : ownerRaw;
+              if (ownerParsed && ownerParsed.userId) {
+                if (String(ownerParsed.userId) !== sessionUserId) {
+                  return res.status(403).json({
+                    success: false,
+                    error: 'Forbidden: you do not own this analysis',
+                    code: 'FORBIDDEN',
+                  });
+                }
+              }
+            } catch {
+              // Ignore lookup parse failure
+            }
+          }
+
+          // Fallback check across stored users to prevent cross-user IDOR enumeration
+          const allUsers = await getAllServerUsersFromDb();
+          for (const other of allUsers) {
+            const otherUid = other.userId || getUserIdForEmail(other.email);
+            if (otherUid === sessionUserId) continue;
+            if (
+              other.last_results?.analysis?.analysisId === targetAnalysisId ||
+              (Array.isArray(other.analyses_log) &&
+                other.analyses_log.some((l) => String(l.id) === targetAnalysisId)) ||
+              (Array.isArray(other.saved_analyses) &&
+                other.saved_analyses.some((s: any) => String(s?.id) === targetAnalysisId))
+            ) {
+              return res.status(403).json({
+                success: false,
+                error: 'Forbidden: you do not own this analysis',
+                code: 'FORBIDDEN',
+              });
+            }
+            const otherAnalyses = await getAnalyses(otherUid);
+            if (otherAnalyses.some((a) => String(a.id) === targetAnalysisId)) {
+              return res.status(403).json({
+                success: false,
+                error: 'Forbidden: you do not own this analysis',
+                code: 'FORBIDDEN',
+              });
+            }
+          }
+
+          return res.status(404).json({
+            success: false,
+            error: 'Analysis not found',
+            code: 'NOT_FOUND',
+          });
+        }
+
+        // Strict ownership assertion (analysis.userId === sessionUserId)
+        if (resolvedOwnerId && resolvedOwnerId !== sessionUserId) {
+          return res.status(403).json({
+            success: false,
+            error: 'Forbidden: you do not own this analysis',
+            code: 'FORBIDDEN',
+          });
+        }
+
+        const storedInputs = ownedPayload?.inputs;
+        if (!storedInputs || typeof storedInputs !== 'object') {
+          return res.status(400).json({
+            success: false,
+            error: 'Stored analysis inputs are missing for server underwriting reconstruction',
+            code: 'INVALID_STORED_ANALYSIS',
+          });
+        }
+
+        const uwInputs = normalizeUnderwritingInputs(storedInputs);
+        const cityEntry =
+          findInlinedCity(String(ownedPayload.city || storedInputs.city || 'Muscat')) ||
+          findInlinedCity('Muscat')!;
+        const cityStats = getServerCityMarketStats(cityEntry);
+        const builtPdf = buildServerAnalysisPdfBytes({
+          analysisId: targetAnalysisId,
+          userEmail: email,
+          planDisplay: license.displayName,
+          createdAt: String(ownedPayload.createdAt || ownedCreatedAt || new Date().toISOString()),
+          title: String(ownedPayload.propertyTitle || ownedPayload.property || storedInputs.propertyTitle || 'Institutional Property'),
+          city: String(ownedPayload.city || cityEntry.city),
+          country: String(ownedPayload.country || cityEntry.country),
+          inputs: uwInputs,
+          aiAnalysis: ownedPayload.aiAnalysis || null,
+          marketData: ownedPayload.marketData || { available: false, source: 'none', timestamp: null },
+          monteCarlo: ownedPayload.monteCarlo || null,
+          marketBenchmarks: ownedPayload.marketBenchmarks || {
+            avgGrossYield: cityEntry.avgCapRate,
+            transferTaxPct: cityStats.transferTaxPct ?? cityEntry.taxRate,
+            capitalGainsTax: cityStats.capitalGainsTax,
+            source: cityStats.source || 'Static Reference Schedule',
+          },
+          isWatermarked,
+          branding,
+        });
+
+        const reportId = `pdf_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        const exportedAt = new Date().toISOString();
+        await saveReportFileToDb({
+          id: reportId,
+          ownerId: sessionUserId,
+          ownerEmail: email,
+          filename: builtPdf.filename,
+          format: 'pdf',
+          docType: canUseFeature(featurePlanKey, 'memorandumPdf') ? 'memorandum' : 'pdf',
+          propertyTitle: String(ownedPayload.propertyTitle || ownedPayload.property || 'Institutional Property'),
+          watermark: isWatermarked ? 'FREE TIER WATERMARK' : `Licensed to ${email}`,
+          isWatermarked,
+          branding,
+          generatedAt: exportedAt,
+        });
+        await recordUserPdfDownload(email, {
+          property: String(ownedPayload.propertyTitle || ownedPayload.property || 'Institutional Property'),
+          format: 'pdf',
+          watermark: builtPdf.filename,
+        });
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${builtPdf.filename}"`);
+        res.setHeader('Cache-Control', 'no-store, private');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.status(200).send(Buffer.from(builtPdf.pdfBytes));
       }
 
       case 'getreportfile':

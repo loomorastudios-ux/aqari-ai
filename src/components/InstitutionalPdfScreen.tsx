@@ -51,9 +51,13 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
     return val < 0 ? `-$${abs}` : `$${abs}`;
   };
 
-  const handleDownloadPdf = () => {
-    const filename = downloadInstitutionalMemorandumPdf(memo);
-    onAfterDownload?.(filename);
+  const handleDownloadPdf = async () => {
+    try {
+      const filename = await downloadInstitutionalMemorandumPdf(memo);
+      onAfterDownload?.(filename);
+    } catch {
+      // Server PDF export error
+    }
   };
 
   return (

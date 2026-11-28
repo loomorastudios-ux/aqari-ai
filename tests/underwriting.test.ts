@@ -559,7 +559,7 @@ test('Monte Carlo is a real stochastic simulation (distinct seedOffsets produce 
 });
 
 test('Institutional PDF output matches underwriting metrics & financing figures identically', async () => {
-  const { buildInstitutionalMemorandumBytes } = await import('../src/utils/pdfExport');
+  const { buildInstitutionalMemorandumBytes } = await import('../lib/pdfGenerator');
   const calc = calculateUnderwriting({
     priceUSD: 1_250_000,
     rentUSD: 9_200,
@@ -4138,7 +4138,7 @@ test('Step 3.11 — Extreme values & Equity Multiple / ROI / Appreciation: no In
 });
 
 test('Step 3.12 — Parity across Dashboard engine, /api/app?action=run-analysis, and PDF Export (+ Not available rendering)', async (t) => {
-  const { buildInstitutionalMemorandumBytes } = await import('../src/utils/pdfExport');
+  const { buildInstitutionalMemorandumBytes } = await import('../lib/pdfGenerator');
   const parityEmail = `parity_${Date.now()}@aqari.test`;
   await seedTestStoreUser(parityEmail, {
     email: parityEmail,
@@ -4286,7 +4286,7 @@ test('Phase 8 — Honest Market Data, Anti-Hallucination AI Validation, 24h Cach
     clearAiTestCache,
   } = await import('../lib/ai');
   const { buildInstitutionalMemorandumBytes, PDF_AI_DISCLAIMER_EN, PDF_AI_DISCLAIMER_AR } =
-    await import('../src/utils/pdfExport');
+    await import('../lib/pdfGenerator');
 
   // 1. Prompt parameters & anti-hallucination directives
   assert.equal(AI_TEMPERATURE, 0.2, 'AI temperature must be 0.2');
@@ -4584,6 +4584,207 @@ test('Phase 8 — Honest Market Data, Anti-Hallucination AI Validation, 24h Cach
     },
   });
   assert.equal(blockedRes.statusCode, 429, '11th analyze request within 1 hour must be rate-limited with 429');
+});
+
+test('Phase 9 — Server-Only PDF Generation, 401/403/404 Ownership, Dashboard Parity, Secret Redaction, Metadata/Disclaimers, & 20/hr Rate Limit', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { setAiTestGenerator, clearAiTestCache } = await import('../lib/ai');
+  const { clearMarketDataCache } = await import('../lib/marketData');
+  const { PDF_AI_DISCLAIMER_EN, PDF_AI_DISCLAIMER_AR, buildServerAnalysisPdfBytes } =
+    await import('../lib/pdfGenerator');
+
+  // 0. Verify src/utils/pdfExport.ts does NOT import lib/pdfGenerator or lib/underwriting or generate %PDF- in browser
+  const clientPdfCode = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/pdfExport.ts'), 'utf8');
+  assert.ok(!clientPdfCode.includes('lib/pdfGenerator'), 'Client pdfExport.ts must NOT import lib/pdfGenerator');
+  assert.ok(!clientPdfCode.includes('lib/underwriting'), 'Client pdfExport.ts must NOT import lib/underwriting');
+  assert.ok(!clientPdfCode.includes('%PDF-'), 'Client pdfExport.ts must NOT generate PDF bytes locally');
+  assert.ok(clientPdfCode.includes('/api/app?action=exportPDF'), 'Client pdfExport.ts must call /api/app?action=exportPDF');
+
+  const ts = Date.now();
+  const userAEmail = `p9_owner_${ts}@aqari.test`;
+  const userBEmail = `p9_other_${ts}@aqari.test`;
+  const userALeakedSecret = 'sk-supersecretkey1234567890';
+
+  await seedTestStoreUser(userAEmail, {
+    email: userAEmail,
+    name: 'Phase9 Owner A',
+    plan: 'pro',
+    analyses_total: 100,
+    analyses_left: 100,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+  await seedTestStoreUser(userBEmail, {
+    email: userBEmail,
+    name: 'Phase9 Other B',
+    plan: 'pro',
+    analyses_total: 100,
+    analyses_left: 100,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+
+  const cookieA = await createTestSessionCookie(userAEmail, 'Phase9 Owner A');
+  const cookieB = await createTestSessionCookie(userBEmail, 'Phase9 Other B');
+  clearAiTestCache();
+  await clearMarketDataCache('Muscat', 'Oman');
+
+  t.after(async () => {
+    setAiTestGenerator(null);
+    clearAiTestCache();
+    await deleteTestUsers(userAEmail, userBEmail);
+  });
+
+  const p9Inputs = {
+    priceUSD: 1_400_000,
+    rentUSD: 10_500,
+    downPaymentPct: 30,
+    interestRatePct: 5.5,
+    operatingExpensePct: 16,
+    vacancyRatePct: 4,
+  };
+  const expectedUw = calculateUnderwriting(p9Inputs);
+
+  setAiTestGenerator(async () =>
+    JSON.stringify({
+      summary: `Verified Cap Rate ${expectedUw.capRate?.toFixed(2)}% with ${userALeakedSecret} masked.`,
+      strengths: ['Strong debt coverage ratio'],
+      risks: ['Market data unavailable for Muscat'],
+      recommendation: 'HOLD',
+      confidence: 'LOW',
+      assumptions: expectedUw.assumptions,
+      warnings: ['Market data unavailable'],
+    })
+  );
+
+  // Create an authoritative analysis owned by User A
+  const createRes = await invokeApi({
+    action: 'run-analysis',
+    headers: { cookie: cookieA },
+    body: {
+      propertyTitle: `Phase9 Sovereign Villa ${userALeakedSecret}`,
+      city: 'Muscat',
+      ...p9Inputs,
+    },
+  });
+  assert.equal(createRes.statusCode, 200);
+  const analysisId = String(createRes.data?.analysisId || '');
+  assert.ok(analysisId.startsWith('ana_'), `run-analysis must return analysisId, got: ${analysisId}`);
+
+  // 1. Export without login -> 401
+  const noAuthRes = await invokeApi({
+    action: 'exportPDF',
+    body: { analysisId },
+  });
+  assert.equal(noAuthRes.statusCode, 401, 'exportPDF without session cookie must return 401');
+
+  // 2. Export another user's analysisId -> 403; nonexistent ID -> 404
+  const crossUserRes = await invokeApi({
+    action: 'exportPDF',
+    headers: { cookie: cookieB },
+    body: { analysisId },
+  });
+  assert.equal(crossUserRes.statusCode, 403, 'User B exporting User A analysisId must return 403');
+
+  const notFoundRes = await invokeApi({
+    action: 'exportPDF',
+    headers: { cookie: cookieB },
+    body: { analysisId: `ana_nonexistent_${ts}` },
+  });
+  assert.equal(notFoundRes.statusCode, 404, 'Unknown analysisId must return 404');
+
+  // 3. Owner export succeeds (200), matches Dashboard/underwriting math, filename & headers strict, zero secret leak
+  const exportRes = await invokeApi({
+    action: 'exportPDF',
+    headers: { cookie: cookieA },
+    body: {
+      analysisId,
+      // Attempt client-side tampering in request body — server must ignore it completely
+      capRate: 99.99,
+      noiUSD: 99999999,
+      userEmail: userBEmail,
+    },
+  });
+  assert.equal(exportRes.statusCode, 200, 'Owner exportPDF must succeed with 200');
+  assert.equal(
+    exportRes.headers['Content-Type'] ?? exportRes.headers['content-type'],
+    'application/pdf'
+  );
+  const cd = String(
+    exportRes.headers['Content-Disposition'] ?? exportRes.headers['content-disposition'] ?? ''
+  );
+  assert.ok(
+    new RegExp(`^attachment; filename="AQARI-Analysis-${analysisId}-\\d{4}-\\d{2}-\\d{2}\\.pdf"$`).test(cd),
+    `Content-Disposition must be strictly AQARI-Analysis-{id}-{YYYY-MM-DD}.pdf without email/userId, got: ${cd}`
+  );
+  assert.ok(!cd.includes('@') && !cd.includes(userAEmail), 'Filename must NOT contain email');
+
+  assert.ok(Buffer.isBuffer(exportRes.data), 'Response body must be binary PDF Buffer');
+  const pdfUtf8 = (exportRes.data as Buffer).toString('utf8');
+  assert.ok(pdfUtf8.startsWith('%PDF-1.4'), 'PDF buffer must start with %PDF-1.4');
+
+  // Check exact parity with underwriting.ts numbers (ignores tampered 99.99%)
+  assert.ok(pdfUtf8.includes(`${expectedUw.capRate!.toFixed(2)}%`), 'PDF Cap Rate must match underwriting.ts');
+  assert.ok(pdfUtf8.includes(`${expectedUw.cashOnCash!.toFixed(2)}%`), 'PDF CoC must match underwriting.ts');
+  assert.ok(pdfUtf8.includes(`${expectedUw.dscr}x`), 'PDF DSCR must match underwriting.ts');
+  assert.ok(!pdfUtf8.includes('99.99%'), 'PDF must never trust client-submitted metric overrides');
+
+  // Check required metadata, assumptions, market status, & EN+AR disclaimers
+  assert.ok(pdfUtf8.includes(analysisId), 'PDF must include Analysis ID');
+  assert.ok(pdfUtf8.includes(userAEmail), 'PDF must include Owner Email');
+  assert.ok(pdfUtf8.includes('UTC'), 'PDF must include Date & Time (UTC)');
+  assert.ok(pdfUtf8.includes('Assumption:'), 'PDF must include Assumptions');
+  assert.ok(
+    pdfUtf8.includes('Market data not available') || pdfUtf8.includes('Timestamp:'),
+    'PDF must include Market Source + Timestamp or Market data not available'
+  );
+  assert.ok(pdfUtf8.includes(PDF_AI_DISCLAIMER_EN), 'PDF must contain English disclaimer');
+  assert.ok(pdfUtf8.includes(PDF_AI_DISCLAIMER_AR), 'PDF must contain Arabic disclaimer');
+
+  // Check no secrets or other users' data leaked into PDF
+  assert.ok(!pdfUtf8.includes(userALeakedSecret), 'Secret token pattern must be redacted from PDF');
+  assert.ok(!pdfUtf8.includes(userBEmail), 'Other user email must NOT appear in Owner A PDF');
+
+  // Direct unit check on buildServerAnalysisPdfBytes with live marketData Source + Timestamp
+  const liveBuilt = buildServerAnalysisPdfBytes({
+    analysisId: 'ana_live_unit',
+    userEmail: userAEmail,
+    planDisplay: 'PRO',
+    title: 'Live Source Tower',
+    city: 'Muscat',
+    inputs: p9Inputs,
+    marketData: {
+      available: true,
+      source: 'World Bank / FRED / ExchangeRate-API',
+      timestamp: '2026-11-28T00:00:00Z',
+    },
+  });
+  const livePdfText = Buffer.from(liveBuilt.pdfBytes).toString('utf8');
+  assert.ok(
+    livePdfText.includes('World Bank / FRED / ExchangeRate-API') && livePdfText.includes('2026-11-28T00:00:00Z'),
+    'PDF must display Source + Timestamp when marketData is available'
+  );
+
+  // 4. Rate limit: 20 PDF exports / user / hour -> 21st request returns 429 (1st already counted above)
+  for (let i = 2; i <= 20; i++) {
+    const rlOk = await invokeApi({
+      action: 'exportPDF',
+      headers: { cookie: cookieA },
+      body: { analysisId },
+    });
+    assert.equal(rlOk.statusCode, 200, `PDF export #${i} within 20/hr limit must return 200`);
+  }
+  const rlBlocked = await invokeApi({
+    action: 'exportPDF',
+    headers: { cookie: cookieA },
+    body: { analysisId },
+  });
+  assert.equal(rlBlocked.statusCode, 429, '21st PDF export within 1 hour must return 429');
 });
 
 
