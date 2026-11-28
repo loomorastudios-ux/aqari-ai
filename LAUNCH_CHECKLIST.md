@@ -163,3 +163,14 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 - **Backup Frequency**: Run a **manual weekly export** from Admin (`GET /api/app?action=exportBackup` or Admin Backup button) to download the JSON snapshot (`users` plan/expiry/analyses count, `payments`, and `analysesCount` — zero passwords, tokens, or secrets).
 - **Storage & Handling**: Store exported JSON backups **encrypted** at rest (e.g., encrypted vault / password-protected archive). **Never share** backups or commit them to Git.
 - **Safety Policy**: Data is never auto-deleted by backup jobs; backup is strictly export-only.
+
+---
+
+## 10. ONBOARDING & CONVERSION CHECKLIST
+
+- **SEO Meta Tags (`index.html`)**: `<title>`, `<meta name="description">`, `og:title`, `og:description`, and `og:type="website"` verified; `<html lang="en">` preserved; **no** tracking pixels (Google Analytics / Facebook Pixel) or invented `og:image`.
+- **5-Second Clarity + Sample Analysis (No Login Required)**: Landing hero area clearly explains Aqari underwriting + one-time 30-day pricing and exposes **"View Sample Analysis"** displaying static Muscat benchmark metrics (`$120,000` price, `$9,600/yr` rent) computed directly via `lib/underwriting.ts`, sample AI summary, read-only Sample PDF preview, and **"Sample - Not real investment advice"** label.
+- **3-Step Onboarding Strip (`Step 1 of 3`)**: Interactive progress guide (`1. Enter property` -> `2. Review calculated metrics` -> `3. AI summary + PDF`) with zero popups or tutorial videos.
+- **New-User Empty State (0 Analyses)**: Logged-in users with 0 analyses see **"Start your first analysis"** + editable example city quick-fill buttons (**Muscat**, **Dubai**, **Riyadh**) that never auto-run or deduct credits.
+- **Landing Trust & FAQ**: **"What you get"** section and **6-question FAQ** align accurately with real one-time 30-day pricing (`$75 / $199 / $599` launch), 7-day 0-analysis refund policy, private user scoping, and non-advice disclaimers; footer preserves PWA Install button and contact `loomorastudios@gmail.com`.
+

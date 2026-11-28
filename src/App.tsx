@@ -66,6 +66,13 @@ import {
   Loader2,
   Newspaper,
   ExternalLink,
+  FileText,
+  ShieldCheck,
+  ArrowRight,
+  Calculator,
+  ChevronDown,
+  Building2,
+  Lock,
 } from 'lucide-react';
 
 type AppRoute =
@@ -129,6 +136,84 @@ export class AppErrorBoundary extends React.Component<
     return this.props.children;
   }
 }
+
+const SAMPLE_MUSCAT_INPUTS = {
+  city: 'Muscat',
+  propertyTitle: 'Muscat Residential Benchmark (Sample)',
+  priceUSD: 120000,
+  annualRentUSD: 9600,
+  rentUSD: 800,
+  downPaymentPct: 30,
+  interestRatePct: 5.5,
+  operatingExpensePct: 15,
+  loanTermYears: 25,
+} as const;
+
+const SAMPLE_UNDERWRITING = calculateUnderwriting({
+  priceUSD: SAMPLE_MUSCAT_INPUTS.priceUSD,
+  rentUSD: SAMPLE_MUSCAT_INPUTS.rentUSD,
+  downPaymentPct: SAMPLE_MUSCAT_INPUTS.downPaymentPct,
+  interestRatePct: SAMPLE_MUSCAT_INPUTS.interestRatePct,
+  operatingExpensePct: SAMPLE_MUSCAT_INPUTS.operatingExpensePct,
+  loanTermYears: SAMPLE_MUSCAT_INPUTS.loanTermYears,
+});
+
+const EXAMPLE_CITY_PRESETS = [
+  { city: 'Muscat', priceUSD: 120000, rentUSD: 800, note: 'Oman Benchmark' },
+  { city: 'Dubai', priceUSD: 450000, rentUSD: 3200, note: 'UAE Benchmark' },
+  { city: 'Riyadh', priceUSD: 320000, rentUSD: 2400, note: 'KSA Benchmark' },
+] as const;
+
+const ONBOARDING_STEPS = [
+  {
+    step: 1,
+    title: 'Enter property details',
+    description: 'Select City, Purchase Price, and Monthly or Annual Rent.',
+  },
+  {
+    step: 2,
+    title: 'Review calculated metrics',
+    description: 'See deterministic NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR.',
+  },
+  {
+    step: 3,
+    title: 'Get AI summary & PDF',
+    description: 'Generate an AI brief and export PDF (or upgrade after your free trial).',
+  },
+] as const;
+
+const LANDING_FAQ_ITEMS = [
+  {
+    question: 'What is Aqari?',
+    answer:
+      'AQARI GLOBAL TERMINAL is a real estate investment underwriting platform built for Oman, GCC, and international property buyers. Enter a property price, rent, and financing assumptions to compute NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR with an AI summary and PDF report.',
+  },
+  {
+    question: 'Is it financial advice?',
+    answer:
+      'No. All outputs, market benchmarks, and AI summaries are educational estimates only and are not financial, legal, or tax advice. Always verify property data with qualified local professionals before committing capital.',
+  },
+  {
+    question: 'How does pricing work?',
+    answer:
+      'Every new account starts on Free with 3 analyses (no expiration). One-time 30-day passes unlock higher quotas and full exports: Starter ($75 launch / $129 regular, 30 analyses), Professional ($199 launch / $349 regular, 100 analyses), and Sovereign ($599 launch / $999 regular, 300 analyses), plus optional non-expiring credit top-up packs.',
+  },
+  {
+    question: 'One-time or subscription?',
+    answer:
+      'One-time payment only — there is no recurring subscription and no auto-renewal. Paid access runs for 30 days and expires automatically unless you decide to purchase again.',
+  },
+  {
+    question: 'Can I refund?',
+    answer:
+      'You can cancel and receive a full refund within 7 days of activation only if you have completed zero (0) successful analyses. Once 1 or more successful analyses are completed, the 30-day pass is non-refundable unless a reported tool issue goes unresolved for 7 days with 0 analyses completed.',
+  },
+  {
+    question: 'Is my data private?',
+    answer:
+      'Yes. Analyses, saved properties, and PDF reports require verified Google sign-in and are isolated strictly to your account on the server. Other users cannot view or export your deals, and no advertising tracking pixels are loaded.',
+  },
+] as const;
 
 function AppContent() {
   const [currency, setCurrency] = useState<CurrencyCode>(() => {
@@ -244,6 +329,29 @@ function AppContent() {
   const [serverSynced, setServerSynced] = useState<boolean>(() => !getSessionUser());
   const [meError, setMeError] = useState<string | null>(null);
   const [syncTrigger, setSyncTrigger] = useState<number>(0);
+
+  // Phase 12 Onboarding, Sample Analysis Preview, Empty State & FAQ states
+  const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
+  const [isSampleModalOpen, setIsSampleModalOpen] = useState<boolean>(false);
+  const [isSamplePdfPreviewOpen, setIsSamplePdfPreviewOpen] = useState<boolean>(false);
+  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [showEmptyStateGuide, setShowEmptyStateGuide] = useState<boolean>(true);
+  const [draftCity, setDraftCity] = useState<string>('Muscat');
+  const [draftPriceUSD, setDraftPriceUSD] = useState<number>(120000);
+  const [draftRentUSD, setDraftRentUSD] = useState<number>(800);
+
+  const draftPreviewMetrics = React.useMemo(
+    () =>
+      calculateUnderwriting({
+        priceUSD: Number(draftPriceUSD) > 0 ? Number(draftPriceUSD) : 120000,
+        rentUSD: Number(draftRentUSD) >= 0 ? Number(draftRentUSD) : 800,
+        downPaymentPct: 30,
+        interestRatePct: 5.5,
+        operatingExpensePct: 15,
+        loanTermYears: 25,
+      }),
+    [draftPriceUSD, draftRentUSD]
+  );
 
   const showTempToast = (msg: string, duration = 3500) => {
     setTerminalToast(msg);
@@ -1641,7 +1749,7 @@ function AppContent() {
 
         <div className="pt-4 border-t border-white/[0.06] text-[11px] text-zinc-500 text-center md:text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span>
-            Market data is indicative, synced daily from public sources. Not financial advice. Data as of {lastSyncDisplay}.
+            AI-assisted estimate, not financial advice. Market data is indicative, synced daily from public sources. Data as of {lastSyncDisplay}.
           </span>
           <a href="mailto:loomorastudios@gmail.com" className="text-zinc-400 hover:text-[#D4AF37]">
             loomorastudios@gmail.com
@@ -1977,6 +2085,165 @@ function AppContent() {
           <>
             <AmbientBackground />
             <CustomCursor />
+            {showEmptyStateGuide &&
+              (user.analysesUsed ?? 0) === 0 &&
+              (user.savedAnalyses?.length ?? 0) === 0 && (
+                <section
+                  aria-label="New user onboarding empty state"
+                  className="max-w-7xl mx-auto px-4 lg:px-8 pt-6 relative z-20"
+                >
+                  <div className="glass-panel rounded-2xl border border-[#D4AF37]/30 p-5 sm:p-6 space-y-5">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2 text-xs font-mono text-[#D4AF37]">
+                          <span>Step {onboardingStep} of 3</span>
+                          <span aria-hidden="true">·</span>
+                          <span>Quick Start</span>
+                        </div>
+                        <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                          Start your first analysis
+                        </h2>
+                        <p className="text-sm text-zinc-400 max-w-2xl">
+                          Pick an example GCC city to preview instant underwriting metrics, adjust the numbers, or inspect the Muscat sample before running your first analysis.
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsSampleModalOpen(true)}
+                          className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/40 text-xs font-mono font-semibold text-[#D4AF37] transition cursor-pointer flex items-center gap-2 min-h-[42px]"
+                        >
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                          <span>View Sample Analysis</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowEmptyStateGuide(false)}
+                          className="p-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 text-zinc-400 hover:text-white transition cursor-pointer min-h-[42px]"
+                          aria-label="Dismiss quick start guide"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 3-Step Onboarding Strip */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {ONBOARDING_STEPS.map((s) => {
+                        const active = onboardingStep === s.step;
+                        return (
+                          <button
+                            key={s.step}
+                            type="button"
+                            onClick={() => setOnboardingStep(s.step)}
+                            className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                              active
+                                ? 'bg-[#D4AF37]/10 border-[#D4AF37]/60 text-white'
+                                : 'bg-white/[0.02] border-white/[0.08] text-zinc-300 hover:border-white/20'
+                            }`}
+                          >
+                            <div className="text-[11px] font-mono text-[#D4AF37] font-semibold">
+                              0{s.step}. Step {s.step} of 3
+                            </div>
+                            <div className="text-sm font-semibold text-white mt-0.5">{s.title}</div>
+                            <div className="text-xs text-zinc-400 mt-1">{s.description}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 3 Example City Buttons + Editable Starter Strip (Does NOT auto-run analysis) */}
+                    <div className="pt-3 border-t border-white/[0.08] grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                      <div className="lg:col-span-5 space-y-2">
+                        <div className="text-xs font-mono text-zinc-400">
+                          Example Markets (click to fill starter numbers):
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {EXAMPLE_CITY_PRESETS.map((preset) => {
+                            const selected = draftCity === preset.city;
+                            return (
+                              <button
+                                key={preset.city}
+                                type="button"
+                                onClick={() => {
+                                  setDraftCity(preset.city);
+                                  setDraftPriceUSD(preset.priceUSD);
+                                  setDraftRentUSD(preset.rentUSD);
+                                  setOnboardingStep(2);
+                                }}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[40px] ${
+                                  selected
+                                    ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                                    : 'bg-white/[0.04] hover:bg-white/[0.08] text-white border-white/10'
+                                }`}
+                              >
+                                {preset.city}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-4 gap-3 items-center">
+                        <div>
+                          <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                            City
+                          </label>
+                          <input
+                            type="text"
+                            value={draftCity}
+                            onChange={(e) => {
+                              setDraftCity(e.target.value);
+                              setOnboardingStep(1);
+                            }}
+                            className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                            Price (USD)
+                          </label>
+                          <input
+                            type="number"
+                            min={1000}
+                            value={draftPriceUSD}
+                            onChange={(e) => {
+                              setDraftPriceUSD(Number(e.target.value) || 0);
+                              setOnboardingStep(2);
+                            }}
+                            className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                            Rent / mo (USD)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={draftRentUSD}
+                            onChange={(e) => {
+                              setDraftRentUSD(Number(e.target.value) || 0);
+                              setOnboardingStep(2);
+                            }}
+                            className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
+                          />
+                        </div>
+                        <div className="p-2.5 rounded-xl bg-black/60 border border-white/10 font-mono text-xs tabular-nums">
+                          <div className="text-[10px] text-zinc-400">Preview Cap / NOI</div>
+                          <div className="text-[#D4AF37] font-bold">
+                            {draftPreviewMetrics.capRate !== null ? `${draftPreviewMetrics.capRate}%` : '—'} · $
+                            {draftPreviewMetrics.netOperatingIncomeUSD !== null
+                              ? Math.round(draftPreviewMetrics.netOperatingIncomeUSD).toLocaleString('en-US')
+                              : '—'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              )}
             <TerminalDashboard
               user={user}
               currentCurrency={currency}
@@ -2062,6 +2329,175 @@ function AppContent() {
             onSignOut={() => handleSignOut(false)}
             onGoToTerminal={handleGoToTerminal}
           />
+
+          {/* 5-Second Value Summary + Sample Analysis CTA + 3-Step Onboarding Strip (No Login Required) */}
+          <section className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10 -mt-4 space-y-6">
+            <div className="glass-panel rounded-2xl border border-[#D4AF37]/30 p-6 sm:p-8">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="text-xs font-mono text-[#D4AF37]">
+                    Oman &amp; GCC Property Underwriting · No Auto-Renewing Subscription
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight text-balance">
+                    Calculate NOI, Cap Rate, Cash Flow &amp; 5-Year IRR in Seconds
+                  </h2>
+                  <p className="text-sm text-zinc-300 leading-relaxed">
+                    Enter your property price, rent, and loan terms to get verified underwriting formulas, an AI-assisted risk brief, and a downloadable PDF report. Start with 3 free analyses or unlock a 30-day one-time pass.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsSampleModalOpen(true)}
+                    className="px-5 py-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/50 text-white font-semibold text-sm font-mono transition cursor-pointer flex items-center justify-center gap-2 min-h-[46px] whitespace-nowrap"
+                  >
+                    <FileText className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                    <span>View Sample Analysis</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => (user ? handleGoToTerminal() : setIsAuthOpen(true))}
+                    className="px-5 py-3 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-sm font-mono transition cursor-pointer flex items-center justify-center gap-2 min-h-[46px] whitespace-nowrap"
+                  >
+                    <span>{user ? 'Open Terminal' : 'Start 3 Free Analyses'}</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              {/* 3-Step Onboarding Strip */}
+              <div className="mt-6 pt-6 border-t border-white/[0.08] space-y-3">
+                <div className="flex items-center justify-between text-xs font-mono text-zinc-400">
+                  <span>How Aqari Works</span>
+                  <span className="text-[#D4AF37] font-semibold">Step {onboardingStep} of 3</span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {ONBOARDING_STEPS.map((s) => {
+                    const isActive = onboardingStep === s.step;
+                    return (
+                      <button
+                        key={s.step}
+                        type="button"
+                        onClick={() => setOnboardingStep(s.step)}
+                        className={`text-left p-4 rounded-xl border transition cursor-pointer ${
+                          isActive
+                            ? 'bg-[#D4AF37]/10 border-[#D4AF37]/60'
+                            : 'bg-white/[0.02] border-white/[0.08] hover:border-white/20'
+                        }`}
+                      >
+                        <div className="text-xs font-mono text-[#D4AF37] font-semibold">
+                          0{s.step}. Step {s.step} of 3
+                        </div>
+                        <div className="text-base font-bold text-white mt-1">{s.title}</div>
+                        <div className="text-xs text-zinc-400 mt-1.5 leading-relaxed">
+                          {s.description}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Static Muscat Sample Analysis Inline Showcase (No Login Required) */}
+          <section id="sample-analysis" className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10">
+            <div className="glass-panel rounded-2xl border border-white/[0.08] p-6 sm:p-8 space-y-6">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
+                    <span className="font-semibold">Sample - Not real investment advice</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-zinc-400">Muscat, Oman Benchmark</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-zinc-400">Computed via underwriting engine</span>
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-bold text-white mt-1">
+                    {SAMPLE_MUSCAT_INPUTS.propertyTitle}
+                  </h2>
+                  <p className="text-xs font-mono text-zinc-400 mt-1 tabular-nums">
+                    Price: ${SAMPLE_MUSCAT_INPUTS.priceUSD.toLocaleString('en-US')} · Gross Rent: $
+                    {SAMPLE_MUSCAT_INPUTS.annualRentUSD.toLocaleString('en-US')}/year ($
+                    {SAMPLE_MUSCAT_INPUTS.rentUSD}/mo) · {SAMPLE_MUSCAT_INPUTS.downPaymentPct}% Down ·{' '}
+                    {SAMPLE_MUSCAT_INPUTS.interestRatePct}% Rate ·{' '}
+                    {SAMPLE_MUSCAT_INPUTS.operatingExpensePct}% OPEX
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsSampleModalOpen(true)}
+                    className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white transition cursor-pointer flex items-center gap-2"
+                  >
+                    <Calculator className="w-3.5 h-3.5 text-[#D4AF37]" />
+                    <span>Inspect Full Breakdown</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSamplePdfPreviewOpen(true);
+                      setIsSampleModalOpen(true);
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/50 text-xs font-mono text-[#D4AF37] font-semibold transition cursor-pointer flex items-center gap-2"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Sample PDF Preview</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4 font-mono tabular-nums">
+                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
+                  <div className="text-[11px] text-zinc-400">Annual NOI</div>
+                  <div className="text-lg sm:text-xl font-bold text-white mt-1">
+                    ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US') ?? '—'}
+                  </div>
+                </div>
+                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
+                  <div className="text-[11px] text-zinc-400">Cap Rate</div>
+                  <div className="text-lg sm:text-xl font-bold text-[#D4AF37] mt-1">
+                    {SAMPLE_UNDERWRITING.capRate !== null ? `${SAMPLE_UNDERWRITING.capRate}%` : '—'}
+                  </div>
+                </div>
+                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
+                  <div className="text-[11px] text-zinc-400">Annual Cash Flow</div>
+                  <div className="text-lg sm:text-xl font-bold text-emerald-400 mt-1">
+                    ${SAMPLE_UNDERWRITING.annualCashflowUSD?.toLocaleString('en-US') ?? '—'}/yr
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    ${SAMPLE_UNDERWRITING.monthlyCashflowUSD?.toLocaleString('en-US') ?? '—'}/mo
+                  </div>
+                </div>
+                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
+                  <div className="text-[11px] text-zinc-400">DSCR</div>
+                  <div className="text-lg sm:text-xl font-bold text-white mt-1">
+                    {SAMPLE_UNDERWRITING.dscrNumeric !== null ? `${SAMPLE_UNDERWRITING.dscrNumeric}x` : '—'}
+                  </div>
+                </div>
+                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
+                  <div className="text-[11px] text-zinc-400">5-Year IRR</div>
+                  <div className="text-lg sm:text-xl font-bold text-white mt-1">
+                    {SAMPLE_UNDERWRITING.irr5Yr !== null ? `${SAMPLE_UNDERWRITING.irr5Yr}%` : '—'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.08] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                  <span className="text-[#D4AF37] font-semibold">Sample AI Summary</span>
+                  <span className="text-zinc-400">Confidence: Medium (Sample Benchmark)</span>
+                </div>
+                <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                  At a $120,000 purchase price and $9,600 annual gross rent ($800/month), this Muscat benchmark yields an unlevered Cap Rate of {SAMPLE_UNDERWRITING.capRate}% with ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US')} NOI. Under 30% down and 5.5% fixed financing, debt coverage stands at {SAMPLE_UNDERWRITING.dscrNumeric}x DSCR with positive pre-tax annual cash flow of ${SAMPLE_UNDERWRITING.annualCashflowUSD?.toLocaleString('en-US')}.
+                </p>
+                <div className="text-[11px] font-mono text-zinc-400">
+                  Sample - Not real investment advice. AI-assisted estimate, not financial advice.
+                </div>
+              </div>
+            </div>
+          </section>
 
           <PropertyGrid
             properties={PROPERTY_LISTINGS}
@@ -2155,6 +2591,47 @@ function AppContent() {
             </section>
           )}
 
+          {/* What You Get + Trust Signals */}
+          <section className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10 py-6">
+            <div className="mb-6">
+              <div className="text-xs font-mono text-[#D4AF37]">What You Get</div>
+              <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-1">
+                Built for Transparent Property Underwriting
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
+                <Calculator className="w-5 h-5 text-[#D4AF37]" />
+                <h3 className="text-base font-bold text-white">Calculated Metrics</h3>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR computed deterministically from your exact inputs.
+                </p>
+              </div>
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
+                <Sparkles className="w-5 h-5 text-[#D4AF37]" />
+                <h3 className="text-base font-bold text-white">AI Summary + Confidence</h3>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Structured deal brief checked against calculated figures with explicit confidence and assumption notes.
+                </p>
+              </div>
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
+                <FileText className="w-5 h-5 text-[#D4AF37]" />
+                <h3 className="text-base font-bold text-white">PDF Report Export</h3>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Clean downloadable PDF underwriting report tied privately to your authenticated account.
+                </p>
+              </div>
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
+                <ShieldCheck className="w-5 h-5 text-[#D4AF37]" />
+                <h3 className="text-base font-bold text-white">No Subscription</h3>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  One-time payment for 30-day access. Zero automatic renewals, hidden fees, or lock-in.
+                </p>
+              </div>
+            </div>
+          </section>
+
           <PricingSection
             currentCurrency={currency}
             config={config}
@@ -2165,10 +2642,196 @@ function AppContent() {
             onGoToTerminal={handleGoToTerminal}
             onOpenLegal={navigateLegal}
           />
+
+          {/* 6-Question FAQ */}
+          <section id="faq" className="px-4 lg:px-8 max-w-4xl mx-auto relative z-10 py-6">
+            <div className="text-center mb-8 space-y-2">
+              <div className="text-xs font-mono text-[#D4AF37]">Frequently Asked Questions</div>
+              <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
+                Pricing, Privacy &amp; Methodology
+              </h2>
+            </div>
+
+            <div className="space-y-3">
+              {LANDING_FAQ_ITEMS.map((item, idx) => {
+                const isOpen = openFaqIdx === idx;
+                return (
+                  <div
+                    key={item.question}
+                    className="glass-panel rounded-2xl border border-white/[0.08] overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
+                      className="w-full px-5 py-4 text-left flex items-center justify-between gap-4 cursor-pointer hover:bg-white/[0.02] transition"
+                    >
+                      <span className="text-sm sm:text-base font-semibold text-white">
+                        {item.question}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#D4AF37] shrink-0 transition-transform ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div className="px-5 pb-4 text-xs sm:text-sm text-zinc-300 leading-relaxed border-t border-white/[0.06] pt-3">
+                        {item.answer}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         </main>
 
         {renderLegalFooter()}
       </div>
+
+      {/* Static Sample Analysis Modal (Accessible Without Login) */}
+      {isSampleModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="max-w-3xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 sm:p-8 space-y-5 my-8 relative">
+            <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
+                  <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span className="font-bold">Sample - Not real investment advice</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-zinc-400">No login required</span>
+                </div>
+                <h3 className="text-xl sm:text-2xl font-bold text-white mt-1">
+                  {SAMPLE_MUSCAT_INPUTS.propertyTitle}
+                </h3>
+                <p className="text-xs font-mono text-zinc-400 mt-1 tabular-nums">
+                  City: {SAMPLE_MUSCAT_INPUTS.city} · Price: $
+                  {SAMPLE_MUSCAT_INPUTS.priceUSD.toLocaleString('en-US')} · Rent: $
+                  {SAMPLE_MUSCAT_INPUTS.annualRentUSD.toLocaleString('en-US')}/year ($
+                  {SAMPLE_MUSCAT_INPUTS.rentUSD}/mo)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSampleModalOpen(false);
+                  setIsSamplePdfPreviewOpen(false);
+                }}
+                className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white cursor-pointer"
+                aria-label="Close sample analysis"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 font-mono tabular-nums">
+              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Annual NOI</div>
+                <div className="text-lg font-bold text-white mt-0.5">
+                  ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US') ?? '—'}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Cap Rate</div>
+                <div className="text-lg font-bold text-[#D4AF37] mt-0.5">
+                  {SAMPLE_UNDERWRITING.capRate !== null ? `${SAMPLE_UNDERWRITING.capRate}%` : '—'}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Annual Cash Flow</div>
+                <div className="text-lg font-bold text-emerald-400 mt-0.5">
+                  ${SAMPLE_UNDERWRITING.annualCashflowUSD?.toLocaleString('en-US') ?? '—'}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">DSCR</div>
+                <div className="text-lg font-bold text-white mt-0.5">
+                  {SAMPLE_UNDERWRITING.dscrNumeric !== null ? `${SAMPLE_UNDERWRITING.dscrNumeric}x` : '—'}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">5-Year IRR</div>
+                <div className="text-lg font-bold text-white mt-0.5">
+                  {SAMPLE_UNDERWRITING.irr5Yr !== null ? `${SAMPLE_UNDERWRITING.irr5Yr}%` : '—'}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Cash-on-Cash</div>
+                <div className="text-lg font-bold text-white mt-0.5">
+                  {SAMPLE_UNDERWRITING.cashOnCash !== null ? `${SAMPLE_UNDERWRITING.cashOnCash}%` : '—'}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5">
+              <div className="text-xs font-mono text-[#D4AF37] font-semibold">
+                Sample AI Summary · Confidence: Medium
+              </div>
+              <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                This Muscat residential benchmark ($120,000 acquisition, $9,600/year rent) achieves {SAMPLE_UNDERWRITING.capRate}% unlevered Cap Rate, ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US')} NOI, and {SAMPLE_UNDERWRITING.dscrNumeric}x DSCR at 30% down / 5.5% interest. Sign in to run custom numbers on any GCC or global asset.
+              </p>
+            </div>
+
+            {/* Toggleable Read-Only Sample PDF Preview */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsSamplePdfPreviewOpen((v) => !v)}
+                  className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer flex items-center gap-2"
+                >
+                  <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>{isSamplePdfPreviewOpen ? 'Hide Sample PDF Preview' : 'Preview Sample PDF'}</span>
+                </button>
+                <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-zinc-500" />
+                  <span>Sample PDF download disabled — run your own analysis to export</span>
+                </span>
+              </div>
+
+              {isSamplePdfPreviewOpen && (
+                <div className="p-4 rounded-xl bg-zinc-950 border border-white/15 font-mono text-xs space-y-2 text-zinc-300">
+                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                    <span className="font-bold text-white">AQARI MEMORANDUM PREVIEW · MUSCAT SAMPLE</span>
+                    <span className="text-amber-300">SAMPLE ONLY</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 tabular-nums">
+                    <div>Purchase Price: $120,000</div>
+                    <div>Annual Rent: $9,600</div>
+                    <div>Annual NOI: ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US')}</div>
+                    <div>Cap Rate: {SAMPLE_UNDERWRITING.capRate}%</div>
+                    <div>Monthly Cash Flow: ${SAMPLE_UNDERWRITING.monthlyCashflowUSD}</div>
+                    <div>DSCR: {SAMPLE_UNDERWRITING.dscrNumeric}x</div>
+                  </div>
+                  <div className="pt-2 border-t border-white/10 text-[11px] text-zinc-400">
+                    Disclaimer: AI-assisted estimate, not financial advice. Sample - Not real investment advice.
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
+              <span className="text-[11px] font-mono text-amber-300">
+                Sample - Not real investment advice. AI-assisted estimate, not financial advice.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSampleModalOpen(false);
+                  if (user) {
+                    handleGoToTerminal();
+                  } else {
+                    setIsAuthOpen(true);
+                  }
+                }}
+                className="px-5 py-2.5 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono transition cursor-pointer"
+              >
+                {user ? 'Analyze Your Property' : 'Start Free (3 Analyses)'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Toast Announcement */}
       {config.announcement.active && showToast && (
