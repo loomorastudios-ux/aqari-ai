@@ -4787,6 +4787,371 @@ test('Phase 9 — Server-Only PDF Generation, 401/403/404 Ownership, Dashboard P
   assert.equal(rlBlocked.statusCode, 429, '21st PDF export within 1 hour must return 429');
 });
 
+test('Phase 13 — Admin Advanced Customer Management (Search/Pagination, Activate/Deactivate Plan, Audit Log, 401/403) & Paddle Refund/Chargeback/Cancel Revocation', async (t) => {
+  const cryptoMod = await import('node:crypto');
+  const { saveAnalysis, savePayment } = await import('../lib/serverStore');
+
+  const ts = Date.now();
+  const adminEmail = `p13_admin_${ts}@aqari.test`;
+  const customerEmail = `p13_customer_${ts}@aqari.test`;
+  const extraUsers: string[] = [];
+
+  const prevEnv = {
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+    PADDLE_WEBHOOK_SECRET: process.env.PADDLE_WEBHOOK_SECRET,
+    PADDLE_ENVIRONMENT: process.env.PADDLE_ENVIRONMENT,
+    PADDLE_PRICE_PRO: process.env.PADDLE_PRICE_PRO,
+    PADDLE_PRICE_STARTER: process.env.PADDLE_PRICE_STARTER,
+  };
+
+  const webhookSecret = 'p13_test_paddle_webhook_secret_2026';
+  process.env.ADMIN_EMAIL = adminEmail;
+  process.env.PADDLE_WEBHOOK_SECRET = webhookSecret;
+  process.env.PADDLE_ENVIRONMENT = 'sandbox';
+  process.env.PADDLE_PRICE_PRO = 'pri_p13_pro_199';
+  process.env.PADDLE_PRICE_STARTER = 'pri_p13_starter_75';
+
+  const signPaddle = (rawBody: string, timestampSec: number) => {
+    const h1 = cryptoMod
+      .createHmac('sha256', webhookSecret)
+      .update(`${timestampSec}:${rawBody}`)
+      .digest('hex');
+    return `ts=${timestampSec};h1=${h1}`;
+  };
+
+  // Seed admin, target customer (with 12 analyses + 6 payments + secret api_key_token that MUST NEVER leak), and 22 extra users for pagination test
+  await seedTestStoreUser(adminEmail, {
+    email: adminEmail,
+    name: 'Phase 13 Admin',
+    plan: 'enterprise',
+    analyses_total: 300,
+    analyses_left: 300,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+
+  await seedTestStoreUser(customerEmail, {
+    email: customerEmail,
+    name: 'Phase 13 Customer',
+    plan: 'starter',
+    analyses_total: 30,
+    analyses_left: 20,
+    analyses_used: 10,
+    license_start: Date.now() - 10 * 86_400_000,
+    license_end: Date.now() + 20 * 86_400_000,
+    api_key_token: 'aqari_live_should_never_leak_to_admin_ui_12345',
+    status: 'active',
+  });
+
+  for (let i = 1; i <= 22; i++) {
+    const e = `p13_bulk_${i}_${ts}@aqari.test`;
+    extraUsers.push(e);
+    await seedTestStoreUser(e, {
+      email: e,
+      name: `Bulk ${i}`,
+      plan: i % 2 === 0 ? 'pro' : 'free',
+      analyses_total: i % 2 === 0 ? 100 : 3,
+      analyses_left: i % 2 === 0 ? 90 : 2,
+      analyses_used: 1,
+      license_start: Date.now() - 5000,
+      license_end: Date.now() + 25 * 86_400_000,
+      status: 'active',
+    });
+  }
+
+  // Seed 12 analyses for customerEmail -> adminGetUser must cap at last 10
+  for (let i = 1; i <= 12; i++) {
+    await saveAnalysis(customerEmail, {
+      id: `ana_p13_${ts}_${String(i).padStart(2, '0')}`,
+      city: `City-${i}`,
+      inputs: { priceUSD: 500_000 + i * 10_000 },
+      timestamp: new Date(ts - (15 - i) * 60_000).toISOString(),
+    });
+  }
+
+  // Seed 6 payments for customerEmail -> adminGetUser must cap at last 5
+  const baseTxn = `txn_p13_${ts}`;
+  for (let i = 1; i <= 6; i++) {
+    await savePayment(`${baseTxn}_${i}`, {
+      order_id: `${baseTxn}_${i}`,
+      login_email: customerEmail,
+      payment_email: customerEmail,
+      plan: 'starter',
+      plan_display: 'STARTER',
+      purchase_type: 'plan',
+      analyses: 30,
+      amount: 75,
+      status: 'completed',
+      test_mode: true,
+      used_at: ts - (10 - i) * 60_000,
+    });
+  }
+
+  const adminCookie = await createTestSessionCookie(adminEmail, 'Phase 13 Admin');
+  const customerCookie = await createTestSessionCookie(customerEmail, 'Phase 13 Customer');
+
+  t.after(async () => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await deleteTestUsers(adminEmail, customerEmail, ...extraUsers);
+  });
+
+  // 1. Access control: unauthenticated -> 401; normal non-admin -> 403
+  for (const act of ['adminSearchUsers', 'adminGetUser', 'adminActivatePlan', 'adminDeactivatePlan', 'adminGetAuditLog']) {
+    const unauth = await invokeApi({
+      method: act.includes('Plan') ? 'POST' : 'GET',
+      action: act,
+      query: { email: customerEmail },
+      body: { email: customerEmail, plan: 'STARTER', reason: 'test' },
+    });
+    assert.equal(unauth.statusCode, 401, `${act} without auth must return 401`);
+
+    const nonAdmin = await invokeApi({
+      method: act.includes('Plan') ? 'POST' : 'GET',
+      action: act,
+      headers: { cookie: customerCookie },
+      query: { email: customerEmail },
+      body: { email: customerEmail, plan: 'STARTER', reason: 'test' },
+    });
+    assert.equal(nonAdmin.statusCode, 403, `${act} for non-admin user must return 403`);
+  }
+
+  // 2. adminSearchUsers: search + filter + 20/page pagination + zero secret leak + fast (<5s)
+  const t0 = Date.now();
+  const page1Res = await invokeApi({
+    method: 'GET',
+    action: 'adminSearchUsers',
+    headers: { cookie: adminCookie },
+    query: { query: `${ts}@aqari.test`, filter: 'all', page: '1' },
+  });
+  const elapsedMs = Date.now() - t0;
+  assert.equal(page1Res.statusCode, 200);
+  assert.ok(elapsedMs < 5000, `adminSearchUsers took too long: ${elapsedMs}ms`);
+  assert.equal(page1Res.data.limit, 20);
+  assert.equal(page1Res.data.users.length, 20, 'Page 1 must cap at 20 users');
+  assert.ok(page1Res.data.total >= 24);
+  assert.ok(!JSON.stringify(page1Res.data).includes('aqari_live_'), 'adminSearchUsers must NOT expose api_key_token');
+
+  const searchSpecific = await invokeApi({
+    method: 'GET',
+    action: 'adminSearchUsers',
+    headers: { cookie: adminCookie },
+    query: { query: customerEmail, filter: 'paid', page: '1' },
+  });
+  assert.equal(searchSpecific.statusCode, 200);
+  assert.equal(searchSpecific.data.users.length, 1);
+  assert.equal(searchSpecific.data.users[0].email, customerEmail);
+  assert.equal(searchSpecific.data.users[0].plan, 'STARTER');
+
+  // 3. adminGetUser: returns customer + last 10 analyses + last 5 payments, zero secrets or other users
+  const userDetailRes = await invokeApi({
+    method: 'GET',
+    action: 'adminGetUser',
+    headers: { cookie: adminCookie },
+    query: { email: customerEmail },
+  });
+  assert.equal(userDetailRes.statusCode, 200);
+  assert.equal(userDetailRes.data.user.email, customerEmail);
+  assert.equal(userDetailRes.data.analyses.length, 10, 'Must return strictly last 10 analyses');
+  assert.equal(userDetailRes.data.payments.length, 5, 'Must return strictly last 5 payments');
+  assert.equal(userDetailRes.data.payments[0].status, 'PAID');
+  assert.ok(!JSON.stringify(userDetailRes.data).includes('aqari_live_'), 'adminGetUser must NOT leak api_key_token');
+
+  // 4. adminActivatePlan: empty reason -> 400; FREE -> 400; expiry > 30d -> 400; valid -> activates 30d & resets quota
+  const emptyReasonAct = await invokeApi({
+    method: 'POST',
+    action: 'adminActivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: customerEmail, plan: 'PROFESSIONAL', reason: '   ' },
+  });
+  assert.equal(emptyReasonAct.statusCode, 400, 'Empty reason must return 400');
+
+  const freePlanAct = await invokeApi({
+    method: 'POST',
+    action: 'adminActivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: customerEmail, plan: 'FREE', reason: 'Invalid target' },
+  });
+  assert.equal(freePlanAct.statusCode, 400, 'FREE plan activation must be rejected with 400');
+
+  const over30Act = await invokeApi({
+    method: 'POST',
+    action: 'adminActivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: customerEmail, plan: 'PROFESSIONAL', reason: 'Custom test', expiryDays: 45 },
+  });
+  assert.equal(over30Act.statusCode, 400, 'Expiry > 30 days must be rejected with 400');
+
+  const validActivate = await invokeApi({
+    method: 'POST',
+    action: 'adminActivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: customerEmail, plan: 'PROFESSIONAL', reason: 'Support reconciliation #991' },
+  });
+  assert.equal(validActivate.statusCode, 200);
+  assert.equal(validActivate.data.plan, 'PROFESSIONAL');
+  assert.equal(validActivate.data.analysesCount, 0);
+  assert.equal(validActivate.data.totalAnalyses, 100);
+  assert.ok(validActivate.data.planExpiresAt);
+
+  // 5. adminDeactivatePlan: empty reason -> 400; valid -> FREE, planExpiresAt=null, analysesCount=0
+  const emptyReasonDeact = await invokeApi({
+    method: 'POST',
+    action: 'adminDeactivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: customerEmail, reason: '' },
+  });
+  assert.equal(emptyReasonDeact.statusCode, 400, 'Deactivate without reason must return 400');
+
+  const validDeactivate = await invokeApi({
+    method: 'POST',
+    action: 'adminDeactivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: customerEmail, reason: 'Compliance manual deactivation' },
+  });
+  assert.equal(validDeactivate.statusCode, 200);
+  assert.equal(validDeactivate.data.plan, 'FREE');
+  assert.equal(validDeactivate.data.planExpiresAt, null);
+  assert.equal(validDeactivate.data.analysesCount, 0);
+
+  // 6. Paddle webhook refund / chargeback / canceled -> immediate removal to FREE + payment status update + audit log
+  // Re-activate customer cleanly, record a txn, then hit chargeback & transaction.canceled
+  const chargeTxnId = `${baseTxn}_6`;
+  const completedBody = JSON.stringify({
+    event_type: 'transaction.completed',
+    data: {
+      id: `${baseTxn}_live_${ts}`,
+      currency_code: 'USD',
+      customer: { email: customerEmail },
+      items: [{ price: { id: 'pri_p13_pro_199', name: 'AQARI PRO' }, quantity: 1 }],
+      details: { totals: { total: '19900' } },
+      custom_data: { email: customerEmail, login_email: customerEmail, plan: 'pro' },
+    },
+  });
+  const whComp = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': signPaddle(completedBody, Math.floor(Date.now() / 1000)) },
+    body: completedBody,
+  });
+  assert.equal(whComp.statusCode, 200);
+  assert.equal(whComp.data.plan, 'pro');
+
+  // 6a. Chargeback via adjustment.created
+  const cbBody = JSON.stringify({
+    event_type: 'adjustment.created',
+    data: {
+      action: 'chargeback',
+      status: 'approved',
+      transaction_id: `${baseTxn}_live_${ts}`,
+      customer: { email: customerEmail },
+      custom_data: { login_email: customerEmail },
+    },
+  });
+  const whCb = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': signPaddle(cbBody, Math.floor(Date.now() / 1000)) },
+    body: cbBody,
+  });
+  assert.equal(whCb.statusCode, 200);
+  assert.equal(whCb.data.status, 'chargeback');
+  assert.equal(whCb.data.plan, 'free');
+
+  const afterCbDetail = await invokeApi({
+    method: 'GET',
+    action: 'adminGetUser',
+    headers: { cookie: adminCookie },
+    query: { email: customerEmail },
+  });
+  assert.equal(afterCbDetail.data.user.plan, 'FREE');
+  assert.equal(afterCbDetail.data.user.planExpiresAt, null);
+  assert.equal(afterCbDetail.data.payments[0].status, 'CHARGEBACK');
+
+  // 6b. transaction.canceled on another payment -> marks CANCELED and enforces FREE
+  await invokeApi({
+    method: 'POST',
+    action: 'adminActivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: customerEmail, plan: 'STARTER', reason: 'Before cancel webhook test' },
+  });
+  const cancelTxnBody = JSON.stringify({
+    event_type: 'transaction.canceled',
+    data: {
+      id: chargeTxnId,
+      transaction_id: chargeTxnId,
+      customer: { email: customerEmail },
+      custom_data: { login_email: customerEmail },
+    },
+  });
+  const whCancelTxn = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': signPaddle(cancelTxnBody, Math.floor(Date.now() / 1000)) },
+    body: cancelTxnBody,
+  });
+  assert.equal(whCancelTxn.statusCode, 200);
+  assert.equal(whCancelTxn.data.status, 'canceled');
+  assert.equal(whCancelTxn.data.plan, 'free');
+
+  const afterCancelDetail = await invokeApi({
+    method: 'GET',
+    action: 'adminGetUser',
+    headers: { cookie: adminCookie },
+    query: { email: customerEmail },
+  });
+  assert.equal(afterCancelDetail.data.user.plan, 'FREE');
+  assert.equal(afterCancelDetail.data.user.planExpiresAt, null);
+  const canceledPayment = afterCancelDetail.data.payments.find((p: any) => p.orderId === chargeTxnId);
+  assert.equal(canceledPayment?.status, 'CANCELED');
+
+  // 7. adminGetAuditLog: returns paginated entries with timestamp, adminEmail, action, targetEmail, reason, ZERO secrets
+  const auditRes = await invokeApi({
+    method: 'GET',
+    action: 'adminGetAuditLog',
+    headers: { cookie: adminCookie },
+    query: { page: '1', limit: '100' },
+  });
+  assert.equal(auditRes.statusCode, 200);
+  assert.ok(Array.isArray(auditRes.data.logs) && auditRes.data.logs.length > 0);
+  assert.ok(
+    auditRes.data.logs.some(
+      (l: any) =>
+        l.action === 'adminActivatePlan' &&
+        l.targetEmail === customerEmail &&
+        l.adminEmail === adminEmail &&
+        l.reason === 'Support reconciliation #991'
+    ),
+    'Audit log must record adminActivatePlan with adminEmail, targetEmail, and reason'
+  );
+  assert.ok(
+    auditRes.data.logs.some(
+      (l: any) =>
+        l.action === 'adminDeactivatePlan' &&
+        l.targetEmail === customerEmail &&
+        l.reason === 'Compliance manual deactivation'
+    ),
+    'Audit log must record adminDeactivatePlan with reason'
+  );
+  assert.ok(
+    auditRes.data.logs.some(
+      (l: any) =>
+        l.action === 'PAYMENT_CHARGEBACK' && l.targetEmail === customerEmail
+    ) &&
+      auditRes.data.logs.some(
+        (l: any) =>
+          l.action === 'PAYMENT_CANCELED' && l.targetEmail === customerEmail
+      ),
+    'Audit log must record Paddle chargeback & cancellation revocations'
+  );
+  assert.ok(!JSON.stringify(auditRes.data).includes('aqari_live_'), 'Audit log must contain zero secrets/tokens');
+});
+
+
 
 
 

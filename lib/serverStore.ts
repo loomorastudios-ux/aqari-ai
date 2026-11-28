@@ -48,7 +48,7 @@ export interface ForensicPaymentEntry {
   amount: number;
   currency: string;
   test_mode: boolean;
-  status?: 'completed' | 'refunded' | 'chargeback';
+  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled';
   refund_policy_accepted_at?: string;
 }
 
@@ -111,6 +111,7 @@ export interface ServerUserRecord {
   timezone: string;
   day29_email_sent: boolean;
   expired_email_sent: boolean;
+  created_at?: number | string | null;
   updated_at: number;
   last_login_at: number | null;
   total_paid_usd: number;
@@ -255,7 +256,7 @@ export interface UsedOrderRecord {
   analyses: number;
   amount: number;
   currency?: string;
-  status?: 'completed' | 'refunded' | 'chargeback';
+  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled';
   refunded_at?: number;
   refund_reason?: string;
   timestamp?: string;
@@ -721,9 +722,15 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
 
   const basePlanAnalyses =
     plan === 'institutional' ? (customAnalysesLimit ?? 0) : planCfg.analysesLimit;
+  const rawExplicitTotal =
+    raw?.analyses_total !== undefined && raw?.analyses_total !== null
+      ? Number(raw.analyses_total)
+      : NaN;
   const analysesTotal =
     plan === 'institutional'
       ? Math.max(0, Number(raw?.analyses_total ?? basePlanAnalyses + extraCredits))
+      : rawExplicitTotal === 0 && raw?.license_end === null
+      ? 0
       : Math.max(1, Number(raw?.analyses_total ?? basePlanAnalyses + extraCredits));
   const rawUsedNum =
     raw?.analyses_used !== undefined && raw?.analyses_used !== null ? Number(raw.analyses_used) : NaN;
@@ -751,13 +758,17 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
     savedList.length > 0 ? savedList.length : Math.max(0, Number(raw?.saved_count ?? 0));
 
   const licenseStartVal =
-    typeof raw?.license_start === 'number' && Number.isFinite(raw.license_start)
+    raw?.license_start === null
+      ? null
+      : typeof raw?.license_start === 'number' && Number.isFinite(raw.license_start)
       ? raw.license_start
       : now;
   const licenseEndVal =
-    typeof raw?.license_end === 'number' && Number.isFinite(raw.license_end)
+    raw?.license_end === null
+      ? null
+      : typeof raw?.license_end === 'number' && Number.isFinite(raw.license_end)
       ? raw.license_end
-      : licenseStartVal + THIRTY_DAYS_MS;
+      : (licenseStartVal ?? now) + THIRTY_DAYS_MS;
 
   const expiredFromPlanRaw = raw?.expired_from_plan
     ? normalizePlanKey(raw.expired_from_plan)
@@ -817,6 +828,7 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
     timezone: raw?.timezone || 'Asia/Muscat',
     day29_email_sent: Boolean(raw?.day29_email_sent),
     expired_email_sent: Boolean(raw?.expired_email_sent),
+    created_at: raw?.created_at ?? licenseStartVal ?? Number(raw?.updated_at || now),
     updated_at: Number(raw?.updated_at || now),
     last_login_at: raw?.last_login_at ?? null,
     total_paid_usd: Number(raw?.total_paid_usd || 0),
@@ -1384,7 +1396,7 @@ export async function savePayment(
 export async function updatePaymentStatus(
   rawOrderId: string,
   patch: {
-    status: 'completed' | 'refunded' | 'chargeback';
+    status: 'completed' | 'refunded' | 'chargeback' | 'canceled';
     refunded_at?: number;
     refund_reason?: string;
   }
@@ -1496,8 +1508,8 @@ export async function updatePlan(params: {
   newPlan: PlanKey;
   reason?: string;
   adminEmail: string;
-  licenseStart?: number;
-  licenseEnd?: number;
+  licenseStart?: number | null;
+  licenseEnd?: number | null;
   analysesTotal?: number;
   analysesUsed?: number;
   analysesLeft?: number;
@@ -1554,8 +1566,8 @@ export async function updatePlan(params: {
       email: existing.email,
       plan: nextPlan,
       expired_from_plan: params.patch?.expired_from_plan ?? null,
-      license_start: params.licenseStart ?? now,
-      license_end: params.licenseEnd ?? now + THIRTY_DAYS_MS,
+      license_start: params.licenseStart !== undefined ? params.licenseStart : now,
+      license_end: params.licenseEnd !== undefined ? params.licenseEnd : now + THIRTY_DAYS_MS,
       analyses_total: nextAnalysesTotal,
       analyses_used: nextAnalysesUsed,
       analyses_left: nextAnalysesLeft,
@@ -1752,6 +1764,334 @@ export async function getAuditLogsFromDb(params?: {
   limit?: number;
 }) {
   return getAuditLog(params);
+}
+
+export type AdminPaymentStatusLabel = 'PAID' | 'REFUNDED' | 'CHARGEBACK' | 'CANCELED';
+
+export function normalizePaymentStatusLabel(rawStatus?: string | null): AdminPaymentStatusLabel {
+  const s = String(rawStatus || 'completed').trim().toLowerCase();
+  if (s === 'refunded') return 'REFUNDED';
+  if (s === 'chargeback') return 'CHARGEBACK';
+  if (s === 'canceled' || s === 'cancelled') return 'CANCELED';
+  return 'PAID';
+}
+
+export function scrubAdminSensitiveText(input: unknown): string {
+  return String(input ?? '')
+    .replace(/aqari_live_[a-zA-Z0-9_-]+/g, '[REDACTED]')
+    .replace(/\b(sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,})\b/g, '[REDACTED]')
+    .replace(/(bearer|token|secret|api_key|apikey|password|authorization)\s*[:=]\s*[^\s,;"}]+/gi, '$1=[REDACTED]');
+}
+
+export type AdminUserFilter = 'all' | 'paid' | 'free' | 'expired' | 'active';
+
+export interface AdminUserSummary {
+  email: string;
+  name: string;
+  plan: string;
+  planKey: PlanKey;
+  planExpiresAt: string | null;
+  analysesCount: number;
+  totalAnalyses: number;
+  analysesLeft: number;
+  extraCredits: number;
+  status: 'active' | 'expired' | 'exhausted' | 'locked';
+  isExpired: boolean;
+  cancelStatus: string;
+  lastActive: string | null;
+  createdAt: string | null;
+  totalPaidUSD: number;
+}
+
+function projectAdminUserSummary(u: ServerUserRecord, now = Date.now()): AdminUserSummary {
+  const pk = normalizePlanKey(u.plan);
+  const isFree = pk === 'free';
+  const expiredFromPlan = isFree && u.expired_from_plan && u.expired_from_plan !== 'free'
+    ? normalizePlanKey(u.expired_from_plan)
+    : null;
+  const effectiveEnd = isFree && !expiredFromPlan ? null : u.license_end;
+  const isExpired = Boolean(
+    u.admin_locked ||
+      u.locked ||
+      ((!isFree || Boolean(expiredFromPlan)) && effectiveEnd && now >= effectiveEnd)
+  );
+  const derivedStatus: AdminUserSummary['status'] = u.admin_locked || u.locked
+    ? 'locked'
+    : isExpired
+    ? 'expired'
+    : Number(u.analyses_left || 0) <= 0 && Number(u.extra_credits || 0) <= 0
+    ? 'exhausted'
+    : 'active';
+
+  const rawCreated = u.created_at ?? u.license_start ?? u.updated_at ?? null;
+  const createdIso =
+    typeof rawCreated === 'number' && Number.isFinite(rawCreated)
+      ? new Date(rawCreated).toISOString()
+      : typeof rawCreated === 'string' && rawCreated.trim()
+      ? rawCreated
+      : null;
+  const lastActiveMs = u.last_login_at ?? u.updated_at ?? null;
+
+  return {
+    email: normalizeEmail(u.email),
+    name: String(u.name || normalizeEmail(u.email).split('@')[0]),
+    plan: PLANS[pk].displayName,
+    planKey: pk,
+    planExpiresAt:
+      isFree || !u.license_end || !Number.isFinite(u.license_end)
+        ? null
+        : new Date(u.license_end).toISOString(),
+    analysesCount: Math.max(0, Number(u.analyses_used || 0)),
+    totalAnalyses: Math.max(0, Number(u.analyses_total || 0)),
+    analysesLeft: Math.max(0, Number(u.analyses_left || 0)),
+    extraCredits: Math.max(0, Number(u.extra_credits || 0)),
+    status: u.status || derivedStatus,
+    isExpired,
+    cancelStatus: String(u.cancel_status || 'none'),
+    lastActive:
+      typeof lastActiveMs === 'number' && Number.isFinite(lastActiveMs)
+        ? new Date(lastActiveMs).toISOString()
+        : null,
+    createdAt: createdIso,
+    totalPaidUSD: Number(u.total_paid_usd || 0),
+  };
+}
+
+export async function searchAdminUsers(params?: {
+  query?: string;
+  filter?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{
+  users: AdminUserSummary[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}> {
+  const rawQuery = String(params?.query || '').trim().toLowerCase();
+  const rawFilter = String(params?.filter || 'all').trim().toLowerCase();
+  const filter: AdminUserFilter =
+    rawFilter === 'paid' ||
+    rawFilter === 'free' ||
+    rawFilter === 'expired' ||
+    rawFilter === 'active'
+      ? rawFilter
+      : 'all';
+  const page = Math.max(1, Math.floor(Number(params?.page || 1) || 1));
+  const limit = Math.min(50, Math.max(1, Math.floor(Number(params?.limit || 20) || 20)));
+
+  const allUsers = await getAllServerUsersFromDb();
+  const now = Date.now();
+  const projected = allUsers.map((u) => projectAdminUserSummary(u, now));
+
+  const filtered = projected.filter((u) => {
+    if (rawQuery && !u.email.toLowerCase().includes(rawQuery)) {
+      return false;
+    }
+    if (filter === 'paid') return u.planKey !== 'free';
+    if (filter === 'free') return u.planKey === 'free';
+    if (filter === 'expired') return u.isExpired;
+    if (filter === 'active') return !u.isExpired && u.status === 'active';
+    return true;
+  });
+
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const safePage = Math.min(page, totalPages);
+  const start = (safePage - 1) * limit;
+  const users = filtered.slice(start, start + limit);
+
+  return {
+    users,
+    total,
+    page: safePage,
+    limit,
+    totalPages,
+  };
+}
+
+export async function getAdminUserDetail(rawEmail: string): Promise<{
+  user: AdminUserSummary;
+  analyses: Array<{ analysisId: string; city: string; price: number; createdAt: string }>;
+  payments: Array<{
+    orderId: string;
+    plan: string;
+    amount: number;
+    status: AdminPaymentStatusLabel;
+    createdAt: string;
+  }>;
+} | null> {
+  const email = normalizeEmail(rawEmail);
+  if (!email || !email.includes('@')) return null;
+
+  const user = await getUser(email);
+  if (!user) return null;
+
+  const summary = projectAdminUserSummary(user);
+  const uid = user.userId || getUserIdForEmail(email);
+
+  const [storedAnalyses, dbPayments] = await Promise.all([
+    getAnalyses(uid),
+    getUserPaymentsFromDb(email),
+  ]);
+
+  // Combine stored analyses + analyses_log, deduplicate by analysisId, newest first, cap at 10
+  const analysisMap = new Map<
+    string,
+    { analysisId: string; city: string; price: number; createdAt: string; sortTs: number }
+  >();
+
+  for (const item of storedAnalyses) {
+    const id = String(item?.id || '').trim();
+    if (!id) continue;
+    const p = item?.payload || {};
+    const createdAt = String(item?.createdAt || p?.timestamp || new Date().toISOString());
+    analysisMap.set(id, {
+      analysisId: id,
+      city: scrubAdminSensitiveText(p?.city || p?.propertyTitle || 'Unknown'),
+      price: Number(p?.inputs?.priceUSD ?? p?.priceUSD ?? p?.price ?? 0) || 0,
+      createdAt,
+      sortTs: Date.parse(createdAt) || 0,
+    });
+  }
+
+  for (const logItem of Array.isArray(user.analyses_log) ? user.analyses_log : []) {
+    const id = String(logItem?.id || '').trim();
+    if (!id || analysisMap.has(id)) continue;
+    const createdAt = String(logItem?.timestamp || new Date().toISOString());
+    analysisMap.set(id, {
+      analysisId: id,
+      city: scrubAdminSensitiveText(logItem?.city || logItem?.property || 'Unknown'),
+      price: Number(logItem?.priceUSD || 0) || 0,
+      createdAt,
+      sortTs: Date.parse(createdAt) || 0,
+    });
+  }
+
+  const analyses = Array.from(analysisMap.values())
+    .sort((a, b) => b.sortTs - a.sortTs)
+    .slice(0, 10)
+    .map(({ sortTs: _ts, ...rest }) => rest);
+
+  // Combine global payment records + user.payments, deduped by orderId, newest first, cap at 5
+  const paymentMap = new Map<
+    string,
+    {
+      orderId: string;
+      plan: string;
+      amount: number;
+      status: AdminPaymentStatusLabel;
+      createdAt: string;
+      sortTs: number;
+    }
+  >();
+
+  for (const p of dbPayments) {
+    const oid = normalizeOrderId(p?.order_id || p?.transactionId || '');
+    if (!oid) continue;
+    const createdAt = String(
+      p?.timestamp || (p?.used_at ? new Date(p.used_at).toISOString() : new Date().toISOString())
+    );
+    paymentMap.set(oid, {
+      orderId: oid,
+      plan: String(p?.plan_display || PLANS[normalizePlanKey(p?.plan)].displayName),
+      amount: Number(p?.amount || 0),
+      status: normalizePaymentStatusLabel(p?.status),
+      createdAt,
+      sortTs: Number(p?.used_at || Date.parse(createdAt) || 0),
+    });
+  }
+
+  for (const up of Array.isArray(user.payments) ? user.payments : []) {
+    const oid = normalizeOrderId(up?.order_id || up?.id || '');
+    if (!oid) continue;
+    const createdAt = String(up?.timestamp || new Date().toISOString());
+    const existing = paymentMap.get(oid);
+    if (!existing) {
+      paymentMap.set(oid, {
+        orderId: oid,
+        plan: String(up?.plan || 'PRO').toUpperCase(),
+        amount: Number(up?.amount || 0),
+        status: normalizePaymentStatusLabel(up?.status),
+        createdAt,
+        sortTs: Date.parse(createdAt) || 0,
+      });
+    } else if (up?.status && normalizePaymentStatusLabel(up.status) !== 'PAID') {
+      existing.status = normalizePaymentStatusLabel(up.status);
+    }
+  }
+
+  const payments = Array.from(paymentMap.values())
+    .sort((a, b) => b.sortTs - a.sortTs)
+    .slice(0, 5)
+    .map(({ sortTs: _ts, ...rest }) => rest);
+
+  return {
+    user: summary,
+    analyses,
+    payments,
+  };
+}
+
+export async function getAdminAuditLogEntries(params?: {
+  page?: number;
+  limit?: number;
+}): Promise<{
+  logs: Array<{
+    id: string;
+    timestamp: string;
+    adminEmail: string;
+    action: string;
+    targetEmail: string;
+    reason: string;
+  }>;
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}> {
+  const page = Math.max(1, Math.floor(Number(params?.page || 1) || 1));
+  const limit = Math.min(100, Math.max(1, Math.floor(Number(params?.limit || 100) || 100)));
+  const rawResult = await getAuditLog({ page, limit });
+
+  const logs = rawResult.logs.map((entry) => {
+    let reason = '';
+    const parsedDetails = safeParseJson<Record<string, any>>(entry.details);
+    if (parsedDetails && typeof parsedDetails === 'object') {
+      reason = String(
+        parsedDetails.reason ||
+          parsedDetails.refund_reason ||
+          parsedDetails.status ||
+          parsedDetails.error ||
+          ''
+      ).trim();
+      if (!reason && parsedDetails.newPlanDisplay) {
+        reason = `Plan set to ${parsedDetails.newPlanDisplay}`;
+      } else if (!reason && parsedDetails.plan) {
+        reason = `Plan: ${String(parsedDetails.plan).toUpperCase()}`;
+      }
+    } else if (typeof entry.details === 'string') {
+      reason = entry.details.trim();
+    }
+
+    return {
+      id: entry.id,
+      timestamp: entry.timestamp,
+      adminEmail: normalizeEmail(entry.adminEmail) || 'system',
+      action: String(entry.action || ''),
+      targetEmail: normalizeEmail(entry.targetEmail) || 'system',
+      reason: scrubAdminSensitiveText(reason || entry.action),
+    };
+  });
+
+  return {
+    logs,
+    total: Math.min(rawResult.total, 100),
+    page: rawResult.page,
+    limit: rawResult.limit,
+    totalPages: Math.max(1, Math.ceil(Math.min(rawResult.total, 100) / limit)),
+  };
 }
 
 export async function logErrorAudit(params: {

@@ -57,6 +57,10 @@ import {
   saveReportFileToDb as saveReportFileStoreDb,
   readReportFileFromDb as readReportFileStoreDb,
   deleteServerUserFromDb,
+  updatePlan as updatePlanInStore,
+  searchAdminUsers,
+  getAdminUserDetail,
+  getAdminAuditLogEntries,
   logAdminAction,
   logErrorAudit,
 } from '../lib/serverStore';
@@ -1285,7 +1289,7 @@ interface ForensicPaymentEntry {
   amount: number;
   currency: string;
   test_mode: boolean;
-  status?: 'completed' | 'refunded' | 'chargeback';
+  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled';
   refund_policy_accepted_at?: string;
 }
 
@@ -1510,7 +1514,7 @@ interface UsedOrderRecord {
   switched_message?: string | null;
   analyses: number;
   amount: number;
-  status?: 'completed' | 'refunded' | 'chargeback';
+  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled';
   refunded_at?: number;
   refund_reason?: string;
   timestamp?: string;
@@ -5136,6 +5140,18 @@ export function clearAdminStatsCacheForTest(): void {
   }
 }
 
+async function invalidateAdminStatsCache(): Promise<void> {
+  memoryAdminStatsCache = null;
+  if (isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      await redis.del(ADMIN_STATS_CACHE_KEY);
+    } catch {
+      // Non-fatal cache invalidation failure
+    }
+  }
+}
+
 async function runWithTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number
@@ -5430,6 +5446,11 @@ export default async function handler(req: any, res: any) {
             'admin-extend',
             'admin-add-credits',
             'admin-lock',
+            'adminSearchUsers',
+            'adminGetUser',
+            'adminActivatePlan',
+            'adminDeactivatePlan',
+            'adminGetAuditLog',
           ],
         });
       }
@@ -5533,6 +5554,291 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({
           success: true,
           ...stats,
+        });
+      }
+
+      case 'adminsearchusers': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const queryText = String(
+          getQueryParam(req, url, 'query') ??
+            getQueryParam(req, url, 'q') ??
+            parsedBody?.query ??
+            ''
+        ).trim();
+        const filterVal = String(
+          getQueryParam(req, url, 'filter') ?? parsedBody?.filter ?? 'all'
+        )
+          .trim()
+          .toLowerCase();
+        const pageVal = Number(getQueryParam(req, url, 'page') ?? parsedBody?.page ?? 1) || 1;
+        const limitVal = Math.min(
+          50,
+          Math.max(1, Number(getQueryParam(req, url, 'limit') ?? parsedBody?.limit ?? 20) || 20)
+        );
+
+        const searchResult = await searchAdminUsers({
+          query: queryText,
+          filter: filterVal,
+          page: pageVal,
+          limit: limitVal,
+        });
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          ...searchResult,
+        });
+      }
+
+      case 'admingetuser': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const rawEmail = String(
+          getQueryParam(req, url, 'email') ?? parsedBody?.email ?? ''
+        ).trim();
+        const targetEmail = normalizeEmail(rawEmail);
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({
+            success: false,
+            error: 'Valid target email is required.',
+          });
+        }
+        const detail = await getAdminUserDetail(targetEmail);
+        if (!detail) {
+          return res.status(404).json({
+            success: false,
+            error: 'User not found.',
+          });
+        }
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          user: detail.user,
+          analyses: detail.analyses,
+          payments: detail.payments,
+        });
+      }
+
+      case 'adminactivateplan': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const targetEmail = normalizeEmail(String(parsedBody?.email || ''));
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({
+            success: false,
+            error: 'Valid target email is required.',
+          });
+        }
+        const reason = String(parsedBody?.reason || '').trim();
+        if (!reason) {
+          return res.status(400).json({
+            success: false,
+            error: 'Reason is required to activate a plan.',
+          });
+        }
+        const rawPlan = String(parsedBody?.plan || '').trim().toLowerCase();
+        let targetPlan: PlanKey | null = null;
+        if (rawPlan === 'starter') targetPlan = 'starter';
+        else if (rawPlan === 'professional' || rawPlan === 'pro') targetPlan = 'pro';
+        else if (rawPlan === 'sovereign' || rawPlan === 'enterprise') targetPlan = 'enterprise';
+        if (!targetPlan) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid plan. Allowed plans: STARTER, PROFESSIONAL, SOVEREIGN.',
+          });
+        }
+
+        const requestedDays =
+          parsedBody?.expiryDays !== undefined
+            ? Number(parsedBody.expiryDays)
+            : parsedBody?.days !== undefined
+            ? Number(parsedBody.days)
+            : null;
+        if (requestedDays !== null && (!Number.isFinite(requestedDays) || requestedDays <= 0 || requestedDays > 30)) {
+          return res.status(400).json({
+            success: false,
+            error: 'Custom expiry cannot exceed 30 days.',
+          });
+        }
+        if (parsedBody?.planExpiresAt || parsedBody?.expiresAt) {
+          const customExp = Date.parse(String(parsedBody.planExpiresAt || parsedBody.expiresAt));
+          if (!Number.isFinite(customExp) || customExp > Date.now() + THIRTY_DAYS_MS + 60_000) {
+            return res.status(400).json({
+              success: false,
+              error: 'Custom expiry cannot exceed 30 days.',
+            });
+          }
+        }
+
+        const existingUser = await getUserCoreFromStore(targetEmail);
+        if (!existingUser) {
+          return res.status(404).json({
+            success: false,
+            error: 'User not found.',
+          });
+        }
+
+        const now = Date.now();
+        const planLimit = PLAN_DEFINITIONS[targetPlan].analysesLimit;
+        const extraCredits = Math.max(0, Number(existingUser.extra_credits || 0));
+        const { user: activated } = await updatePlanInStore({
+          emailOrUserId: targetEmail,
+          newPlan: targetPlan,
+          reason,
+          adminEmail: adminAuth.user.email,
+          licenseStart: now,
+          licenseEnd: now + THIRTY_DAYS_MS,
+          analysesTotal: planLimit + extraCredits,
+          analysesUsed: 0,
+          analysesLeft: planLimit + extraCredits,
+          patch: {
+            admin_locked: false,
+            admin_lock_reason: null,
+            cancel_status: 'none',
+            cancelled_at: null,
+            refunded_at: null,
+            refund_reason: null,
+            expired_from_plan: null,
+            status: 'active',
+          },
+          ip: getClientIp(req),
+          actionName: 'adminActivatePlan',
+        });
+
+        await invalidateAdminStatsCache();
+
+        return res.status(200).json({
+          success: true,
+          email: activated.email,
+          plan: PLAN_DEFINITIONS[targetPlan].displayName,
+          planKey: targetPlan,
+          planExpiresAt: activated.license_end
+            ? new Date(activated.license_end).toISOString()
+            : null,
+          analysesCount: Number(activated.analyses_used || 0),
+          totalAnalyses: Number(activated.analyses_total || 0),
+          analysesLeft: Number(activated.analyses_left || 0),
+        });
+      }
+
+      case 'admindeactivateplan': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const targetEmail = normalizeEmail(String(parsedBody?.email || ''));
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({
+            success: false,
+            error: 'Valid target email is required.',
+          });
+        }
+        const reason = String(parsedBody?.reason || '').trim();
+        if (!reason) {
+          return res.status(400).json({
+            success: false,
+            error: 'Reason is required to deactivate a plan.',
+          });
+        }
+
+        const existingUser = await getUserCoreFromStore(targetEmail);
+        if (!existingUser) {
+          return res.status(404).json({
+            success: false,
+            error: 'User not found.',
+          });
+        }
+
+        const now = Date.now();
+        const { user: deactivated } = await updatePlanInStore({
+          emailOrUserId: targetEmail,
+          newPlan: 'free',
+          reason,
+          adminEmail: adminAuth.user.email,
+          licenseStart: null,
+          licenseEnd: null,
+          analysesTotal: 0,
+          analysesUsed: 0,
+          analysesLeft: 0,
+          patch: {
+            extra_credits: 0,
+            cancel_status: 'cancelled',
+            cancelled_at: now,
+            expired_from_plan: null,
+            status: 'exhausted',
+          },
+          ip: getClientIp(req),
+          actionName: 'adminDeactivatePlan',
+        });
+
+        await invalidateAdminStatsCache();
+
+        return res.status(200).json({
+          success: true,
+          email: deactivated.email,
+          plan: 'FREE',
+          planKey: 'free',
+          planExpiresAt: null,
+          analysesCount: 0,
+          totalAnalyses: 0,
+          analysesLeft: 0,
+        });
+      }
+
+      case 'admingetauditlog': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const pageVal = Number(getQueryParam(req, url, 'page') ?? parsedBody?.page ?? 1) || 1;
+        const limitVal = Math.min(
+          100,
+          Math.max(1, Number(getQueryParam(req, url, 'limit') ?? parsedBody?.limit ?? 100) || 100)
+        );
+        const auditRes = await getAdminAuditLogEntries({
+          page: pageVal,
+          limit: limitVal,
+        });
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          ...auditRes,
         });
       }
 
@@ -10483,10 +10789,13 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        // 1. Handle refunds & chargebacks cleanly (mark payment record status, downgrade to FREE or deduct pack credits)
+        // 1. Handle refunds, chargebacks & transaction cancellations cleanly (mark payment record status, downgrade to FREE immediately or deduct pack credits)
         const adjAction = String(dataObj?.action || '').trim().toLowerCase();
         const adjStatus = String(dataObj?.status || '').trim().toLowerCase();
+        const isTransactionCanceledEvent =
+          eventName === 'transaction.canceled' || eventName === 'transaction.cancelled';
         const isRefundOrChargebackEvent =
+          isTransactionCanceledEvent ||
           eventName === 'transaction.refunded' ||
           ((eventName === 'adjustment.created' || eventName === 'adjustment.updated') &&
             (adjAction === 'refund' || adjAction === 'chargeback') &&
@@ -10494,14 +10803,17 @@ export default async function handler(req: any, res: any) {
 
         if (isRefundOrChargebackEvent) {
           const targetTxnId = normalizeOrderId(String(dataObj?.transaction_id || dataObj?.id || orderId));
-          const newStatus: 'refunded' | 'chargeback' =
-            adjAction === 'chargeback' ? 'chargeback' : 'refunded';
+          const newStatus: 'refunded' | 'chargeback' | 'canceled' = isTransactionCanceledEvent
+            ? 'canceled'
+            : adjAction === 'chargeback'
+            ? 'chargeback'
+            : 'refunded';
 
           const existingPayment = await getPayment(targetTxnId);
           await updatePaymentStatus(targetTxnId, {
             status: newStatus,
             refunded_at: Date.now(),
-            refund_reason: `${eventName}:${adjAction || 'refund'}`,
+            refund_reason: `${eventName}:${adjAction || newStatus}`,
           });
 
           const matchedUsersByOrder = await findUsersByOrderId(targetTxnId);
@@ -10545,34 +10857,44 @@ export default async function handler(req: any, res: any) {
                 { syncCredits: false }
               );
             } else {
+              const cancelFlag = newStatus === 'canceled' ? 'cancelled' : newStatus;
               await updateUserPartial(
                 revokeEmail,
                 {
                   plan: 'free',
                   analyses_used: 0,
-                  analyses_left: PLAN_DEFINITIONS.free.analysesLimit,
+                  analyses_total: 0,
+                  analyses_left: Math.max(0, dbUser.extra_credits || 0),
                   license_start: null,
                   license_end: null,
                   expired_from_plan: null,
-                  cancel_status: newStatus,
+                  cancel_status: cancelFlag,
                   refunded_at: Date.now(),
-                  refund_reason: `${eventName}:${adjAction || 'refund'}`,
+                  refund_reason: `${eventName}:${adjAction || newStatus}`,
                   payments: updatedPayments,
                 },
-                { syncCredits: false }
+                { syncCredits: true }
               );
             }
             revokedEmails.push(revokeEmail);
           }
 
+          await invalidateAdminStatsCache();
+
           await logAdminAction({
             adminEmail: 'paddle-webhook',
             targetEmail: revokedEmails[0] || accountEmail || customerEmail || 'unknown',
-            action: newStatus === 'chargeback' ? 'PAYMENT_CHARGEBACK' : 'PAYMENT_REFUNDED',
+            action:
+              newStatus === 'chargeback'
+                ? 'PAYMENT_CHARGEBACK'
+                : newStatus === 'canceled'
+                ? 'PAYMENT_CANCELED'
+                : 'PAYMENT_REFUNDED',
             details: {
               transactionId: targetTxnId,
               eventName,
               status: newStatus,
+              reason: `${eventName}:${adjAction || newStatus}`,
               purchaseType: wasCreditPack ? 'credit_pack' : 'plan',
               revokedEmails,
             },
@@ -10615,28 +10937,48 @@ export default async function handler(req: any, res: any) {
               const prevPlan = normalizePlanKey(dbUser.plan);
               const effectiveExpiry = Number.isFinite(parsedEndsAt)
                 ? parsedEndsAt
-                : eventName === 'subscription.expired'
-                ? nowTs - 1000
-                : dbUser.license_end || nowTs;
+                : nowTs - 1000;
 
               const shouldExpireNow =
                 eventName === 'subscription.expired' ||
                 String(dataObj?.effective_from || '').toLowerCase() === 'immediately' ||
+                !Number.isFinite(parsedEndsAt) ||
                 effectiveExpiry <= nowTs;
+
+              const relatedTxnId = normalizeOrderId(
+                String(dataObj?.transaction_id || dbUser.last_order_id || '')
+              );
+              const updatedPayments = Array.isArray(dbUser.payments)
+                ? dbUser.payments.map((p: any, idx: number) =>
+                    (relatedTxnId && normalizeOrderId(p?.order_id) === relatedTxnId) || (!relatedTxnId && idx === 0)
+                      ? { ...p, status: 'canceled' as const }
+                      : p
+                  )
+                : [];
+              if (relatedTxnId) {
+                await updatePaymentStatus(relatedTxnId, {
+                  status: 'canceled',
+                  refunded_at: nowTs,
+                  refund_reason: eventName,
+                }).catch(() => null);
+              }
 
               if (shouldExpireNow) {
                 updatedCancelledUser = (await updateUserPartial(
                   targetEmail,
                   {
                     plan: 'free',
-                    license_end: effectiveExpiry,
+                    license_start: null,
+                    license_end: null,
                     expired_from_plan: prevPlan !== 'free' ? prevPlan : dbUser.expired_from_plan || null,
                     cancel_status: 'cancelled',
                     cancelled_at: nowTs,
                     analyses_used: 0,
+                    analyses_total: 0,
                     analyses_left: Math.max(0, dbUser.extra_credits || 0),
+                    payments: updatedPayments,
                   },
-                  { syncCredits: false }
+                  { syncCredits: true }
                 )) as unknown as ServerUserRecord;
               } else {
                 updatedCancelledUser = (await updateUserPartial(
@@ -10645,12 +10987,15 @@ export default async function handler(req: any, res: any) {
                     license_end: effectiveExpiry,
                     cancel_status: 'cancelled',
                     cancelled_at: nowTs,
+                    payments: updatedPayments,
                   },
                   { syncCredits: false }
                 )) as unknown as ServerUserRecord;
               }
             }
           }
+
+          await invalidateAdminStatsCache();
 
           await logAdminAction({
             adminEmail: 'paddle-webhook',
@@ -10659,6 +11004,7 @@ export default async function handler(req: any, res: any) {
             details: {
               eventName,
               orderId,
+              reason: eventName,
               plan: updatedCancelledUser ? normalizePlanKey(updatedCancelledUser.plan) : 'free',
               licenseEnd: updatedCancelledUser?.license_end || null,
             },
@@ -14373,6 +14719,11 @@ Return JSON with:
             'admin-extend',
             'admin-add-credits',
             'admin-lock',
+            'adminSearchUsers',
+            'adminGetUser',
+            'adminActivatePlan',
+            'adminDeactivatePlan',
+            'adminGetAuditLog',
           ],
         });
     }

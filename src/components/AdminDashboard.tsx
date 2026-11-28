@@ -74,8 +74,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onRedirectHome,
   onPricingUpdated,
 }) => {
-  const [adminTab, setAdminTab] = useState<'users' | 'pricing' | 'analyst' | 'whiteglove' | 'issues' | 'logs'>('users');
+  const [adminTab, setAdminTab] = useState<'users' | 'pricing' | 'analyst' | 'whiteglove' | 'issues' | 'logs' | 'auditlog'>('users');
   const [users, setUsers] = useState<any[]>([]);
+  const [usersTotal, setUsersTotal] = useState(0);
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersTotalPages, setUsersTotalPages] = useState(1);
+  const [userSearchFilter, setUserSearchFilter] = useState<'all' | 'paid' | 'free' | 'expired' | 'active'>('all');
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditTotalPages, setAuditTotalPages] = useState(1);
+  const [loadingAudit, setLoadingAudit] = useState(false);
   const [failedWebhooks, setFailedWebhooks] = useState<any[]>([]);
   const [emailLogs, setEmailLogs] = useState<any[]>([]);
   const [webhookLogs, setWebhookLogs] = useState<any[]>([]);
@@ -85,14 +94,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [issuesMsg, setIssuesMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [planFilter, setPlanFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [over3Only, setOver3Only] = useState(false);
-  const [refundOnly, setRefundOnly] = useState(false);
 
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
-  const [newPlan, setNewPlan] = useState<'free' | 'starter' | 'pro' | 'enterprise' | 'institutional'>('free');
+  const [selectedUserAnalyses, setSelectedUserAnalyses] = useState<any[]>([]);
+  const [selectedUserPayments, setSelectedUserPayments] = useState<any[]>([]);
+  const [activatePlanChoice, setActivatePlanChoice] = useState<'STARTER' | 'PROFESSIONAL' | 'SOVEREIGN'>('STARTER');
   const [planReason, setPlanReason] = useState('');
+  const [deactivateReason, setDeactivateReason] = useState('');
   const [refundNotes, setRefundNotes] = useState('');
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [entAnalysesLimit, setEntAnalysesLimit] = useState('');
@@ -205,23 +213,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch {}
   };
 
-  const loadUsers = async () => {
+  const loadUsers = async (
+    nextQuery = search,
+    nextFilter = userSearchFilter,
+    nextPage = usersPage
+  ) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/admin?action=users', { credentials: 'include' });
+      const qs = new URLSearchParams({
+        action: 'adminSearchUsers',
+        query: nextQuery.trim(),
+        filter: nextFilter,
+        page: String(nextPage),
+        limit: '20',
+      }).toString();
+      const res = await fetch(`/api/app?${qs}`, { credentials: 'include' });
       if (res.status === 403 || res.status === 401) {
         onRedirectHome('Access denied: Owner admin access only');
         return;
       }
       if (res.ok) {
         const data = await res.json();
-        setUsers(data.users || []);
-        setFailedWebhooks(data.failedWebhooks || []);
+        setUsers(Array.isArray(data?.users) ? data.users : []);
+        setUsersTotal(Number(data?.total || 0));
+        setUsersPage(Number(data?.page || 1));
+        setUsersTotalPages(Math.max(1, Number(data?.totalPages || 1)));
       }
     } catch {
       onRedirectHome('Unable to verify admin authorization');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadAuditLog = async (nextPage = auditPage) => {
+    setLoadingAudit(true);
+    try {
+      const qs = new URLSearchParams({
+        action: 'adminGetAuditLog',
+        page: String(nextPage),
+        limit: '100',
+      }).toString();
+      const res = await fetch(`/api/app?${qs}`, { credentials: 'include' });
+      if (res.status === 403 || res.status === 401) {
+        onRedirectHome('Access denied: Owner admin access only');
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setAuditLogs(Array.isArray(data?.logs) ? data.logs : []);
+        setAuditTotal(Number(data?.total || 0));
+        setAuditPage(Number(data?.page || 1));
+        setAuditTotalPages(Math.max(1, Number(data?.totalPages || 1)));
+      }
+    } catch {
+    } finally {
+      setLoadingAudit(false);
     }
   };
 
@@ -615,28 +662,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const openUserDetail = async (email: string) => {
+    setActionMsg(null);
     try {
-      const res = await fetch(`/api/admin?action=user&email=${encodeURIComponent(email)}`, {
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const u = data.user;
-        setSelectedUser(u);
-        setNewPlan(u.plan || 'free');
+      const [appDetailRes, forensicRes] = await Promise.all([
+        fetch(`/api/app?action=adminGetUser&email=${encodeURIComponent(email)}`, {
+          credentials: 'include',
+        }),
+        fetch(`/api/admin?action=user&email=${encodeURIComponent(email)}`, {
+          credentials: 'include',
+        }),
+      ]);
+      if (appDetailRes.ok) {
+        const appData = await appDetailRes.json();
+        const forensicData = forensicRes.ok ? await forensicRes.json() : {};
+        const fu = forensicData?.user || {};
+        const u = appData.user || {};
+        const merged = {
+          ...fu,
+          ...u,
+          displayPlan: u.plan || fu.displayPlan || 'FREE',
+          planKey: u.planKey || fu.plan || 'free',
+        };
+        setSelectedUser(merged);
+        setSelectedUserAnalyses(Array.isArray(appData.analyses) ? appData.analyses : []);
+        setSelectedUserPayments(Array.isArray(appData.payments) ? appData.payments : []);
+        const currentPk = String(merged.planKey || 'free');
+        setActivatePlanChoice(
+          currentPk === 'starter'
+            ? 'STARTER'
+            : currentPk === 'pro'
+            ? 'PROFESSIONAL'
+            : currentPk === 'enterprise'
+            ? 'SOVEREIGN'
+            : 'STARTER'
+        );
         setPlanReason('');
+        setDeactivateReason('');
         setRefundNotes('');
-        setEntAnalysesLimit(u.custom_analyses_limit !== null && u.custom_analyses_limit !== undefined ? String(u.custom_analyses_limit) : '');
-        setEntImagePdfLimit(u.custom_image_pdf_limit !== null && u.custom_image_pdf_limit !== undefined ? String(u.custom_image_pdf_limit) : '');
-        setEntListingsLimit(u.custom_listings_limit !== null && u.custom_listings_limit !== undefined ? String(u.custom_listings_limit) : '');
-        setEntPortfolioLimit(u.custom_portfolio_limit !== null && u.custom_portfolio_limit !== undefined ? String(u.custom_portfolio_limit) : '');
-        setEntSeats(u.custom_seats !== null && u.custom_seats !== undefined ? String(u.custom_seats) : '');
-        setEntStorageGb(u.custom_storage_gb !== null && u.custom_storage_gb !== undefined ? String(u.custom_storage_gb) : '');
-        setEntSlaLevel(u.sla_level ? String(u.sla_level) : '');
-        setEntContractEndDate(u.contract_end_date ? String(u.contract_end_date) : '');
-        setEntWhiteLabelEnabled(Boolean(u.white_label_enabled));
-        setEntCustomApiEnabled(Boolean(u.custom_api_enabled));
-        setEntExtraCredits(u.extra_credits !== undefined && u.extra_credits !== null ? String(u.extra_credits) : '0');
+        setEntAnalysesLimit(fu.custom_analyses_limit !== null && fu.custom_analyses_limit !== undefined ? String(fu.custom_analyses_limit) : '');
+        setEntImagePdfLimit(fu.custom_image_pdf_limit !== null && fu.custom_image_pdf_limit !== undefined ? String(fu.custom_image_pdf_limit) : '');
+        setEntListingsLimit(fu.custom_listings_limit !== null && fu.custom_listings_limit !== undefined ? String(fu.custom_listings_limit) : '');
+        setEntPortfolioLimit(fu.custom_portfolio_limit !== null && fu.custom_portfolio_limit !== undefined ? String(fu.custom_portfolio_limit) : '');
+        setEntSeats(fu.custom_seats !== null && fu.custom_seats !== undefined ? String(fu.custom_seats) : '');
+        setEntStorageGb(fu.custom_storage_gb !== null && fu.custom_storage_gb !== undefined ? String(fu.custom_storage_gb) : '');
+        setEntSlaLevel(fu.sla_level ? String(fu.sla_level) : '');
+        setEntContractEndDate(fu.contract_end_date ? String(fu.contract_end_date) : '');
+        setEntWhiteLabelEnabled(Boolean(fu.white_label_enabled));
+        setEntCustomApiEnabled(Boolean(fu.custom_api_enabled));
+        setEntExtraCredits(fu.extra_credits !== undefined && fu.extra_credits !== null ? String(fu.extra_credits) : '0');
         setEntOverrideReason('');
       }
     } catch {}
@@ -689,34 +762,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleChangePlan = async () => {
+  const handleActivatePlan = async () => {
     if (!selectedUser) return;
     if (!planReason.trim()) {
-      setActionMsg('Reason is mandatory to change a user plan.');
+      setActionMsg('Reason is mandatory to activate a plan.');
       return;
     }
     try {
-      const res = await fetch('/api/admin?action=change-plan', {
+      const res = await fetch('/api/app?action=adminActivatePlan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
           email: selectedUser.email,
-          newPlan,
+          plan: activatePlanChoice,
           reason: planReason.trim(),
         }),
       });
       const data = await res.json();
-      if (res.ok) {
-        setActionMsg('Plan updated & audit logged.');
+      if (res.ok && data?.success) {
+        setActionMsg(`Activated ${activatePlanChoice} (30 days) & logged in Audit Log.`);
         setPlanReason('');
         await openUserDetail(selectedUser.email);
-        await loadUsers();
+        await loadUsers(search, userSearchFilter, usersPage);
       } else {
-        setActionMsg(data?.error || 'Failed to update plan');
+        setActionMsg(data?.error || 'Failed to activate plan');
       }
     } catch {
-      setActionMsg('Network error updating plan');
+      setActionMsg('Network error activating plan');
+    }
+  };
+
+  const handleDeactivatePlan = async () => {
+    if (!selectedUser) return;
+    if (!deactivateReason.trim()) {
+      setActionMsg('Reason is mandatory to deactivate a user plan.');
+      return;
+    }
+    try {
+      const res = await fetch('/api/app?action=adminDeactivatePlan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          email: selectedUser.email,
+          reason: deactivateReason.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        setActionMsg('Plan deactivated -> FREE & logged in Audit Log.');
+        setDeactivateReason('');
+        await openUserDetail(selectedUser.email);
+        await loadUsers(search, userSearchFilter, usersPage);
+      } else {
+        setActionMsg(data?.error || 'Failed to deactivate plan');
+      }
+    } catch {
+      setActionMsg('Network error deactivating plan');
     }
   };
 
@@ -737,20 +840,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setActionMsg(`Refund marked ${status.toUpperCase()} in timeline.`);
         setRefundNotes('');
         await openUserDetail(selectedUser.email);
-        await loadUsers();
+        await loadUsers(search, userSearchFilter, usersPage);
       }
     } catch {}
   };
-
-  const filteredUsers = users.filter((u) => {
-    if (search && !u.email.toLowerCase().includes(search.toLowerCase())) return false;
-    if (planFilter !== 'all' && u.plan !== planFilter) return false;
-    if (statusFilter === 'expired' && !u.isExpired) return false;
-    if (statusFilter === 'active' && u.isExpired) return false;
-    if (over3Only && u.analyses_used <= 3) return false;
-    if (refundOnly && !u.refund_requested) return false;
-    return true;
-  });
 
   return (
     <div className="min-h-screen bg-black text-slate-100 p-4 sm:p-8 relative z-20">
@@ -785,7 +878,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               }`}
             >
               <Users className="w-4 h-4" />
-              <span>Users ({users.length})</span>
+              <span>Users ({usersTotal})</span>
             </button>
             <button
               type="button"
@@ -864,6 +957,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             >
               <Mail className="w-4 h-4" />
               <span>ADMIN BACKUP &amp; EMAIL ALERTS ({emailLogs.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminTab('auditlog');
+                loadAuditLog(1);
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+                adminTab === 'auditlog'
+                  ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                  : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
+              }`}
+            >
+              <Clock className="w-4 h-4" />
+              <span>Audit Log</span>
             </button>
             <button
               type="button"
@@ -1122,62 +1230,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {adminTab === 'users' && (
           <>
-        {/* Search & Filters */}
-        <div className="glass-panel p-4 flex flex-wrap items-center gap-3">
+        {/* Server-Side Search & Filter (20 per page) */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setUsersPage(1);
+            loadUsers(search, userSearchFilter, 1);
+          }}
+          className="glass-panel p-4 flex flex-wrap items-center gap-3"
+        >
           <div className="relative flex-1 min-w-[220px]">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setSearch(v);
+                setUsersPage(1);
+                loadUsers(v, userSearchFilter, 1);
+              }}
               placeholder="Search user by email..."
               className="w-full pl-9 pr-3 py-2 rounded-xl bg-black/60 border border-white/10 text-xs font-mono text-white outline-none focus:border-[#D4AF37]"
             />
           </div>
 
           <select
-            value={planFilter}
-            onChange={(e) => setPlanFilter(e.target.value)}
+            value={userSearchFilter}
+            onChange={(e) => {
+              const nextF = e.target.value as 'all' | 'paid' | 'free' | 'expired' | 'active';
+              setUserSearchFilter(nextF);
+              setUsersPage(1);
+              loadUsers(search, nextF, 1);
+            }}
             className="px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs font-mono text-white"
           >
-            <option value="all">All Plans</option>
-            <option value="free">FREE</option>
-            <option value="starter">STARTER</option>
-            <option value="pro">PROFESSIONAL</option>
-            <option value="enterprise">SOVEREIGN</option>
-            <option value="institutional">ENTERPRISE (Contract)</option>
-          </select>
-
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs font-mono text-white"
-          >
-            <option value="all">Active &amp; Expired</option>
+            <option value="all">Filter: All Users</option>
+            <option value="paid">Paid Plans</option>
+            <option value="free">Free Plan</option>
             <option value="active">Active Only</option>
             <option value="expired">Expired Only</option>
           </select>
 
-          <label className="flex items-center gap-2 text-xs font-mono text-zinc-300 cursor-pointer px-2">
-            <input
-              type="checkbox"
-              checked={over3Only}
-              onChange={(e) => setOver3Only(e.target.checked)}
-              className="accent-[#D4AF37]"
-            />
-            <span>Analyses &gt; 3</span>
-          </label>
-
-          <label className="flex items-center gap-2 text-xs font-mono text-zinc-300 cursor-pointer px-2">
-            <input
-              type="checkbox"
-              checked={refundOnly}
-              onChange={(e) => setRefundOnly(e.target.checked)}
-              className="accent-[#D4AF37]"
-            />
-            <span>Refund Requested</span>
-          </label>
-        </div>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-[#D4AF37] text-black text-xs font-mono font-bold cursor-pointer hover:brightness-110"
+          >
+            Search
+          </button>
+        </form>
 
         {/* Failed Webhook Security Alerts */}
         {failedWebhooks.length > 0 && (
@@ -1192,7 +1293,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* Users Table */}
+        {/* Paginated Users Table (20/page) */}
         <div className="glass-panel overflow-hidden border border-white/10">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
@@ -1200,31 +1301,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <tr>
                   <th className="py-3 px-4">Email</th>
                   <th className="py-3 px-4">Plan</th>
-                  <th className="py-3 px-4">License Start</th>
-                  <th className="py-3 px-4">License End</th>
-                  <th className="py-3 px-4">Days Left</th>
-                  <th className="py-3 px-4">Analyses Used / Limit</th>
-                  <th className="py-3 px-4">Analyses List</th>
-                  <th className="py-3 px-4">PDF Downloads</th>
-                  <th className="py-3 px-4">Last Login</th>
+                  <th className="py-3 px-4">Plan Expires</th>
+                  <th className="py-3 px-4">Analyses Used / Total</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Last Active</th>
                   <th className="py-3 px-4">Total Paid ($)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06] text-zinc-300">
                 {loading ? (
                   <tr>
-                    <td colSpan={10} className="py-8 text-center text-zinc-500">
+                    <td colSpan={7} className="py-8 text-center text-zinc-500">
                       Loading forensic user database...
                     </td>
                   </tr>
-                ) : filteredUsers.length === 0 ? (
+                ) : users.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-8 text-center text-zinc-500">
+                    <td colSpan={7} className="py-8 text-center text-zinc-500">
                       No matching user records found.
                     </td>
                   </tr>
                 ) : (
-                  filteredUsers.map((u) => (
+                  users.map((u) => (
                     <tr
                       key={u.email}
                       onClick={() => openUserDetail(u.email)}
@@ -1233,41 +1331,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td className="py-3 px-4 font-bold text-white">{u.email}</td>
                       <td className="py-3 px-4">
                         <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold">
-                          {u.displayPlan}
+                          {u.plan}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-zinc-400">
-                        {u.license_start ? new Date(u.license_start).toISOString().slice(0, 10) : '-'}
+                        {u.planExpiresAt ? String(u.planExpiresAt).slice(0, 10) : '-'}
                       </td>
-                      <td className="py-3 px-4 text-zinc-400">
-                        {u.license_end ? new Date(u.license_end).toISOString().slice(0, 10) : '-'}
-                      </td>
-                      <td className="py-3 px-4">{u.daysLeft}d</td>
                       <td className="py-3 px-4 font-bold text-white">
-                        {u.analyses_used} / {u.analysesLimit}
-                      </td>
-                      <td className="py-3 px-4 max-w-[180px] truncate text-zinc-400">
-                        {u.analyses_log?.length
-                          ? `${u.analyses_log.length} logged (${u.analyses_log[0].property})`
-                          : 'None'}
+                        {u.analysesCount} / {u.totalAnalyses}
                       </td>
                       <td className="py-3 px-4">
-                        {u.pdf_downloads?.length || 0}{' '}
-                        {u.pdf_downloads?.[0]
-                          ? `(${new Date(u.pdf_downloads[0].timestamp).toISOString().slice(0, 10)})`
-                          : ''}
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            u.isExpired || u.status === 'expired' || u.status === 'locked'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : u.status === 'exhausted'
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-emerald-500/20 text-emerald-300'
+                          }`}
+                        >
+                          {u.status}
+                        </span>
                       </td>
                       <td className="py-3 px-4 text-zinc-400">
-                        {u.last_login_at ? new Date(u.last_login_at).toISOString().slice(0, 10) : '-'}
+                        {u.lastActive ? String(u.lastActive).slice(0, 10) : '-'}
                       </td>
                       <td className="py-3 px-4 text-emerald-400 font-bold">
-                        ${u.total_paid_usd || 0}
+                        ${u.totalPaidUSD || 0}
                       </td>
                     </tr>
                   ))
                 )}
               </tbody>
             </table>
+          </div>
+
+          <div className="flex items-center justify-between px-4 py-3 border-t border-white/10 text-xs font-mono text-zinc-400">
+            <span>
+              Page {usersPage} of {usersTotalPages} • Total matching users: {usersTotal}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={usersPage <= 1 || loading}
+                onClick={() => {
+                  const p = Math.max(1, usersPage - 1);
+                  setUsersPage(p);
+                  loadUsers(search, userSearchFilter, p);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={usersPage >= usersTotalPages || loading}
+                onClick={() => {
+                  const p = Math.min(usersTotalPages, usersPage + 1);
+                  setUsersPage(p);
+                  loadUsers(search, userSearchFilter, p);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
           </div>
         </div>
           </>
@@ -2096,6 +2224,100 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
         )}
+        {/* AUDIT LOG TAB */}
+        {adminTab === 'auditlog' && (
+          <div className="space-y-4 text-xs font-mono">
+            <div className="glass-panel p-5 border border-white/10 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="font-bold uppercase text-[#D4AF37] flex items-center gap-2">
+                  <Clock className="w-4 h-4" />
+                  <span>Admin &amp; Refund Audit Log (Last {auditTotal} Entries)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => loadAuditLog(auditPage)}
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
+                    <tr>
+                      <th className="py-2.5 pr-3">Timestamp</th>
+                      <th className="py-2.5 pr-3">Admin Email</th>
+                      <th className="py-2.5 pr-3">Action</th>
+                      <th className="py-2.5 pr-3">Target User</th>
+                      <th className="py-2.5">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-zinc-300">
+                    {loadingAudit ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-zinc-500">
+                          Loading audit log...
+                        </td>
+                      </tr>
+                    ) : auditLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-zinc-500">
+                          No audit entries recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      auditLogs.map((entry: any) => (
+                        <tr key={entry.id}>
+                          <td className="py-2.5 pr-3 text-zinc-400">
+                            {entry.timestamp ? new Date(entry.timestamp).toLocaleString('en-US') : '-'}
+                          </td>
+                          <td className="py-2.5 pr-3 font-bold text-white">{entry.adminEmail}</td>
+                          <td className="py-2.5 pr-3 text-[#D4AF37] font-bold">{entry.action}</td>
+                          <td className="py-2.5 pr-3">{entry.targetEmail}</td>
+                          <td className="py-2.5 text-zinc-200">{entry.reason}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-white/10 text-zinc-400">
+                <span>
+                  Page {auditPage} of {auditTotalPages}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={auditPage <= 1 || loadingAudit}
+                    onClick={() => {
+                      const p = Math.max(1, auditPage - 1);
+                      setAuditPage(p);
+                      loadAuditLog(p);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={auditPage >= auditTotalPages || loadingAudit}
+                    onClick={() => {
+                      const p = Math.min(auditTotalPages, auditPage + 1);
+                      setAuditPage(p);
+                      loadAuditLog(p);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* User Detail Forensic Modal */}
@@ -2109,9 +2331,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <h2 className="text-xl font-bold text-white mt-0.5">{selectedUser.email}</h2>
                 <div className="text-xs font-mono text-zinc-400 mt-1">
-                  Plan: <strong className="text-[#D4AF37]">{selectedUser.displayPlan}</strong> • Paid: $
-                  {selectedUser.total_paid_usd || 0} • Analyses Used: {selectedUser.analyses_used} • PDFs:{' '}
-                  {selectedUser.pdf_downloads?.length || 0}
+                  Plan: <strong className="text-[#D4AF37]">{selectedUser.displayPlan}</strong> • Expires:{' '}
+                  {selectedUser.planExpiresAt ? String(selectedUser.planExpiresAt).slice(0, 10) : 'None'} •
+                  Analyses: {selectedUser.analysesCount ?? selectedUser.analyses_used ?? 0} /{' '}
+                  {selectedUser.totalAnalyses ?? selectedUser.analyses_total ?? 0} • Last Active:{' '}
+                  {selectedUser.lastActive ? String(selectedUser.lastActive).slice(0, 10) : '-'}
                 </div>
               </div>
 
@@ -2139,6 +2363,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {actionMsg}
               </div>
             )}
+
+            {/* Last 10 Analyses */}
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2.5 text-xs font-mono">
+              <div className="font-bold text-white uppercase">
+                Last 10 Analyses ({selectedUserAnalyses.length})
+              </div>
+              {selectedUserAnalyses.length === 0 ? (
+                <div className="text-zinc-500">No analyses recorded for this user.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
+                      <tr>
+                        <th className="py-1.5 pr-3">Analysis ID</th>
+                        <th className="py-1.5 pr-3">City / Property</th>
+                        <th className="py-1.5 pr-3">Price ($)</th>
+                        <th className="py-1.5">Created</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5 text-zinc-300">
+                      {selectedUserAnalyses.map((a: any) => (
+                        <tr key={a.analysisId}>
+                          <td className="py-1.5 pr-3 text-[#D4AF37]">{a.analysisId}</td>
+                          <td className="py-1.5 pr-3">{a.city}</td>
+                          <td className="py-1.5 pr-3">${Number(a.price || 0).toLocaleString('en-US')}</td>
+                          <td className="py-1.5 text-zinc-400">
+                            {a.createdAt ? new Date(a.createdAt).toLocaleString('en-US') : '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Last 5 Payments with PAID / REFUNDED / CHARGEBACK / CANCELED badges */}
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2.5 text-xs font-mono">
+              <div className="font-bold text-white uppercase">
+                Last 5 Payments ({selectedUserPayments.length})
+              </div>
+              {selectedUserPayments.length === 0 ? (
+                <div className="text-zinc-500">No payment orders recorded for this user.</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
+                      <tr>
+                        <th className="py-1.5 pr-3">Order ID</th>
+                        <th className="py-1.5 pr-3">Plan</th>
+                        <th className="py-1.5 pr-3">Amount ($)</th>
+                        <th className="py-1.5 pr-3">Status</th>
+                        <th className="py-1.5">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5 text-zinc-300">
+                      {selectedUserPayments.map((p: any) => {
+                        const badgeCls =
+                          p.status === 'PAID'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : p.status === 'REFUNDED'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : p.status === 'CHARGEBACK'
+                            ? 'bg-rose-500/25 text-rose-300 border border-rose-500/50'
+                            : 'bg-zinc-600/30 text-zinc-300 border border-zinc-500/40';
+                        return (
+                          <tr key={p.orderId}>
+                            <td className="py-1.5 pr-3 text-white font-bold">{p.orderId}</td>
+                            <td className="py-1.5 pr-3 text-[#D4AF37]">{p.plan}</td>
+                            <td className="py-1.5 pr-3">${Number(p.amount || 0)}</td>
+                            <td className="py-1.5 pr-3">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${badgeCls}`}>
+                                {p.status}
+                              </span>
+                            </td>
+                            <td className="py-1.5 text-zinc-400">
+                              {p.createdAt ? new Date(p.createdAt).toLocaleString('en-US') : '-'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
 
             {/* Refund Eligibility Verdict */}
             <div
@@ -2184,36 +2494,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* Audited Admin Plan Change (Mandatory Reason) */}
-            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
-              <div className="text-xs font-mono font-bold text-white uppercase">
-                Audited Plan Override (Mandatory Reason Logged)
+            {/* Audited Activate Plan (30 Days) & Deactivate Plan */}
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+              <div className="space-y-2">
+                <div className="text-xs font-mono font-bold text-white uppercase">
+                  Activate Paid Plan (30-Day Expiry • Mandatory Audit Reason)
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                  <select
+                    value={activatePlanChoice}
+                    onChange={(e) => setActivatePlanChoice(e.target.value as 'STARTER' | 'PROFESSIONAL' | 'SOVEREIGN')}
+                    className="px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-white"
+                  >
+                    <option value="STARTER">STARTER</option>
+                    <option value="PROFESSIONAL">PROFESSIONAL</option>
+                    <option value="SOVEREIGN">SOVEREIGN</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={planReason}
+                    onChange={(e) => setPlanReason(e.target.value)}
+                    placeholder="Mandatory activation reason (e.g., Paddle manual reconciliation txn_123)"
+                    className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleActivatePlan}
+                    className="px-4 py-2 rounded-xl bg-[#D4AF37] text-black font-bold cursor-pointer"
+                  >
+                    Activate Plan
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-                <select
-                  value={newPlan}
-                  onChange={(e) => setNewPlan(e.target.value as any)}
-                  className="px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-white"
-                >
-                  <option value="free">FREE</option>
-                  <option value="starter">STARTER</option>
-                  <option value="pro">PROFESSIONAL</option>
-                  <option value="enterprise">SOVEREIGN</option>
-                  <option value="institutional">ENTERPRISE (Contract)</option>
-                </select>
-                <input
-                  type="text"
-                  value={planReason}
-                  onChange={(e) => setPlanReason(e.target.value)}
-                  placeholder="Mandatory audit reason (e.g., Manual Paddle order txn_123 reconciliation)"
-                  className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white"
-                />
-                <button
-                  onClick={handleChangePlan}
-                  className="px-4 py-2 rounded-xl bg-[#D4AF37] text-black font-bold cursor-pointer"
-                >
-                  Apply Audited Change
-                </button>
+
+              <div className="border-t border-white/10 pt-3 space-y-2">
+                <div className="text-xs font-mono font-bold text-rose-300 uppercase">
+                  Deactivate Plan (Reverts to FREE • Plan Expiry Null • Resets Count to 0)
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                  <input
+                    type="text"
+                    value={deactivateReason}
+                    onChange={(e) => setDeactivateReason(e.target.value)}
+                    placeholder="Mandatory deactivation reason (e.g., Refund / chargeback revocation)"
+                    className="flex-1 min-w-[220px] px-3 py-2 rounded-xl bg-black/60 border border-rose-500/30 text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleDeactivatePlan}
+                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                  >
+                    Deactivate Plan
+                  </button>
+                </div>
               </div>
             </div>
 

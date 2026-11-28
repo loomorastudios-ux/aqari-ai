@@ -174,3 +174,13 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 - **New-User Empty State (0 Analyses)**: Logged-in users with 0 analyses see **"Start your first analysis"** + editable example city quick-fill buttons (**Muscat**, **Dubai**, **Riyadh**) that never auto-run or deduct credits.
 - **Landing Trust & FAQ**: **"What you get"** section and **6-question FAQ** align accurately with real one-time 30-day pricing (`$75 / $199 / $599` launch), 7-day 0-analysis refund policy, private user scoping, and non-advice disclaimers; footer preserves PWA Install button and contact `loomorastudios@gmail.com`.
 
+---
+
+## 11. ADMIN & REFUND OPERATIONS CHECKLIST
+
+- **Strict Admin Gate (`requireAdmin`)**: `adminSearchUsers`, `adminGetUser`, `adminActivatePlan`, `adminDeactivatePlan`, and `adminGetAuditLog` require verified Google admin session (`ADMIN_EMAIL`) and return `401` if unauthenticated or `403` for non-admin users.
+- **Paginated Search & Customer Dossier**: Admin user search runs server-side (`20/page`) with filter (`all | paid | free | expired | active`); user dossier returns only that user's safe summary, last 10 analyses, and last 5 payments (never exposing `api_key_token`, passwords, or secrets).
+- **Audited Plan Activation & Deactivation**: Manual activation allows only `STARTER | PROFESSIONAL | SOVEREIGN` with fixed 30-day expiry and mandatory non-empty `reason`; deactivation requires a mandatory `reason`, reverts user to `FREE`, clears `planExpiresAt = null`, resets `analysesCount = 0`, and records every change in `auditLog`.
+- **Automatic Paddle Refund / Chargeback / Cancel Revocation**: Signed webhooks (`transaction.refunded`, `adjustment.created`/`updated` with `refund`/`chargeback`, `transaction.canceled`, and immediate `subscription.canceled`) downgrade user plan to `FREE` immediately, clear `planExpiresAt = null`, update payment status (`REFUNDED`, `CHARGEBACK`, or `CANCELED`), and write to the audit log.
+- **Audit Log Visibility**: Admin Console **Audit Log** tab displays the last 100 entries (`timestamp`, `adminEmail`, `action`, `targetEmail`, `reason`) with pagination and automatic token/secret redaction.
+
