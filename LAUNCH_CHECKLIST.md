@@ -145,3 +145,21 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 - **Do NOT** expose `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `UPSTASH_REDIS_REST_TOKEN`, or `PADDLE_PRICE_*` in any `VITE_*` or frontend file.
 - **Do NOT** set `Access-Control-Allow-Origin: *` or weaken `SameSite` / `HttpOnly` / `Secure` cookie flags.
 - **Do NOT** share `ADMIN_TOKEN` or admin session cookies.
+
+---
+
+## 8. MONITORING (Built-In Uptime, Logs & Incident Checks)
+
+- **Daily Uptime Check**: Verify `https://aqari-ai-rho.vercel.app/api/app?action=getHealth` returns `200 OK` with `{ "status": "ok", "version": "1.0" }`.
+- **Vercel Deployment & Function Logs**: Check **Vercel Dashboard → Deployments + Logs** for runtime errors or spike in `500` responses; inspect internal `auditLog` entries (`action: "error:*"`) via Admin Console.
+- **Paddle Webhooks**: Check **Paddle Dashboard → Developer Tools → Events / Notifications** for failed or retrying webhook deliveries.
+- **Orders & Payments**: Check **Admin Console → Payments** for any stuck or unapplied orders and inspect `getStats` (`/api/app?action=getStats`, cached 5 min) for anomalies in `last24hPayments` / `last24hAnalyses`.
+- **Failure Threshold Rule**: If `getHealth` fails **3 consecutive times**, immediately redeploy / promote the previous **Ready** deployment in Vercel Dashboard.
+
+---
+
+## 9. BACKUP (Weekly Manual Export)
+
+- **Backup Frequency**: Run a **manual weekly export** from Admin (`GET /api/app?action=exportBackup` or Admin Backup button) to download the JSON snapshot (`users` plan/expiry/analyses count, `payments`, and `analysesCount` — zero passwords, tokens, or secrets).
+- **Storage & Handling**: Store exported JSON backups **encrypted** at rest (e.g., encrypted vault / password-protected archive). **Never share** backups or commit them to Git.
+- **Safety Policy**: Data is never auto-deleted by backup jobs; backup is strictly export-only.

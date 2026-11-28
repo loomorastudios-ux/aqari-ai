@@ -58,6 +58,7 @@ import {
   readReportFileFromDb as readReportFileStoreDb,
   deleteServerUserFromDb,
   logAdminAction,
+  logErrorAudit,
 } from '../lib/serverStore';
 import {
   getServerPrices,
@@ -5109,6 +5110,216 @@ async function verifyAdminRequest(
   };
 }
 
+const ADMIN_STATS_CACHE_KEY = 'aqari:admin_stats_cache:v1';
+const ADMIN_STATS_TTL_MS = 5 * 60 * 1000;
+const ADMIN_STATS_TTL_SECONDS = 300;
+
+interface AdminStatsPayload {
+  totalUsers: number;
+  totalPaidUsers: number;
+  totalAnalyses: number;
+  totalRevenue: number;
+  last24hAnalyses: number;
+  last24hPayments: number;
+  cached: boolean;
+  generatedAt: string;
+}
+
+let memoryAdminStatsCache: { expiresAt: number; data: AdminStatsPayload } | null = null;
+
+export function clearAdminStatsCacheForTest(): void {
+  if (
+    process.env.NODE_ENV === 'test' ||
+    process.env.AQARI_ALLOW_AI_TEST_OVERRIDE === '1'
+  ) {
+    memoryAdminStatsCache = null;
+  }
+}
+
+async function runWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number
+): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true as const }), Math.max(1, timeoutMs));
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchMarketDataSafe(
+  city: string,
+  country: string,
+  options?: { forceRefresh?: boolean; disableLiveFetch?: boolean }
+) {
+  const isTestEnv =
+    process.env.NODE_ENV === 'test' || process.env.AQARI_ALLOW_AI_TEST_OVERRIDE === '1';
+  const marketTimeoutMs =
+    isTestEnv && process.env.AQARI_MARKET_TIMEOUT_MS_FOR_TEST
+      ? Number(process.env.AQARI_MARKET_TIMEOUT_MS_FOR_TEST)
+      : 5_000;
+
+  const unavailableFallback = {
+    available: false,
+    source: 'none',
+    timestamp: null,
+    cached: false,
+    city,
+    country,
+    notice: 'Market data not available for this city - analysis based on your inputs only',
+    data: null,
+  };
+
+  try {
+    const marketPromise =
+      isTestEnv && process.env.AQARI_SIMULATE_SLOW_MARKET === '1'
+        ? new Promise<typeof unavailableFallback>((resolve) => {
+            setTimeout(() => resolve(unavailableFallback), marketTimeoutMs + 150);
+          })
+        : getMarketData(city, country, options);
+
+    const raced = await runWithTimeout(marketPromise, marketTimeoutMs);
+    if (raced.timedOut) {
+      return unavailableFallback;
+    }
+    return raced.value;
+  } catch {
+    return unavailableFallback;
+  }
+}
+
+async function computeAdminStatsWithCache(): Promise<AdminStatsPayload> {
+  const now = Date.now();
+  if (memoryAdminStatsCache && memoryAdminStatsCache.expiresAt > now) {
+    return { ...memoryAdminStatsCache.data, cached: true };
+  }
+
+  if (isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      const raw = await redis.get<string>(ADMIN_STATS_CACHE_KEY);
+      if (raw) {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && typeof parsed.totalUsers === 'number') {
+          memoryAdminStatsCache = {
+            expiresAt: now + ADMIN_STATS_TTL_MS,
+            data: parsed as AdminStatsPayload,
+          };
+          return { ...(parsed as AdminStatsPayload), cached: true };
+        }
+      }
+    } catch {
+      // Fall back to direct computation cleanly
+    }
+  }
+
+  const [allUsers, allPayments] = await Promise.all([
+    getAllServerUsersFromDb(),
+    getAllPaymentsFromDb(),
+  ]);
+  const dayAgo = now - 24 * 60 * 60 * 1000;
+
+  const totalUsers = allUsers.length;
+  const totalPaidUsers = allUsers.filter((u) => {
+    const pk = normalizePlanKey(u?.plan);
+    return pk !== 'free' && u?.cancel_status !== 'refunded' && String(u?.status || '') !== 'cancelled';
+  }).length;
+
+  let totalAnalyses = 0;
+  let last24hAnalyses = 0;
+
+  for (const u of allUsers) {
+    const uid = u.userId || getUserIdForEmail(u.email);
+    const stored = await getAnalyses(uid);
+    const seenIds = new Set<string>();
+    let userLogCount = 0;
+
+    for (const item of stored) {
+      const idKey = String(item?.id || '');
+      if (idKey) seenIds.add(idKey);
+      userLogCount += 1;
+      const ts = Number(
+        typeof item?.createdAt === 'number'
+          ? item.createdAt
+          : Date.parse(String(item?.createdAt || item?.payload?.createdAt || '')) || 0
+      );
+      if (ts >= dayAgo) {
+        last24hAnalyses += 1;
+      }
+    }
+
+    const rawLogs = Array.isArray(u?.analyses_log) ? u.analyses_log : [];
+    for (const entry of rawLogs) {
+      const idKey = String(entry?.id || '');
+      if (idKey && seenIds.has(idKey)) continue;
+      if (idKey) seenIds.add(idKey);
+      userLogCount += 1;
+      const ts = Number(Date.parse(String(entry?.timestamp || '')) || 0);
+      if (ts >= dayAgo) {
+        last24hAnalyses += 1;
+      }
+    }
+
+    const declaredUsed = Math.max(
+      Number(u?.analyses_used || 0),
+      Number(u?.successful_analyses || 0)
+    );
+    totalAnalyses += Math.max(userLogCount, declaredUsed);
+  }
+
+  let totalRevenue = 0;
+  let last24hPayments = 0;
+  for (const p of allPayments) {
+    const st = String((p as any)?.status || 'completed').toLowerCase();
+    const isPaid =
+      st !== 'refunded' && st !== 'chargeback' && st !== 'failed' && st !== 'canceled' && st !== 'cancelled';
+    if (!isPaid) continue;
+    const amt = Number(p?.amount || 0);
+    if (Number.isFinite(amt) && amt > 0) {
+      totalRevenue += amt;
+    }
+    const ts = Number(
+      p?.used_at || Date.parse(String((p as any)?.created_at || '')) || 0
+    );
+    if (ts >= dayAgo) {
+      last24hPayments += 1;
+    }
+  }
+
+  const snapshot: AdminStatsPayload = {
+    totalUsers,
+    totalPaidUsers,
+    totalAnalyses,
+    totalRevenue: Number(totalRevenue.toFixed(2)),
+    last24hAnalyses,
+    last24hPayments,
+    cached: false,
+    generatedAt: new Date(now).toISOString(),
+  };
+
+  memoryAdminStatsCache = {
+    expiresAt: now + ADMIN_STATS_TTL_MS,
+    data: snapshot,
+  };
+
+  if (isRedisConfigured()) {
+    try {
+      const redis = getRedisClient();
+      await redis.set(ADMIN_STATS_CACHE_KEY, JSON.stringify(snapshot), { ex: ADMIN_STATS_TTL_SECONDS });
+    } catch {
+      // Non-fatal cache write failure
+    }
+  }
+
+  return snapshot;
+}
+
 // =========================================================================
 // 6. MAIN SERVERLESS HANDLER (NEVER RETURNS 500 EXCEPT FATAL INTERNAL ERRORS)
 // =========================================================================
@@ -5137,6 +5348,10 @@ export default async function handler(req: any, res: any) {
       .toString()
       .trim()
       .toLowerCase();
+
+    if (process.env.NODE_ENV === 'test' && action === '__test_unhandled_error') {
+      throw new Error('Simulated crash secret=test_secret_leak_value at internal/stack.ts:42');
+    }
 
     switch (action) {
       case '': {
@@ -5226,6 +5441,99 @@ export default async function handler(req: any, res: any) {
           return res.status(500).json({ ok: false, success: false, error: 'storage unavailable' });
         }
         return res.status(200).json({ ok: true, success: true, storage: 'upstash-redis', latencyMs: hc.latencyMs });
+      }
+
+      case 'gethealth': {
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          status: 'ok',
+          timestamp: new Date().toISOString(),
+          version: '1.0',
+        });
+      }
+
+      case 'exportbackup': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const [allUsers, allPayments] = await Promise.all([
+          getAllServerUsersFromDb(),
+          getAllPaymentsFromDb(),
+        ]);
+
+        let totalAnalysesCount = 0;
+        const usersExport = [];
+        for (const u of allUsers) {
+          const uid = u.userId || getUserIdForEmail(u.email);
+          const storedAnalyses = await getAnalyses(uid);
+          const userAnalysesCount = Math.max(
+            storedAnalyses.length,
+            Number(u.analyses_used || 0),
+            Number(u.successful_analyses || 0)
+          );
+          totalAnalysesCount += userAnalysesCount;
+          usersExport.push({
+            email: u.email,
+            plan: normalizePlanKey(u.plan),
+            planExpiresAt: u.license_end ? new Date(u.license_end).toISOString() : null,
+            analysesCount: userAnalysesCount,
+          });
+        }
+
+        const paymentsExport = allPayments.map((p) => ({
+          orderId: String(p.order_id || p.transactionId || ''),
+          plan: String(p.plan || 'pro'),
+          amount: Number(p.amount || 0),
+          status: String(p.status || 'completed'),
+        }));
+
+        await logAdminAction({
+          adminEmail: adminAuth.user.email,
+          targetEmail: 'system:backup',
+          action: 'exportBackup',
+          details: {
+            usersCount: usersExport.length,
+            paymentsCount: paymentsExport.length,
+            analysesCount: totalAnalysesCount,
+          },
+          ip: getClientIp(req),
+        }).catch(() => {});
+
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          exportedAt: new Date().toISOString(),
+          version: '1.0',
+          users: usersExport,
+          payments: paymentsExport,
+          analysesCount: totalAnalysesCount,
+          analyses: totalAnalysesCount,
+        });
+      }
+
+      case 'getstats': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const stats = await computeAdminStatsWithCache();
+        return res.status(200).json({
+          success: true,
+          ...stats,
+        });
       }
 
       case 'me': {
@@ -6080,9 +6388,15 @@ export default async function handler(req: any, res: any) {
             });
           }
           console.error('[verify-checkout] Unhandled error');
+          await logErrorAudit({
+            action: 'verify-checkout',
+            userId: null,
+            error: 'Payment verification error',
+            ip: getClientIp(req),
+          });
           return res.status(500).json({
             success: false,
-            error: 'Payment verification failed.',
+            error: 'Something went wrong, please try again',
           });
         }
       }
@@ -6479,21 +6793,68 @@ export default async function handler(req: any, res: any) {
           monteCarlo,
         };
 
-        const marketData = await getMarketData(city, cityEntry.country, {
+        const marketData = await fetchMarketDataSafe(city, cityEntry.country, {
           forceRefresh: body.refreshMarket === true,
           disableLiveFetch: body.disableLiveMarket === true,
         });
 
-        const aiRun = await generateValidatedPropertyAnalysis({
-          propertyTitle,
-          city,
-          country: cityEntry.country,
-          inputs: uwInputs,
-          underwriting: uw,
-          marketData,
-          timestamp: analyzedAt,
-          disableCache: body.refreshAi === true,
-        });
+        const isTestEnvForAi =
+          process.env.NODE_ENV === 'test' || process.env.AQARI_ALLOW_AI_TEST_OVERRIDE === '1';
+        const aiTimeoutMs =
+          isTestEnvForAi && process.env.AQARI_AI_TIMEOUT_MS_FOR_TEST
+            ? Number(process.env.AQARI_AI_TIMEOUT_MS_FOR_TEST)
+            : 30_000;
+
+        const aiRace = await runWithTimeout(
+          generateValidatedPropertyAnalysis({
+            propertyTitle,
+            city,
+            country: cityEntry.country,
+            inputs: uwInputs,
+            underwriting: uw,
+            marketData,
+            timestamp: analyzedAt,
+            disableCache: body.refreshAi === true,
+          }),
+          aiTimeoutMs
+        );
+
+        let aiTimedOut = false;
+        let aiRun: Awaited<ReturnType<typeof generateValidatedPropertyAnalysis>>;
+        if (aiRace.timedOut) {
+          aiTimedOut = true;
+          await logErrorAudit({
+            action: 'analyze_timeout',
+            userId: userRecord.userId || getUserIdForEmail(email),
+            error: 'AI analysis exceeded 30s timeout',
+            ip: getClientIp(req),
+          });
+          const timeoutFallback = {
+            summary: 'Analysis timeout, please try again - calculated metrics only',
+            strengths: [],
+            risks: ['AI commentary timed out; calculated metrics only'],
+            recommendation: 'NEEDS_REVIEW' as const,
+            confidence: 'LOW' as const,
+            assumptions: uw.assumptions || [],
+            warnings: ['Analysis timeout, please try again', 'Calculated metrics only'],
+            calculatedMetrics: analysisResultPayload,
+          };
+          aiRun = {
+            ok: false,
+            error: 'AI validation failed',
+            reason: 'Analysis timeout, please try again',
+            cached: false,
+            model: AI_MODEL,
+            temperature: AI_TEMPERATURE,
+            maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
+            analysis: timeoutFallback,
+            fallback: timeoutFallback,
+            systemPrompt: '',
+            userPrompt: '',
+          };
+        } else {
+          aiRun = aiRace.value;
+        }
 
         const marketPayload = {
           available: marketData.available,
@@ -6506,10 +6867,14 @@ export default async function handler(req: any, res: any) {
           data: marketData.data,
         };
         const aiPayload = aiRun.ok ? aiRun.analysis : aiRun.fallback;
-        const aiError = aiRun.ok ? null : aiRun.error || 'AI validation failed';
+        const aiError = aiTimedOut
+          ? 'Analysis timeout, please try again'
+          : aiRun.ok
+          ? null
+          : aiRun.error || 'AI validation failed';
         const aiFallback = aiRun.ok ? null : aiRun.fallback;
         const aiMeta = {
-          status: aiRun.ok ? 'validated' : 'fallback',
+          status: aiRun.ok ? 'validated' : aiTimedOut ? 'timeout_fallback' : 'fallback',
           error: aiError,
           reason: aiRun.ok ? null : aiRun.reason || null,
           model: AI_MODEL,
@@ -6590,6 +6955,7 @@ export default async function handler(req: any, res: any) {
           success: true,
           analysisId,
           analyzedAt,
+          ...(aiTimedOut ? { error: 'Analysis timeout, please try again', timedOut: true } : {}),
           inputs: inputsPayload,
           cityData: cityEntry,
           result: analysisResultPayload,
@@ -9581,9 +9947,15 @@ export default async function handler(req: any, res: any) {
             });
           }
           console.error('CHECKOUT_ERROR');
+          await logErrorAudit({
+            action: 'createCheckout',
+            userId: null,
+            error: 'Checkout creation error',
+            ip: getClientIp(req),
+          });
           return res.status(500).json({
             success: false,
-            error: 'Unexpected checkout error.',
+            error: 'Something went wrong, please try again',
           });
         }
       }
@@ -10712,7 +11084,7 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const cityMarket = await getMarketData(resolvedCity, resolvedCountry, {
+        const cityMarket = await fetchMarketDataSafe(resolvedCity, resolvedCountry, {
           disableLiveFetch: body.disableLiveMarket === true,
         });
 
@@ -13938,6 +14310,9 @@ Return JSON with:
           error: `Unknown action '${action}'.`,
           supportedActions: [
             'health',
+            'getHealth',
+            'exportBackup',
+            'getStats',
             'me',
             'pricing',
             'createCheckout',
@@ -14009,10 +14384,27 @@ Return JSON with:
         error: 'storage unavailable',
       });
     }
-    console.error(`/api/app?action=${action} error:`, err?.message || 'Internal error');
+    let resolvedUserId: string | null = null;
+    try {
+      const session = await getSessionFromRequest(req);
+      if (session?.email) {
+        resolvedUserId = session.userId || getUserIdForEmail(session.email);
+      }
+    } catch {
+      resolvedUserId = null;
+    }
+    const timestamp = new Date().toISOString();
+    await logErrorAudit({
+      timestamp,
+      action: action || 'unknown',
+      userId: resolvedUserId,
+      error: 'Unhandled action failure',
+      ip: getClientIp(req),
+    });
+    console.error(`/api/app?action=${action} error`);
     return res.status(500).json({
       success: false,
-      error: 'Internal server error',
+      error: 'Something went wrong, please try again',
     });
   }
 }

@@ -1754,6 +1754,36 @@ export async function getAuditLogsFromDb(params?: {
   return getAuditLog(params);
 }
 
+export async function logErrorAudit(params: {
+  timestamp?: string;
+  action: string;
+  userId?: string | null;
+  error: string;
+  ip?: string;
+}): Promise<void> {
+  const timestamp = params.timestamp || new Date().toISOString();
+  const safeError = String(params.error || 'Unhandled server error')
+    .replace(/(bearer|token|secret|key|password|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .slice(0, 240);
+  try {
+    await logAdminAction({
+      adminEmail: 'system-error',
+      targetEmail: params.userId ? String(params.userId) : 'anonymous',
+      action: `error:${String(params.action || 'unknown').slice(0, 60)}`,
+      details: {
+        timestamp,
+        action: String(params.action || 'unknown').slice(0, 60),
+        userId: params.userId || null,
+        error: safeError,
+      },
+      ip: String(params.ip || '127.0.0.1').trim(),
+      timestamp,
+    });
+  } catch {
+    // Best-effort audit logging only; never mask the original error response
+  }
+}
+
 // =========================================================================
 // 10. ACCOUNT DELETION (GDPR / Privacy - Deletes Specific User Only)
 // =========================================================================

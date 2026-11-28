@@ -85,7 +85,52 @@ const OWNER_ADMIN_EMAILS = ['loomorastudios@gmail.com', 'azzamalshmale@gmail.com
 const isOwnerAdminEmail = (email?: string | null) =>
   Boolean(email && OWNER_ADMIN_EMAILS.includes(email.trim().toLowerCase()));
 
-export default function App() {
+interface AppErrorBoundaryState {
+  hasError: boolean;
+}
+
+export class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  AppErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): AppErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidCatch() {
+    // Error caught by boundary; prevent white screen or secret leakage
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
+          <div className="max-w-md w-full glass-panel p-8 rounded-3xl border border-rose-500/40 text-center space-y-5">
+            <AlertOctagon className="w-12 h-12 text-rose-400 mx-auto" />
+            <h1 className="text-lg font-bold tracking-tight text-white">
+              Something went wrong. Please refresh.
+            </h1>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-6 py-3 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono uppercase tracking-wider transition cursor-pointer"
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function AppContent() {
   const [currency, setCurrency] = useState<CurrencyCode>(() => {
     try {
       localStorage.removeItem('aqari_currency');
@@ -2294,5 +2339,13 @@ export default function App() {
         onTestUnlock={handleAdminTestUnlock}
       />
     </>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <AppContent />
+    </AppErrorBoundary>
   );
 }
