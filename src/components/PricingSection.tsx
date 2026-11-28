@@ -459,12 +459,12 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       )}
 
       {successToast && (
-        <div className="fixed bottom-6 right-6 z-50 p-4 rounded-xl bg-emerald-950/95 border border-emerald-500 text-white text-xs font-mono flex items-center gap-3 shadow-2xl animate-in slide-in-from-bottom-4 duration-200 max-w-md">
+        <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 p-4 rounded-xl bg-emerald-950/95 border border-emerald-500 text-white text-xs font-mono flex items-center gap-3 shadow-2xl animate-in slide-in-from-bottom-4 duration-200 sm:max-w-md">
           <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-          <span className="font-bold">{successToast}</span>
+          <span className="font-bold flex-1">{successToast}</span>
           <button
             onClick={() => setSuccessToast(null)}
-            className="text-zinc-400 hover:text-white ml-2 text-sm font-bold"
+            className="text-zinc-400 hover:text-white ml-2 text-sm font-bold min-h-[44px] min-w-[44px] flex items-center justify-center"
           >
             ×
           </button>
@@ -472,12 +472,12 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       )}
 
       {errorToast && (
-        <div className="fixed bottom-6 right-6 z-50 p-4 rounded-xl bg-rose-950/95 border border-rose-500 text-white text-xs font-mono flex items-center gap-3 shadow-2xl animate-in slide-in-from-bottom-4 duration-200 max-w-md">
+        <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 p-4 rounded-xl bg-rose-950/95 border border-rose-500 text-white text-xs font-mono flex items-center gap-3 shadow-2xl animate-in slide-in-from-bottom-4 duration-200 sm:max-w-md">
           <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
-          <span>{errorToast}</span>
+          <span className="flex-1">{errorToast}</span>
           <button
             onClick={() => setErrorToast(null)}
-            className="text-zinc-400 hover:text-white ml-2 text-sm font-bold"
+            className="text-zinc-400 hover:text-white ml-2 text-sm font-bold min-h-[44px] min-w-[44px] flex items-center justify-center"
           >
             ×
           </button>
@@ -724,7 +724,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                   disabled={isBuying || !isPackAvailable}
                   title={!isPackAvailable ? disabledTooltip : `One-time Paddle Checkout (${pack.label})`}
                   onClick={() => handleBuyCreditPack(pack.id as CreditPackId)}
-                  className={`p-3.5 rounded-xl border text-left transition group ${
+                  className={`w-full min-h-[44px] p-3.5 rounded-xl border text-left transition group ${
                     isPackAvailable
                       ? 'bg-black/50 hover:bg-[#D4AF37]/15 border-white/10 hover:border-[#D4AF37]/60 cursor-pointer'
                       : 'bg-black/30 border-white/5 opacity-60 cursor-not-allowed'

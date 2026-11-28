@@ -74,6 +74,89 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
 
       {/* Table Container */}
       <FadeInCard className="glass-panel overflow-hidden border border-white/[0.08] relative">
+        {/* Mobile Stacked Cards (<768px) */}
+        <div className="md:hidden divide-y divide-white/[0.08]">
+          {visibleRows.map((row) => {
+            const convertedPriceSqM = formatPrice(row.basePriceSqMUSD, currentCurrency);
+            const goldenVisaDisplay = row.goldenVisaUSD
+              ? formatPrice(row.goldenVisaUSD, currentCurrency, { compact: true })
+              : 'N/A';
+            const isTaxHaven = row.capitalGainsTax.includes('0%');
+            const dataType = row.dataType || 'Estimated';
+            return (
+              <div key={row.city} className="p-4 space-y-3 font-mono text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-xl shrink-0">{row.flag}</span>
+                    <div className="min-w-0">
+                      <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                        <span>{row.city}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px]">
+                          [{dataType}]
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        {row.country}
+                        {row.inflationPct != null ? ` • CPI ${row.inflationPct}%` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold shrink-0">
+                    {row.avgGrossYield}%
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-[11px] bg-white/[0.02] rounded-xl p-3 border border-white/[0.06]">
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Price / m²</div>
+                    <div className="text-white font-bold">{convertedPriceSqM}</div>
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Rental YoY</div>
+                    <div className="text-emerald-400 font-bold">+{row.rentalGrowthYoY}%</div>
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Transfer Tax</div>
+                    <div className={row.transferTaxPct > 10 ? 'text-rose-400 font-bold' : 'text-zinc-200'}>
+                      {isLockedFreeUser ? '🔒 Starter' : `${row.transferTaxPct}%`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Golden Visa</div>
+                    <div className="text-cyan-400 font-medium">
+                      {isLockedFreeUser ? '🔒 Starter+' : goldenVisaDisplay}
+                    </div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-zinc-500 text-[10px]">Capital Gains Tax</div>
+                    <div>
+                      {isLockedFreeUser ? (
+                        <span className="text-zinc-500">🔒 Locked (FREE)</span>
+                      ) : isTaxHaven ? (
+                        <span className="text-emerald-400 font-bold">0% TAX HAVEN</span>
+                      ) : (
+                        <span className="text-zinc-300">{row.capitalGainsTax}</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-[10px] text-zinc-500 truncate">
+                  {row.taxSource || row.source || 'Official Registry'} • Updated {row.updatedDate || '2026-04-01'}
+                </div>
+              </div>
+            );
+          })}
+
+          {lockedRows.map((row) => (
+            <div key={row.city} className="p-4 opacity-30 blur-[2px] select-none pointer-events-none flex items-center justify-between text-xs font-mono">
+              <span>{row.flag} {row.city}</span>
+              <span>LOCKED</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden md:block">
         <Table>
           <TableHeader className="bg-white/[0.04] border-b border-white/[0.08]">
             <TableRow className="hover:bg-transparent">
@@ -184,6 +267,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             ))}
           </TableBody>
         </Table>
+        </div>
 
         <div className="px-5 py-3 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span>

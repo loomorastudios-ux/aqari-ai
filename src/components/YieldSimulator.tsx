@@ -531,30 +531,59 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
               <span className="text-[#D4AF37] text-[10px] font-semibold">On-Demand Run</span>
             </div>
             {sim ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs font-mono">
-                  <thead>
-                    <tr className="border-b border-white/[0.06] text-zinc-500 text-[10px] uppercase">
-                      <th className="py-1.5 font-normal">Variance</th>
-                      <th className="py-1.5 font-normal">Monthly Rent</th>
-                      <th className="py-1.5 font-normal">Cap Rate</th>
-                      <th className="py-1.5 font-normal">Cash-on-Cash</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/[0.03]">
-                    {sim.sensitivityScenarios.map((sc) => (
-                      <tr key={sc.deltaPct} className={sc.deltaPct === 0 ? 'bg-[#D4AF37]/10 font-bold text-white' : 'text-zinc-300'}>
-                        <td className="py-1.5">
+              <>
+                <div className="md:hidden space-y-2">
+                  {sim.sensitivityScenarios.map((sc) => (
+                    <div
+                      key={sc.deltaPct}
+                      className={`p-3 rounded-xl border text-xs font-mono space-y-1.5 ${
+                        sc.deltaPct === 0
+                          ? 'bg-[#D4AF37]/10 border-[#D4AF37]/40 text-white font-bold'
+                          : 'bg-black/40 border-white/10 text-zinc-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span>
                           {sc.deltaPct > 0 ? `+${sc.deltaPct}% Bull` : sc.deltaPct < 0 ? `${sc.deltaPct}% Bear` : 'Base (0%)'}
-                        </td>
-                        <td className="py-1.5">{formatPrice(sc.rentUSD, 'USD')}</td>
-                        <td className="py-1.5 text-[#D4AF37] font-semibold">{sc.capRate !== null ? `${sc.capRate}%` : 'Not available'}</td>
-                        <td className="py-1.5 text-emerald-400 font-semibold">{sc.coc !== null ? `${sc.coc}%` : 'Not available'}</td>
+                        </span>
+                        <span className="text-white">{formatPrice(sc.rentUSD, 'USD')}/mo</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#D4AF37]">
+                          Cap: {sc.capRate !== null ? `${sc.capRate}%` : 'Not available'}
+                        </span>
+                        <span className="text-emerald-400">
+                          CoC: {sc.coc !== null ? `${sc.coc}%` : 'Not available'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead>
+                      <tr className="border-b border-white/[0.06] text-zinc-500 text-[10px] uppercase">
+                        <th className="py-1.5 font-normal">Variance</th>
+                        <th className="py-1.5 font-normal">Monthly Rent</th>
+                        <th className="py-1.5 font-normal">Cap Rate</th>
+                        <th className="py-1.5 font-normal">Cash-on-Cash</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.03]">
+                      {sim.sensitivityScenarios.map((sc) => (
+                        <tr key={sc.deltaPct} className={sc.deltaPct === 0 ? 'bg-[#D4AF37]/10 font-bold text-white' : 'text-zinc-300'}>
+                          <td className="py-1.5">
+                            {sc.deltaPct > 0 ? `+${sc.deltaPct}% Bull` : sc.deltaPct < 0 ? `${sc.deltaPct}% Bear` : 'Base (0%)'}
+                          </td>
+                          <td className="py-1.5">{formatPrice(sc.rentUSD, 'USD')}</td>
+                          <td className="py-1.5 text-[#D4AF37] font-semibold">{sc.capRate !== null ? `${sc.capRate}%` : 'Not available'}</td>
+                          <td className="py-1.5 text-emerald-400 font-semibold">{sc.coc !== null ? `${sc.coc}%` : 'Not available'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             ) : (
               <div className="text-[11px] font-mono text-zinc-500 py-2">
                 Click RUN ANALYSIS to populate -10% / 0% / +10% sensitivity scenarios.

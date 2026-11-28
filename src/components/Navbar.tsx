@@ -279,7 +279,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 whileTap={{ scale: 0.99 }}
                 transition={{ duration: 0.15 }}
                 onClick={onOpenAuth}
-                className="relative inline-flex items-center justify-center p-0.5 overflow-hidden rounded-xl group cursor-pointer min-h-[38px] sm:min-h-[44px] shrink-0 border border-[#D4AF37]/60 hover:border-[#D4AF37]"
+                className="relative inline-flex items-center justify-center p-0.5 overflow-hidden rounded-xl group cursor-pointer min-h-[44px] shrink-0 border border-[#D4AF37]/60 hover:border-[#D4AF37]"
                 title="Sign in to Terminal"
               >
                 <span className="w-full h-full bg-gradient-to-br from-[#D4AF37] via-[#C5A028] to-[#996515] group-hover:from-[#F3E5AB] group-hover:to-[#D4AF37] absolute opacity-20 group-hover:opacity-100 transition"></span>
@@ -297,12 +297,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
-                      className="flex items-center gap-2 p-1 sm:p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs text-white transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/50"
+                      className="flex items-center gap-2 px-2 py-1 sm:p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs text-white transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/50 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 justify-center"
                       title={user.email}
                     >
                       <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#D4AF37] to-[#8B5CF6] flex items-center justify-center text-black font-bold text-xs uppercase shadow-sm overflow-hidden shrink-0">
                         {user.picture ? (
-                          <img src={user.picture} alt={user.email} className="w-full h-full object-cover" />
+                          <img src={user.picture} alt={user.email} loading="lazy" className="w-full h-full object-cover" />
                         ) : (
                           user.email.charAt(0).toUpperCase()
                         )}
@@ -426,7 +426,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 className="w-full py-3 px-4 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
               >
                 <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>Log Out</span>
+                <span>Sign Out</span>
               </button>
             )}
 
@@ -434,7 +434,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <a
               href="#properties"
               onClick={() => setMobileMenuOpen(false)}
-              className="px-3.5 py-2.5 rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
+              className="px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
             >
               <span>Asset Intelligence</span>
               <span className="text-[10px] font-mono text-zinc-500">PROPERTIES</span>
@@ -442,7 +442,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <a
               href="#yield-simulator"
               onClick={() => setMobileMenuOpen(false)}
-              className="px-3.5 py-2.5 rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
+              className="px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
             >
               <span>Yield Simulator</span>
               <span className="text-[10px] font-mono text-zinc-500">CALCULATOR</span>
@@ -450,7 +450,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <a
               href="#matrix"
               onClick={() => setMobileMenuOpen(false)}
-              className="px-3.5 py-2.5 rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
+              className="px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
             >
               <span>Cross-Border Matrix</span>
               <span className="text-[10px] font-mono text-zinc-500">RADAR</span>
@@ -458,7 +458,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <a
               href="#portfolio"
               onClick={() => setMobileMenuOpen(false)}
-              className="px-3.5 py-2.5 rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
+              className="px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm text-zinc-300 hover:text-white hover:bg-white/[0.06] transition flex items-center justify-between"
             >
               <span>Portfolio AUM</span>
               <span className="text-[10px] font-mono text-zinc-500">ALLOCATION</span>
@@ -466,7 +466,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <a
               href="#pricing"
               onClick={() => setMobileMenuOpen(false)}
-              className="px-3.5 py-2.5 rounded-xl text-sm text-[#D4AF37] bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 transition flex items-center justify-between font-semibold"
+              className="px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm text-[#D4AF37] bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 transition flex items-center justify-between font-semibold"
             >
               <span>Pricing Tiers</span>
               <span className="text-[10px] font-mono text-[#D4AF37]">PADDLE</span>

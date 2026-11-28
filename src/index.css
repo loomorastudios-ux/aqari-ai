@@ -188,10 +188,20 @@ input[data-numeric="true"] {
   text-align: left;
 }
 
+/* Prevent iOS Safari zoom on focus without changing desktop input sizing */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 /* Support iOS safe area insets (notched iPhones) */
 @supports (padding: max(0px)) {
   .safe-area-bottom {
     padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
 }
+
 

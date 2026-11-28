@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Aqari - عقاري",
-  "short_name": "Aqari",
-  "description": "Aqari - AI Real Estate Platform in Oman",
+  "name": "AQARI GLOBAL TERMINAL",
+  "short_name": "AQARI",
+  "description": "AI-powered real estate investment analysis for Oman & GCC. Calculate NOI, Cap Rate, Cash Flow, IRR and get PDF reports.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

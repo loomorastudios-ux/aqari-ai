@@ -25,10 +25,10 @@ const buttonVariants = cva(
           'bg-purple-500/20 text-purple-200 border border-purple-500/40 hover:bg-purple-500 hover:text-black',
       },
       size: {
-        default: 'min-h-[40px] px-4 py-2',
-        sm: 'min-h-[32px] rounded-lg px-3 py-1.5 text-[11px]',
+        default: 'min-h-[44px] px-4 py-2',
+        sm: 'min-h-[44px] sm:min-h-[36px] rounded-lg px-3 py-1.5 text-[11px]',
         lg: 'min-h-[46px] rounded-xl px-6 py-3 text-xs uppercase tracking-wider',
-        icon: 'h-9 w-9 rounded-lg',
+        icon: 'min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] sm:h-9 sm:w-9 rounded-lg',
       },
     },
     defaultVariants: {

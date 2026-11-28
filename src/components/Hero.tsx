@@ -117,7 +117,7 @@ export const Hero: React.FC<HeroProps> = ({
     <section className="relative pt-12 pb-16 px-4 lg:px-8 max-w-7xl mx-auto z-10">
 
       {/* Global Terminal World Clocks */}
-      <div className="flex flex-wrap items-center justify-center gap-3 md:gap-6 mb-8 text-[11px] font-mono text-zinc-400">
+      <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 md:gap-6 mb-8 text-[11px] font-mono text-zinc-400">
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
           <span className="text-zinc-500">MCT</span>
           <span className="text-white font-semibold">{times.mct || '11:20:25'}</span>
@@ -236,7 +236,7 @@ export const Hero: React.FC<HeroProps> = ({
       </div>
 
       {/* Moving Bottom Ticker Bar */}
-      <div className="mt-12 -mx-4 lg:-mx-8">
+      <div className="mt-12 -mx-4 lg:-mx-8 overflow-x-hidden">
         <div
           id="bottomTicker"
           style={{
@@ -271,7 +271,7 @@ export const Hero: React.FC<HeroProps> = ({
       </div>
 
       {/* Macro & Benchmark Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-10">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mt-10">
 
         <FadeInCard delay={0} className="glass-panel p-5 relative overflow-hidden group">
           <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between gap-1">
