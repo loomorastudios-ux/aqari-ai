@@ -1,0 +1,147 @@
+# AQARI GLOBAL TERMINAL — LAUNCH CHECKLIST
+
+Pre-flight production readiness checklist covering environment configuration, Vercel project settings, Paddle Sandbox-to-Live cutover, Admin Console wiring, 6-step smoke test, rollback procedures, and operational guardrails.
+
+> **IMPORTANT:** Do NOT switch Paddle to Live or deploy directly to Production until all Preview Sandbox checks pass cleanly.
+
+---
+
+## 1. Production Environment Variables (Names Only — Never Commit Values)
+
+Set these in **Vercel Project Settings → Environment Variables** with exact scope separation (`Preview` vs `Production`):
+
+### Core & AI (Server-Only Secrets)
+- `GEMINI_API_KEY`
+- `APP_URL` (`https://aqari-ai-rho.vercel.app` for Production; preview URL for Preview)
+- `SESSION_SECRET` (minimum 32-byte cryptographically random secret; rotate from dev/preview)
+- `ADMIN_EMAIL` (exact Google Workspace/Gmail address allowed into Admin Console)
+
+### Google OAuth
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+- `GOOGLE_REDIRECT_URI` (`https://aqari-ai-rho.vercel.app/api/auth/callback/google`)
+- `VITE_GOOGLE_CLIENT_ID` (public client ID exposed to Vite frontend)
+- `VITE_GOOGLE_REDIRECT_URI`
+- `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (if referenced by shared client config)
+- `NEXTAUTH_URL`
+- `NEXTAUTH_SECRET`
+
+### Paddle Payments — Server-Only Secrets
+- `PADDLE_API_KEY` (Live API key in Production; Sandbox key in Preview)
+- `PADDLE_CLIENT_SIDE_TOKEN`
+- `PADDLE_WEBHOOK_SECRET` (Live webhook endpoint signing secret in Production; Sandbox secret in Preview)
+- `PADDLE_ENVIRONMENT` (`live` for Production; `sandbox` for Preview)
+- `PADDLE_PRICE_STARTER`
+- `PADDLE_PRICE_PRO`
+- `PADDLE_PRICE_SOVEREIGN`
+- `PADDLE_PRICE_ENTERPRISE`
+- `PADDLE_PRICE_CREDIT_25`
+- `PADDLE_PRICE_CREDIT_100`
+- `PADDLE_PRICE_CREDIT_500`
+
+### Paddle Checkout — Public Frontend Tokens Only
+*(Never put `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, or Price IDs in `VITE_*` variables)*
+- `VITE_PADDLE_CLIENT_TOKEN` (Live client token in Production; Sandbox client token in Preview)
+- `VITE_PADDLE_ENVIRONMENT` (`production` for Production; `sandbox` for Preview)
+- `NEXT_PUBLIC_PADDLE_CLIENT_TOKEN`
+- `NEXT_PUBLIC_PADDLE_ENVIRONMENT`
+
+### Transactional Email
+- `RESEND_API_KEY`
+- `EMAIL_FROM` (verified sender domain in Resend)
+
+### Persistent Storage (Upstash Redis / Vercel KV)
+*(Use a dedicated Production Redis database separate from Preview)*
+- `KV_URL`
+- `KV_REST_API_URL`
+- `KV_REST_API_TOKEN`
+- `UPSTASH_REDIS_REST_URL`
+- `UPSTASH_REDIS_REST_TOKEN`
+
+### Scheduled Cron Jobs
+- `CRON_SECRET` (Vercel Cron Authorization Bearer secret matching `/api/cron/check-expiry`)
+
+### Deprecated / Unused
+- `ADMIN_TOKEN` — keep **unset** in Production unless an emergency legacy CLI script explicitly requires it (primary admin access uses `ADMIN_EMAIL` + Google-verified session).
+
+---
+
+## 2. Vercel Project Settings
+
+1. **Framework & Build**
+   - Build Command: `npm run build`
+   - Output Directory: `dist`
+   - Node.js Version: `20.x`
+2. **Environment Isolation**
+   - Strictly scope Sandbox keys (`PADDLE_ENVIRONMENT=sandbox`, `VITE_PADDLE_ENVIRONMENT=sandbox`, Sandbox Redis, Sandbox tokens) to **Preview**.
+   - Strictly scope Live keys (`PADDLE_ENVIRONMENT=live`, `VITE_PADDLE_ENVIRONMENT=production`, Live Redis, Live tokens) to **Production**.
+3. **Security Headers (`vercel.json`)**
+   - Verify active response headers on `https://aqari-ai-rho.vercel.app`:
+     - `X-Frame-Options: DENY`
+     - `X-Content-Type-Options: nosniff`
+     - `Referrer-Policy: strict-origin-when-cross-origin`
+     - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
+     - `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`
+     - `Content-Security-Policy` (includes `frame-ancestors 'none'`)
+4. **Cron Schedule**
+   - Confirm `/api/cron/check-expiry` runs daily (`0 9 * * *`) and `CRON_SECRET` is configured.
+
+---
+
+## 3. Paddle Sandbox → Live Cutover Checklist
+
+1. Create Live Products & Prices in Paddle Live Dashboard matching all plans (`STARTER`, `PRO`, `SOVEREIGN`, `ENTERPRISE`) and credit packs (`25`, `100`, `500`).
+2. Configure Live Webhook destination in Paddle Live Dashboard:
+   - URL: `https://aqari-ai-rho.vercel.app/api/app?action=paddleWebhook`
+   - Subscribed events: `transaction.completed`, `transaction.paid`, `transaction.canceled`, `transaction.payment_failed`, `subscription.activated`, `subscription.updated`, `subscription.canceled`, `subscription.past_due`, `adjustment.created`, `adjustment.updated`.
+3. Copy the Live Webhook Signing Secret into Vercel Production env `PADDLE_WEBHOOK_SECRET`.
+4. Copy Live `PADDLE_API_KEY`, Live `PADDLE_PRICE_*` IDs, and Live `VITE_PADDLE_CLIENT_TOKEN` into Vercel **Production** environment variables.
+5. Set `PADDLE_ENVIRONMENT=live` and `VITE_PADDLE_ENVIRONMENT=production` in Vercel **Production**.
+6. Deploy Production, then run **one controlled $1 Live verification purchase** using an authorized test account:
+   - Confirm webhook signature verification succeeds (`200 OK`).
+   - Confirm plan/credits upgrade persists in Redis and appears in Admin Console.
+   - Immediately trigger a **full refund** (`cancel-subscription` or Paddle dashboard adjustment) and confirm entitlement reverts cleanly to `FREE`.
+
+---
+
+## 4. Admin App Setup (`https://admin-aqari2.vercel.app`)
+
+1. Set `VITE_MAIN_API_BASE=https://aqari-ai-rho.vercel.app` (or Preview API base while testing in Preview) in the Admin Vercel project.
+2. Verify `ADMIN_EMAIL` in the main app matches the exact Google account used to sign in on Admin.
+3. In Google Cloud Console → OAuth 2.0 Client → Authorized JavaScript origins, ensure `https://admin-aqari2.vercel.app` is listed alongside `https://aqari-ai-rho.vercel.app`.
+4. Confirm CORS headers on `/api/admin` and `/api/app` reflect `Access-Control-Allow-Origin: https://admin-aqari2.vercel.app` with `Access-Control-Allow-Credentials: true` and `SameSite=None; Secure; HttpOnly` cookie behavior for admin requests.
+5. Test Admin login, user inspection, order audit logs, and lock/unlock actions in **Preview** before Production cutover.
+
+---
+
+## 5. 6-Step Smoke Test (Run in Preview with Sandbox First, Then Once After Live Cutover)
+
+1. **Login with Google**: Sign in via Google OAuth; verify HttpOnly session cookie is issued and `/api/app?action=session` returns authenticated profile.
+2. **Create Analysis**: Submit a property underwriting calculation in the terminal; verify deterministic financial metrics match `lib/underwriting.ts` and AI summary respects schema + rate limit (`10/hr`).
+3. **Export PDF**: Export the saved analysis PDF; confirm ownership check passes for your own ID, rejects tampered cross-user IDs with `403`/`404`, and displays the `"AI-assisted estimate, not financial advice"` disclaimer.
+4. **Buy Sandbox Plan**: Complete checkout via Paddle Sandbox; confirm `verify-payment` and webhook credit the subscription/pack once (replay/duplicate transaction ID stays idempotent).
+5. **Refund Removes Plan**: Trigger cancellation/refund; confirm Paddle adjustment processes and plan downgrades to `FREE` immediately.
+6. **Admin Sees Payment**: Log into Admin Console (`https://admin-aqari2.vercel.app`); verify payment, order record, and audit log entry appear accurately.
+
+---
+
+## 6. Rollback Plan
+
+1. **Application Code Rollback (Instant via Vercel)**:
+   - Open **Vercel Dashboard → Deployments** → locate last known-good **Ready** deployment → click **Promote to Production**.
+   - Alternatively run locally: `git revert <commit_sha>` and push to main branch.
+2. **Database / Redis State**:
+   - Do NOT flush or reset Upstash Redis in Production. Inspect affected user/payment keys via Upstash console or Admin endpoints before manual repair.
+3. **Emergency Payment / Checkout Kill Switch**:
+   - In Vercel Production Environment Variables, unset `PADDLE_ENVIRONMENT` (or rotate `PADDLE_API_KEY`) and redeploy immediately to halt new checkout session creation while keeping read-only user dashboards operational.
+   - To revoke all active user sessions in an incident, rotate `SESSION_SECRET` and redeploy.
+
+---
+
+## 7. Production Do-Nots
+
+- **Do NOT** run casual or repeated Live card tests; test checkout flows in Preview + Paddle Sandbox only (except the single controlled $1 live smoke verification + immediate refund).
+- **Do NOT** commit `.env`, `.env.local`, API keys, webhook secrets, or `SESSION_SECRET` to Git.
+- **Do NOT** expose `PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `UPSTASH_REDIS_REST_TOKEN`, or `PADDLE_PRICE_*` in any `VITE_*` or frontend file.
+- **Do NOT** set `Access-Control-Allow-Origin: *` or weaken `SameSite` / `HttpOnly` / `Secure` cookie flags.
+- **Do NOT** share `ADMIN_TOKEN` or admin session cookies.

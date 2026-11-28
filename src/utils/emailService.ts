@@ -6,8 +6,7 @@ import { PRODUCTION_URL, getPlanConfig } from '../../lib/plans';
 /**
  * Sends email via backend Resend / Nodemailer API or logs fallback
  */
-export async function sendEmail(to: string, subject: string, body: string): Promise<boolean> {
-  console.log(`[AQARI EMAIL SERVICE] From: noreply@aqari-ai-rho.vercel.app | To: ${to} | Subject: "${subject}"\n${body}`);
+export async function sendEmail(_to: string, _subject: string, _body: string): Promise<boolean> {
   return true;
 }
 

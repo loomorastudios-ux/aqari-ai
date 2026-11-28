@@ -970,7 +970,14 @@ function escapeHtml(raw: any): string {
 
 function hasScriptInjection(val: string): boolean {
   if (!val) return false;
-  return /<\s*script\b/i.test(val) || /javascript\s*:/i.test(val) || val.includes('\0');
+  return (
+    /<\s*(script|iframe|svg|object|embed)\b/i.test(val) ||
+    /<[^>]*\bon[a-z]+\s*=/i.test(val) ||
+    /javascript\s*:/i.test(val) ||
+    /vbscript\s*:/i.test(val) ||
+    /data\s*:\s*text\/html/i.test(val) ||
+    val.includes('\0')
+  );
 }
 
 function validateSafeId(raw: any, fieldName = 'id'): { ok: true; value: string } | { ok: false; error: string } {
@@ -6072,13 +6079,10 @@ export default async function handler(req: any, res: any) {
               error: 'storage unavailable',
             });
           }
-          console.error('[verify-checkout] Unhandled error:', err);
+          console.error('[verify-checkout] Unhandled error');
           return res.status(500).json({
             success: false,
-            error: publicError(
-              'Payment verification failed.',
-              `Verify failed: ${err?.message || String(err || 'Unknown error')} | order_id:${orderId || 'none'}`
-            ),
+            error: 'Payment verification failed.',
           });
         }
       }
@@ -8392,6 +8396,14 @@ export default async function handler(req: any, res: any) {
         if (!email) {
           return res.status(401).json({ success: false, error: 'Authentication required' });
         }
+        const rl = await checkRateLimit(`del:${email}`, 30, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
         const idCheck = validateSafeId(body.id || getQueryParam(req, url, 'id') || '', 'id');
         if (!idCheck.ok) {
           return res.status(400).json({ success: false, error: idCheck.error, code: 'INVALID_INPUTS' });
@@ -8633,6 +8645,14 @@ export default async function handler(req: any, res: any) {
         const email = (await getSessionEmailFromReq(req)) || '';
         if (!email) {
           return res.status(401).json({ error: 'Authentication required' });
+        }
+        const rl = await checkRateLimit(`sov:${email}`, 20, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
         }
         const userRecord =
           (await getUserFromDb(email)) || (await getOrCreateServerUser(email));
@@ -9560,10 +9580,10 @@ export default async function handler(req: any, res: any) {
               error: 'storage unavailable',
             });
           }
-          console.error('CHECKOUT_ERROR', error);
+          console.error('CHECKOUT_ERROR');
           return res.status(500).json({
             success: false,
-            error: publicError('Unexpected checkout error.', error?.message),
+            error: 'Unexpected checkout error.',
           });
         }
       }
@@ -9846,6 +9866,14 @@ export default async function handler(req: any, res: any) {
         if (!sessionEmail) {
           return res.status(401).json({ success: false, error: 'Authentication required' });
         }
+        const rl = await checkRateLimit(`apikey:${sessionEmail}`, 20, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
         const dbUser =
           (await getUserFromDb(sessionEmail)) || (await getOrCreateServerUser(sessionEmail));
         const lockState = evaluateLockState(dbUser);
@@ -9889,6 +9917,14 @@ export default async function handler(req: any, res: any) {
         const sessionEmail = await getSessionEmailFromReq(req);
         if (!sessionEmail) {
           return res.status(401).json({ success: false, error: 'Authentication required' });
+        }
+        const rl = await checkRateLimit(`apikey:${sessionEmail}`, 20, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
         }
         const dbUser =
           (await getUserFromDb(sessionEmail)) || (await getOrCreateServerUser(sessionEmail));
@@ -10481,6 +10517,15 @@ export default async function handler(req: any, res: any) {
       }
 
       case 'city-search': {
+        const ip = getClientIp(req);
+        const rl = await checkRateLimit(`citysearch:${ip}`, 60, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
         const q = getQueryParam(req, url, 'q').trim();
         if (!q || q.length < 1) {
           return res.status(200).json({ success: true, suggestions: [] });
@@ -10545,6 +10590,14 @@ export default async function handler(req: any, res: any) {
         const email = (await getSessionEmailFromReq(req)) || '';
         if (!email) {
           return res.status(401).json({ error: 'Authentication required to analyze a city' });
+        }
+        const rl = await checkRateLimit(`cityanalyze:${email}`, 20, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
         }
         const cityTextCheck = validateSafeText(body.city || '', 'city', { required: true, maxLen: 120 });
         if (!cityTextCheck.ok) {
@@ -10752,6 +10805,20 @@ export default async function handler(req: any, res: any) {
         const code = url.searchParams.get('code');
         const error = url.searchParams.get('error');
 
+        const rawOriginCandidate = (() => {
+          const proto = String(req?.headers?.['x-forwarded-proto'] || 'https').split(',')[0].trim();
+          const host = String(req?.headers?.host || '').split(',')[0].trim();
+          const derived = host ? `${proto === 'http' ? 'http' : 'https'}://${host}` : url.origin;
+          if (
+            derived === 'https://aqari-ai-rho.vercel.app' ||
+            /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(derived) ||
+            /^http:\/\/localhost(?::\d+)?$/i.test(derived)
+          ) {
+            return derived;
+          }
+          return 'https://aqari-ai-rho.vercel.app';
+        })();
+
         if (error) {
           return res.status(400).send(`
             <!DOCTYPE html>
@@ -10762,7 +10829,7 @@ export default async function handler(req: any, res: any) {
                 <p style="color:#f87171;">${escapeHtml(error)}</p>
                 <script>
                   if (window.opener) {
-                    window.opener.postMessage({ type: 'AQARI_GOOGLE_AUTH_CALLBACK', error: ${JSON.stringify(String(error))} }, '*');
+                    window.opener.postMessage({ type: 'AQARI_GOOGLE_AUTH_CALLBACK', error: ${JSON.stringify(String(error))} }, ${JSON.stringify(rawOriginCandidate)});
                     window.close();
                   } else {
                     setTimeout(() => { window.location.href = '/#/landing'; }, 2500);
@@ -10840,7 +10907,7 @@ export default async function handler(req: any, res: any) {
                       })}
                     };
                     if (window.opener) {
-                      window.opener.postMessage(payload, '*');
+                      window.opener.postMessage(payload, ${JSON.stringify(rawOriginCandidate)});
                       window.close();
                     } else {
                       window.location.href = '/#/terminal';
@@ -10849,8 +10916,8 @@ export default async function handler(req: any, res: any) {
                 </body>
               </html>
             `);
-          } catch (err: any) {
-            const safeMsg = escapeHtml(publicError('Authentication error', err?.message));
+          } catch {
+            const safeMsg = escapeHtml('Authentication error');
             return res.status(200).send(`
               <!DOCTYPE html>
               <html>
@@ -11186,6 +11253,14 @@ export default async function handler(req: any, res: any) {
         const email = (await getSessionEmailFromReq(req)) || '';
         if (!email || !email.includes('@')) {
           return res.status(401).json({ success: false, error: 'Authentication required' });
+        }
+        const rl = await checkRateLimit(`clearres:${email}`, 30, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
         }
         const rawTool = String(body.tool || '').trim().toLowerCase();
         const { user: hydratedDb } = await readUserFromDbStatus(email);
@@ -13133,10 +13208,10 @@ Return JSON with:
               error: `Paddle transaction ${rawOrderId} does not match credit pack ${pack.id}.`,
             });
           }
-        } catch (err: any) {
+        } catch {
           return res.status(502).json({
             success: false,
-            error: publicError('Unable to verify payment transaction. Please retry.', `Unable to verify Paddle transaction: ${err?.message || 'network error'}`),
+            error: 'Unable to verify payment transaction. Please retry.',
           });
         }
 
@@ -13934,10 +14009,10 @@ Return JSON with:
         error: 'storage unavailable',
       });
     }
-    console.error(`/api/app?action=${action} error:`, err);
+    console.error(`/api/app?action=${action} error:`, err?.message || 'Internal error');
     return res.status(500).json({
       success: false,
-      error: publicError('Internal server error', err?.message || String(err || 'App API error')),
+      error: 'Internal server error',
     });
   }
 }

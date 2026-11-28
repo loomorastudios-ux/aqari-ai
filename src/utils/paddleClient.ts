@@ -171,7 +171,7 @@ async function handlePaddleEvent(event: PaddleEventData) {
   }
 
   if (event.name === 'checkout.error' || event.name === 'checkout.failed' || (event as any)?.error) {
-    console.error('[Paddle] Checkout error event:', event);
+    console.error('[Paddle] Checkout error event:', String(event.name || 'error'));
     const rawError = (event as any)?.error || (event as any)?.detail || event;
     const detail = formatPaddleCheckoutErrorMessage(
       rawError,
@@ -208,10 +208,7 @@ async function handlePaddleEvent(event: PaddleEventData) {
         const creditData = await creditRes.json().catch(() => null);
         if (!creditRes.ok || !creditData?.success) {
           const msg = creditData?.error || 'Unable to verify Paddle credit pack transaction.';
-          console.error('[Paddle] Credit pack verification error:', {
-            status: creditRes.status,
-            creditData,
-          });
+          console.error('[Paddle] Credit pack verification failed with status:', creditRes.status);
           handlers?.onError?.(msg);
           return;
         }
@@ -259,7 +256,7 @@ async function handlePaddleEvent(event: PaddleEventData) {
 
       if (!verifyRes.ok || !verifyData?.success) {
         const msg = verifyData?.error || 'Unable to verify Paddle payment with server.';
-        console.error('[Paddle] Payment verification error:', { verifyStatus: verifyRes.status, verifyData });
+        console.error('[Paddle] Payment verification failed with status:', verifyRes.status);
         handlers?.onError?.(msg);
         return;
       }
