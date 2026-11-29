@@ -212,59 +212,102 @@ export const MarketIntelligencePanel: React.FC<MarketIntelligencePanelProps> = (
 
       {/* Cross-Market Intelligence Table */}
       {markets.length > 0 && (
-        <div className="glass-panel overflow-x-auto">
-          <table className="w-full text-left text-xs font-mono">
-            <thead className="bg-white/[0.03] border-b border-white/[0.08] text-zinc-400 uppercase">
-              <tr>
-                <th className="py-3 px-4">Market</th>
-                <th className="py-3 px-4">Rent Growth</th>
-                <th className="py-3 px-4">Vacancy</th>
-                <th className="py-3 px-4">Mortgage Rate</th>
-                <th className="py-3 px-4">Volume</th>
-                <th className="py-3 px-4">Supply / Demand</th>
-                <th className="py-3 px-4">Pol/Econ Risk</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[0.05]">
-              {markets.map((m) => (
-                <tr
-                  key={m.city}
-                  onClick={() => setSelectedCityName(m.city)}
-                  className={`cursor-pointer hover:bg-white/[0.03] ${
-                    selected?.city === m.city ? 'bg-[#D4AF37]/[0.06]' : ''
-                  }`}
-                >
-                  <td className="py-3 px-4 font-bold text-white whitespace-nowrap">
+        <div className="glass-panel overflow-hidden">
+          <div className="md:hidden divide-y divide-white/[0.06] font-mono text-xs">
+            {markets.map((m) => (
+              <button
+                key={m.city}
+                type="button"
+                onClick={() => setSelectedCityName(m.city)}
+                className={`w-full text-left p-4 space-y-2.5 transition cursor-pointer ${
+                  selected?.city === m.city ? 'bg-[#D4AF37]/10' : 'hover:bg-white/[0.03]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-white text-sm">
                     {m.flag} {m.city}
-                  </td>
-                  <td className="py-3 px-4">
+                  </span>
+                  <span className="text-[#D4AF37] font-bold">{m.interestRatePct}% Rate</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px] bg-black/30 rounded-xl p-2.5 border border-white/[0.06]">
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Rent Growth</div>
                     <div className="text-emerald-300 font-bold">+{m.rentGrowthYoY}%</div>
-                    <div className="text-[10px] text-zinc-500">{m.rentGrowthSource} ({m.rentGrowthDate})</div>
-                  </td>
-                  <td className="py-3 px-4">
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Vacancy</div>
                     <div className="text-cyan-300 font-bold">{m.vacancyPct}%</div>
-                    <div className="text-[10px] text-zinc-500">{m.vacancyDate}</div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="text-[#D4AF37] font-bold">{m.interestRatePct}%</div>
-                    <div className="text-[10px] text-zinc-500">{m.interestRateDate}</div>
-                  </td>
-                  <td className="py-3 px-4">
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Volume</div>
                     <div className="text-white">{formatPrice(m.transactionVolumeUSD, currentCurrency, { compact: true })}</div>
-                    <div className="text-[10px] text-zinc-500">{m.transactionDate}</div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="text-zinc-200">{m.supplyDemandBalance}</div>
-                    <div className="text-[10px] text-zinc-500">{m.supplyDemandDate}</div>
-                  </td>
-                  <td className="py-3 px-4">
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Pol/Econ Risk</div>
                     <div className="text-emerald-300">{m.politicalEconomicRisk} ({m.riskScore})</div>
-                    <div className="text-[10px] text-zinc-500">{m.riskDate}</div>
-                  </td>
+                  </div>
+                </div>
+                <div className="text-[10px] text-zinc-400">
+                  {m.supplyDemandBalance} • {m.rentGrowthSource} ({m.rentGrowthDate})
+                </div>
+              </button>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="bg-white/[0.03] border-b border-white/[0.08] text-zinc-400 uppercase">
+                <tr>
+                  <th className="py-3 px-4">Market</th>
+                  <th className="py-3 px-4">Rent Growth</th>
+                  <th className="py-3 px-4">Vacancy</th>
+                  <th className="py-3 px-4">Mortgage Rate</th>
+                  <th className="py-3 px-4">Volume</th>
+                  <th className="py-3 px-4">Supply / Demand</th>
+                  <th className="py-3 px-4">Pol/Econ Risk</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {markets.map((m) => (
+                  <tr
+                    key={m.city}
+                    onClick={() => setSelectedCityName(m.city)}
+                    className={`cursor-pointer hover:bg-white/[0.03] ${
+                      selected?.city === m.city ? 'bg-[#D4AF37]/[0.06]' : ''
+                    }`}
+                  >
+                    <td className="py-3 px-4 font-bold text-white whitespace-nowrap">
+                      {m.flag} {m.city}
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-emerald-300 font-bold">+{m.rentGrowthYoY}%</div>
+                      <div className="text-[10px] text-zinc-500">{m.rentGrowthSource} ({m.rentGrowthDate})</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-cyan-300 font-bold">{m.vacancyPct}%</div>
+                      <div className="text-[10px] text-zinc-500">{m.vacancyDate}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-[#D4AF37] font-bold">{m.interestRatePct}%</div>
+                      <div className="text-[10px] text-zinc-500">{m.interestRateDate}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-white">{formatPrice(m.transactionVolumeUSD, currentCurrency, { compact: true })}</div>
+                      <div className="text-[10px] text-zinc-500">{m.transactionDate}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-zinc-200">{m.supplyDemandBalance}</div>
+                      <div className="text-[10px] text-zinc-500">{m.supplyDemandDate}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-emerald-300">{m.politicalEconomicRisk} ({m.riskScore})</div>
+                      <div className="text-[10px] text-zinc-500">{m.riskDate}</div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

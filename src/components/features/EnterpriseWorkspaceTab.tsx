@@ -259,18 +259,18 @@ export const EnterpriseWorkspaceTab: React.FC<EnterpriseWorkspaceTabProps> = ({
           <div className="text-xs font-bold text-[#D4AF37] uppercase">
             Team Members &amp; Role Access Control (Analyst / Manager / Admin)
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 text-xs">
             <input
               type="email"
               value={inviteEmail}
               onChange={(e) => setInviteEmail(e.target.value)}
               placeholder="teammate@company.com"
-              className="px-3 py-1.5 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="w-full sm:w-auto px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white min-h-[44px]"
             />
             <select
               value={inviteRole}
               onChange={(e) => setInviteRole(e.target.value as WorkspaceRole)}
-              className="px-2.5 py-1.5 rounded-xl bg-black/70 border border-white/15 text-white"
+              className="w-full sm:w-auto px-2.5 py-2 rounded-xl bg-black/70 border border-white/15 text-white min-h-[44px]"
             >
               <option value="Analyst">Analyst</option>
               <option value="Manager">Manager</option>
@@ -286,14 +286,56 @@ export const EnterpriseWorkspaceTab: React.FC<EnterpriseWorkspaceTabProps> = ({
                 );
                 setInviteEmail('');
               }}
-              className="px-3.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-bold cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-bold cursor-pointer disabled:opacity-50"
             >
               Invite Member
             </button>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Member Cards (<768px) */}
+        <div className="md:hidden space-y-2.5">
+          {(activeOrg?.members || []).map((m) => (
+            <div key={m.email} className="p-3.5 rounded-xl bg-black/40 border border-white/10 space-y-2 text-xs">
+              <div className="font-bold text-white break-all">{m.email}</div>
+              <div className="text-[11px] text-zinc-400">Added by {m.addedBy}</div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <select
+                  value={m.role}
+                  disabled={myRole !== 'Admin' || loading}
+                  onChange={(e) =>
+                    postWorkspace(
+                      { subAction: 'update-role', memberEmail: m.email, role: e.target.value },
+                      `Updated ${m.email} role to ${e.target.value}.`
+                    )
+                  }
+                  className="px-2.5 py-1.5 min-h-[44px] rounded-lg bg-black/70 border border-white/15 text-[#D4AF37] font-bold disabled:opacity-60"
+                >
+                  <option value="Analyst">Analyst</option>
+                  <option value="Manager">Manager</option>
+                  <option value="Admin">Admin</option>
+                </select>
+                {m.email !== activeOrg?.ownerEmail && (
+                  <button
+                    type="button"
+                    disabled={myRole !== 'Admin' || loading}
+                    onClick={() =>
+                      postWorkspace(
+                        { subAction: 'remove-member', memberEmail: m.email },
+                        `Removed ${m.email}.`
+                      )
+                    }
+                    className="px-3 min-h-[44px] rounded-lg bg-rose-500/10 text-rose-400 hover:text-rose-200 disabled:opacity-40 cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-white/[0.03] border-b border-white/[0.08] text-zinc-400">
               <tr>

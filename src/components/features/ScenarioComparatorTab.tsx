@@ -276,8 +276,58 @@ export const ScenarioComparatorTab: React.FC<ScenarioComparatorTabProps> = ({
 
       {results.length > 0 && (
         <>
-          {/* Comparison Table */}
-          <div className="glass-panel overflow-x-auto">
+          {/* Mobile Stacked Cards (<768px) */}
+          <div className="md:hidden space-y-3">
+            {results.map((r) => (
+              <div key={r.id} className="glass-panel p-4 space-y-3 font-mono text-xs">
+                <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-2">
+                  <div>
+                    <div className="font-bold text-[#D4AF37]">{r.label}</div>
+                    <div className="text-[11px] text-zinc-400">{r.city}</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-white font-bold">{formatPrice(r.priceUSD, currentCurrency)}</div>
+                    <div className="text-[11px] text-[#D4AF37] font-bold">
+                      {r.netYieldPct !== null ? `${r.netYieldPct}% Net Yield` : 'Yield N/A'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-[11px] bg-black/30 rounded-xl p-3 border border-white/[0.06]">
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">CoC / 5Y IRR</div>
+                    <div className="text-emerald-300 font-bold">
+                      {r.cashOnCash !== null ? `${r.cashOnCash}%` : 'N/A'} / {r.irr5Yr !== null ? `${r.irr5Yr}%` : 'N/A'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Monthly Cashflow</div>
+                    <div className={`font-bold ${(r.monthlyCashflowUSD ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>
+                      {r.monthlyCashflowUSD !== null ? `${formatPrice(r.monthlyCashflowUSD, currentCurrency)}/mo` : 'N/A'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">LTV / DSCR</div>
+                    <div className="text-cyan-300">
+                      {r.ltvPct}% • {r.dscr ? `${r.dscr}x` : 'No debt'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Risk / Liquidity</div>
+                    <div className="text-zinc-200">{r.riskScore}/100 • {r.liquidityScore}/100</div>
+                  </div>
+                </div>
+
+                <div className="text-[10px] text-zinc-400">
+                  Transfer {r.transferTaxPct}% • CGT: {r.capitalGainsTax} • Golden Visa:{' '}
+                  {r.goldenVisaUSD ? formatPrice(r.goldenVisaUSD, currentCurrency) : 'N/A'}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Comparison Table (Desktop >=768px) */}
+          <div className="hidden md:block glass-panel overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
               <thead className="bg-white/[0.03] border-b border-white/[0.08] text-zinc-400 uppercase">
                 <tr>

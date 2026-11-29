@@ -484,75 +484,130 @@ export const PortfolioIntelligencePanel: React.FC<PortfolioIntelligencePanelProp
             </div>
           </div>
 
-          {/* Detailed Holdings & Loan Obligations Table */}
-          <div className="glass-panel overflow-x-auto">
-            <table className="w-full text-left text-xs font-mono">
-              <thead className="bg-white/[0.03] border-b border-white/[0.08] text-zinc-400 uppercase">
-                <tr>
-                  <th className="py-3 px-4">Asset / Cluster</th>
-                  <th className="py-3 px-4">Purchase → Current Val</th>
-                  <th className="py-3 px-4">Actual vs Forecast Rent</th>
-                  <th className="py-3 px-4">Yield (Act / Fcst)</th>
-                  <th className="py-3 px-4">Loan Obligation &amp; Maturity</th>
-                  <th className="py-3 px-4">Scores (D/M/C/E)</th>
-                  <th className="py-3 px-4">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.05]">
-                {assets.map((a) => {
-                  const valDelta = a.currentValueUSD - a.purchasePriceUSD;
-                  return (
-                    <tr key={a.id} className="hover:bg-white/[0.02]">
-                      <td className="py-3 px-4">
+          {/* Detailed Holdings & Loan Obligations */}
+          <div className="glass-panel overflow-hidden">
+            {/* Mobile Stacked Cards (<768px) */}
+            <div className="md:hidden divide-y divide-white/[0.06] font-mono text-xs">
+              {assets.map((a) => {
+                const valDelta = a.currentValueUSD - a.purchasePriceUSD;
+                return (
+                  <div key={a.id} className="p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
                         <div className="font-bold text-white">{a.property}</div>
-                        <div className="text-[10px] text-zinc-400 flex items-center gap-1">
+                        <div className="text-[10px] text-zinc-400 flex items-center gap-1 mt-0.5">
                           <MapPin className="w-3 h-3 text-[#D4AF37]" />
                           {a.city} • {a.cluster}
                         </div>
-                      </td>
-                      <td className="py-3 px-4">
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => postAction({ subAction: 'delete', id: a.id })}
+                        className="p-2 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-rose-500/10 hover:bg-rose-500/30 text-rose-300 cursor-pointer shrink-0"
+                        title="Remove holding"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-[11px] bg-black/30 rounded-xl p-2.5 border border-white/[0.06]">
+                      <div>
+                        <div className="text-zinc-500 text-[10px]">Current Val</div>
                         <div className="text-white font-bold">{formatPrice(a.currentValueUSD, currentCurrency)}</div>
                         <div className={`text-[10px] ${valDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          From {formatPrice(a.purchasePriceUSD, currentCurrency)} ({valDelta >= 0 ? '+' : ''}
-                          {formatPrice(valDelta, currentCurrency)})
+                          {valDelta >= 0 ? '+' : ''}{formatPrice(valDelta, currentCurrency)}
                         </div>
-                      </td>
-                      <td className="py-3 px-4">
+                      </div>
+                      <div>
+                        <div className="text-zinc-500 text-[10px]">Actual Rent</div>
                         <div className="text-white font-bold">{formatPrice(a.actualRentMonthlyUSD, currentCurrency)}/mo</div>
-                        <div className="text-[10px] text-zinc-400">
-                          Fcst: {formatPrice(a.forecastRentMonthlyUSD, currentCurrency)}/mo
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="text-[#D4AF37] font-bold">{a.actualYieldPct}%</span>{' '}
-                        <span className="text-zinc-500">/ {a.forecastYieldPct}%</span>
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="text-zinc-200">
-                          {formatPrice(a.loanBalanceUSD, currentCurrency)} ({a.interestRatePct}%)
-                        </div>
-                        <div className="text-[10px] text-zinc-400">
-                          {formatPrice(a.monthlyDebtServiceUSD, currentCurrency)}/mo • Due {a.loanMaturityDate}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-[11px] text-zinc-300">
-                        {a.demandScore}/{a.mobilityScore}/{a.climateScore}/{a.esgScore}
-                      </td>
-                      <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => postAction({ subAction: 'delete', id: a.id })}
-                          className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/30 text-rose-300 cursor-pointer"
-                          title="Remove holding"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                        <div className="text-[10px] text-zinc-400">Fcst: {formatPrice(a.forecastRentMonthlyUSD, currentCurrency)}</div>
+                      </div>
+                      <div>
+                        <div className="text-zinc-500 text-[10px]">Yield (Act / Fcst)</div>
+                        <div className="text-[#D4AF37] font-bold">{a.actualYieldPct}% / {a.forecastYieldPct}%</div>
+                      </div>
+                      <div>
+                        <div className="text-zinc-500 text-[10px]">Loan ({a.interestRatePct}%)</div>
+                        <div className="text-zinc-200">{formatPrice(a.loanBalanceUSD, currentCurrency)}</div>
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-zinc-400">
+                      Scores (D/M/C/E): {a.demandScore}/{a.mobilityScore}/{a.climateScore}/{a.esgScore} • Due {a.loanMaturityDate}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs font-mono">
+                <thead className="bg-white/[0.03] border-b border-white/[0.08] text-zinc-400 uppercase">
+                  <tr>
+                    <th className="py-3 px-4">Asset / Cluster</th>
+                    <th className="py-3 px-4">Purchase → Current Val</th>
+                    <th className="py-3 px-4">Actual vs Forecast Rent</th>
+                    <th className="py-3 px-4">Yield (Act / Fcst)</th>
+                    <th className="py-3 px-4">Loan Obligation &amp; Maturity</th>
+                    <th className="py-3 px-4">Scores (D/M/C/E)</th>
+                    <th className="py-3 px-4">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.05]">
+                  {assets.map((a) => {
+                    const valDelta = a.currentValueUSD - a.purchasePriceUSD;
+                    return (
+                      <tr key={a.id} className="hover:bg-white/[0.02]">
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-white">{a.property}</div>
+                          <div className="text-[10px] text-zinc-400 flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-[#D4AF37]" />
+                            {a.city} • {a.cluster}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="text-white font-bold">{formatPrice(a.currentValueUSD, currentCurrency)}</div>
+                          <div className={`text-[10px] ${valDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            From {formatPrice(a.purchasePriceUSD, currentCurrency)} ({valDelta >= 0 ? '+' : ''}
+                            {formatPrice(valDelta, currentCurrency)})
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="text-white font-bold">{formatPrice(a.actualRentMonthlyUSD, currentCurrency)}/mo</div>
+                          <div className="text-[10px] text-zinc-400">
+                            Fcst: {formatPrice(a.forecastRentMonthlyUSD, currentCurrency)}/mo
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="text-[#D4AF37] font-bold">{a.actualYieldPct}%</span>{' '}
+                          <span className="text-zinc-500">/ {a.forecastYieldPct}%</span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="text-zinc-200">
+                            {formatPrice(a.loanBalanceUSD, currentCurrency)} ({a.interestRatePct}%)
+                          </div>
+                          <div className="text-[10px] text-zinc-400">
+                            {formatPrice(a.monthlyDebtServiceUSD, currentCurrency)}/mo • Due {a.loanMaturityDate}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-[11px] text-zinc-300">
+                          {a.demandScore}/{a.mobilityScore}/{a.climateScore}/{a.esgScore}
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => postAction({ subAction: 'delete', id: a.id })}
+                            className="p-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/30 text-rose-300 cursor-pointer"
+                            title="Remove holding"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </>
       )}

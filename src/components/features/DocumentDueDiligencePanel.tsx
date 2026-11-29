@@ -295,7 +295,41 @@ export const DocumentDueDiligencePanel: React.FC<DocumentDueDiligencePanelProps>
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          {/* Mobile Audit Cards (<768px) */}
+          <div className="md:hidden space-y-2.5 font-mono text-xs">
+            {persistedDocResult.items.map((it, idx) => (
+              <div key={idx} className="p-3.5 rounded-xl bg-black/40 border border-white/10 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-bold text-white">{it.field}</span>
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold text-[10px] shrink-0 ${
+                      it.status === 'Match' || it.status === 'Verified'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : it.status === 'Contradiction'
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {it.status}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Extracted</div>
+                    <div className="text-zinc-200 break-words">{it.extractedValue}</div>
+                  </div>
+                  <div>
+                    <div className="text-zinc-500 text-[10px]">Model Value</div>
+                    <div className="text-zinc-400 break-words">{it.modelValue}</div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-[#D4AF37]">[{it.sourceCitation}]</div>
+                <div className="text-[11px] text-zinc-300">{it.note}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
               <thead className="bg-white/[0.03] border-b border-white/[0.08] text-zinc-400 uppercase">
                 <tr>

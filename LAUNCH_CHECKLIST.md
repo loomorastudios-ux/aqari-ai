@@ -184,3 +184,13 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 - **Automatic Paddle Refund / Chargeback / Cancel Revocation**: Signed webhooks (`transaction.refunded`, `adjustment.created`/`updated` with `refund`/`chargeback`, `transaction.canceled`, and immediate `subscription.canceled`) downgrade user plan to `FREE` immediately, clear `planExpiresAt = null`, update payment status (`REFUNDED`, `CHARGEBACK`, or `CANCELED`), and write to the audit log.
 - **Audit Log Visibility**: Admin Console **Audit Log** tab displays the last 100 entries (`timestamp`, `adminEmail`, `action`, `targetEmail`, `reason`) with pagination and automatic token/secret redaction.
 
+---
+
+## 12. MOBILE, PERFORMANCE & PWA CHECKLIST
+
+- **Mobile Layout (`375px` / `390px` / `768px`)**: Zero horizontal page scroll across Landing, Terminal Dashboard, Pricing, and Admin Dashboard; KPI/dashboard/pricing cards stack vertically on mobile; all multi-column data tables convert cleanly to stacked mobile cards (`md:hidden` + `hidden md:block`); bottom toast notifications use `left-4 right-4 sm:left-auto sm:right-6`.
+- **Touch Targets & Inputs**: All primary buttons, modal close buttons, dropdown triggers, and mobile drawer items enforce `min-h-[44px]` (`min-w-[44px]` for icon buttons); `<input>`, `<select>`, and `<textarea>` enforce `font-size: 16px` below `768px` in `src/index.css` to prevent iOS Safari focus auto-zoom.
+- **Navigation, Auth & Install Placement**: Terminal sidebar collapses to mobile drawer with hamburger toggle; **"Sign Out"** stays visible in mobile sidebar (`TerminalDashboard.tsx`) and drawer (`Navbar.tsx`) never obscured by any install banner; `<PWAInstallButton variant="footer" />` renders strictly in footer only (zero duplicates in header or sidebar).
+- **Code Splitting & Bundle Performance**: `TerminalDashboard`, `AdminDashboard`, `InstitutionalPdfScreen`, all heavy feature panels (`AnalyzeFromFileTab`, `PropertyStudioTab`, `PortfolioIntelligencePanel`, `DocumentDueDiligencePanel`, `ScenarioComparatorTab`, `EnterpriseWorkspaceTab`, `MarketIntelligencePanel`), Recharts wrappers (`LazyAqariCharts`), `pdfExport` (`jspdf`), and `canvas-confetti` load lazily with skeleton fallbacks; PDF export buttons lock against double-clicks with `"Exporting..."` state.
+- **Images, Fonts & PWA Compliance**: `muscat_al_mouj_villa` asset compressed below `200KB` (`147KB`), non-hero images use `loading="lazy"`, Google Fonts use `display=swap`; `public/manifest.json` sets `"AQARI GLOBAL TERMINAL"`, `display: "standalone"`, `#000000` colors, and verified 192px/512px/maskable icons alongside `<meta name="theme-color" content="#000000" />` and `viewport-fit=cover` in `index.html`.
+

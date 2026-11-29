@@ -1,6 +1,5 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-import React, { useState, useEffect } from 'react';
-import confetti from 'canvas-confetti';
+import React, { useState, useEffect, Suspense } from 'react';
 import { CurrencyCode, PropertyListing, RemoteConfig, User, MarketMatrixRow } from './types';
 import {
   CONFIG_URL,
@@ -20,7 +19,6 @@ import {
   getSessionUser,
   saveUser,
   clearSession,
-  getUser,
   removeRememberedAccount,
   loginOrCreateUser,
 } from './utils/userStorage';
@@ -50,12 +48,16 @@ import { LimitModal } from './components/LimitModal';
 import { AnalysisModal } from './components/AnalysisModal';
 import { AdminModal } from './components/AdminModal';
 import { RenewalModal } from './components/RenewalModal';
-import { TerminalDashboard } from './components/TerminalDashboard';
+const TerminalDashboard = React.lazy(() =>
+  import('./components/TerminalDashboard').then((m) => ({ default: m.TerminalDashboard }))
+);
 import { PaymentSuccessView } from './components/PaymentSuccessView';
 import { AnnouncementBanner } from './components/AnnouncementBanner';
 import { DemoAnalysisView } from './components/DemoAnalysisView';
 import { LegalPages, LegalDocSlug } from './components/LegalPages';
-import { AdminDashboard } from './components/AdminDashboard';
+const AdminDashboard = React.lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { checkAndSendExpiryEmail } from './utils/emailService';
 import {
@@ -74,6 +76,49 @@ import {
   Building2,
   Lock,
 } from 'lucide-react';
+
+function DashboardSkeleton({ label }: { label?: string }) {
+  return (
+    <div className="min-h-screen bg-black text-white flex flex-col">
+      <div className="h-16 border-b border-white/[0.08] px-4 lg:px-6 flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 rounded-xl bg-white/10 animate-pulse" />
+          <div className="w-36 h-4 rounded bg-white/10 animate-pulse" />
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="w-24 h-7 rounded-xl bg-white/10 animate-pulse" />
+          <div className="w-10 h-9 rounded-xl bg-white/10 animate-pulse" />
+        </div>
+      </div>
+      <div className="flex-1 flex">
+        <div className="hidden md:flex w-64 border-r border-white/[0.08] p-4 flex-col gap-3">
+          <div className="h-14 rounded-2xl bg-white/[0.06] animate-pulse" />
+          <div className="h-20 rounded-xl bg-white/[0.04] animate-pulse" />
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="h-10 rounded-xl bg-white/[0.04] animate-pulse" />
+          ))}
+        </div>
+        <div className="flex-1 p-4 lg:p-8 space-y-6">
+          {label && (
+            <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF37]">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>{label}</span>
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="h-24 rounded-2xl bg-white/[0.04] border border-white/[0.06] animate-pulse" />
+            ))}
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-5 h-72 rounded-2xl bg-white/[0.04] border border-white/[0.06] animate-pulse" />
+            <div className="lg:col-span-7 h-72 rounded-2xl bg-white/[0.04] border border-white/[0.06] animate-pulse" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 type AppRoute =
   | 'landing'
@@ -849,14 +894,16 @@ function AppContent() {
         });
         setVerifyState('activated');
 
-        try {
-          confetti({
-            particleCount: 160,
-            spread: 85,
-            origin: { y: 0.6 },
-            colors: ['#D4AF37', '#F3E5AB', '#8B5CF6', '#06B6D4'],
-          });
-        } catch {}
+        import('canvas-confetti')
+          .then((mod) =>
+            mod.default({
+              particleCount: 160,
+              spread: 85,
+              origin: { y: 0.6 },
+              colors: ['#D4AF37', '#F3E5AB', '#8B5CF6', '#06B6D4'],
+            })
+          )
+          .catch(() => {});
 
         const unlockBanner = isCreditPackCheckout
           ? data?.message ||
@@ -975,14 +1022,16 @@ function AppContent() {
       showTempToast(successMsg, 6000);
       setIsLimitOpen(false);
       setIsRenewalOpen(false);
-      try {
-        confetti({
-          particleCount: 160,
-          spread: 85,
-          origin: { y: 0.6 },
-          colors: ['#D4AF37', '#F3E5AB', '#8B5CF6', '#06B6D4'],
-        });
-      } catch {}
+      import('canvas-confetti')
+        .then((mod) =>
+          mod.default({
+            particleCount: 160,
+            spread: 85,
+            origin: { y: 0.6 },
+            colors: ['#D4AF37', '#F3E5AB', '#8B5CF6', '#06B6D4'],
+          })
+        )
+        .catch(() => {});
     };
 
     const handleUserUpdatedEvent = (ev: Event) => {
@@ -1937,14 +1986,16 @@ function AppContent() {
     return (
       <div className="min-h-screen bg-black text-slate-100 flex flex-col relative">
         <AmbientBackground />
-        <AdminDashboard
-          currentUser={user}
-          onRedirectHome={(reason) => {
-            if (reason) showTempToast(reason, 4000);
-            handleGoToHome();
-          }}
-          onPricingUpdated={(updated) => setPricingData(updated)}
-        />
+        <Suspense fallback={<DashboardSkeleton label="Loading Admin Console..." />}>
+          <AdminDashboard
+            currentUser={user}
+            onRedirectHome={(reason) => {
+              if (reason) showTempToast(reason, 4000);
+              handleGoToHome();
+            }}
+            onPricingUpdated={(updated) => setPricingData(updated)}
+          />
+        </Suspense>
       </div>
     );
   }
@@ -2039,7 +2090,7 @@ function AppContent() {
       <AnnouncementBanner text={liveAnnouncementText} />
 
       {terminalToast && (
-        <div id="terminalToast" className="fixed top-20 right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
+        <div id="terminalToast" className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
           <Sparkles className="w-4 h-4 text-[#D4AF37] shrink-0" />
           <span>{terminalToast}</span>
         </div>
@@ -2052,14 +2103,7 @@ function AppContent() {
         className="min-h-screen bg-black text-slate-100 selection:bg-[#D4AF37]/30 selection:text-white relative"
       >
         {user && !serverSynced ? (
-          <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
-            <div className="text-center space-y-3">
-              <Loader2 className="w-10 h-10 text-[#D4AF37] animate-spin mx-auto" />
-              <div className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-                Loading Server License &amp; Credits...
-              </div>
-            </div>
-          </div>
+          <DashboardSkeleton label="Loading Server License & Credits..." />
         ) : user && meError && typeof user.analysesLeft !== 'number' ? (
           <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
             <div className="max-w-md w-full glass-panel p-8 rounded-3xl border border-rose-500/40 text-center space-y-4">
@@ -2112,7 +2156,7 @@ function AppContent() {
                         <button
                           type="button"
                           onClick={() => setIsSampleModalOpen(true)}
-                          className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/40 text-xs font-mono font-semibold text-[#D4AF37] transition cursor-pointer flex items-center gap-2 min-h-[42px]"
+                          className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/40 text-xs font-mono font-semibold text-[#D4AF37] transition cursor-pointer flex items-center gap-2 min-h-[44px]"
                         >
                           <FileText className="w-3.5 h-3.5 shrink-0" />
                           <span>View Sample Analysis</span>
@@ -2120,7 +2164,7 @@ function AppContent() {
                         <button
                           type="button"
                           onClick={() => setShowEmptyStateGuide(false)}
-                          className="p-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 text-zinc-400 hover:text-white transition cursor-pointer min-h-[42px]"
+                          className="p-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 text-zinc-400 hover:text-white transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
                           aria-label="Dismiss quick start guide"
                         >
                           <X className="w-4 h-4" />
@@ -2172,7 +2216,7 @@ function AppContent() {
                                   setDraftRentUSD(preset.rentUSD);
                                   setOnboardingStep(2);
                                 }}
-                                className={`px-3.5 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[40px] ${
+                                className={`px-3.5 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[44px] ${
                                   selected
                                     ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                                     : 'bg-white/[0.04] hover:bg-white/[0.08] text-white border-white/10'
@@ -2244,22 +2288,24 @@ function AppContent() {
                   </div>
                 </section>
               )}
-            <TerminalDashboard
-              user={user}
-              currentCurrency={currency}
-              onCurrencyChange={handleCurrencyChange}
-              config={config}
-              pricingData={pricingData}
-              marketLive={marketLive}
-              onSignOut={handleSignOut}
-              onGoToHome={handleGoToHome}
-              onGoToPricing={handleGoToHomePricing}
-              onOpenRenewal={() => setIsRenewalOpen(true)}
-              onUpdateUser={handleSaveUser}
-              onOpenAuth={() => setIsAuthOpen(true)}
-              onOpenLegal={navigateLegal}
-              initialToast={terminalToast}
-            />
+            <Suspense fallback={<DashboardSkeleton label="Initializing Terminal..." />}>
+              <TerminalDashboard
+                user={user}
+                currentCurrency={currency}
+                onCurrencyChange={handleCurrencyChange}
+                config={config}
+                pricingData={pricingData}
+                marketLive={marketLive}
+                onSignOut={handleSignOut}
+                onGoToHome={handleGoToHome}
+                onGoToPricing={handleGoToHomePricing}
+                onOpenRenewal={() => setIsRenewalOpen(true)}
+                onUpdateUser={handleSaveUser}
+                onOpenAuth={() => setIsAuthOpen(true)}
+                onOpenLegal={navigateLegal}
+                initialToast={terminalToast}
+              />
+            </Suspense>
           </>
         ) : null}
       </div>
@@ -2429,7 +2475,7 @@ function AppContent() {
                   <button
                     type="button"
                     onClick={() => setIsSampleModalOpen(true)}
-                    className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white transition cursor-pointer flex items-center gap-2"
+                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
                   >
                     <Calculator className="w-3.5 h-3.5 text-[#D4AF37]" />
                     <span>Inspect Full Breakdown</span>
@@ -2440,7 +2486,7 @@ function AppContent() {
                       setIsSamplePdfPreviewOpen(true);
                       setIsSampleModalOpen(true);
                     }}
-                    className="px-4 py-2.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/50 text-xs font-mono text-[#D4AF37] font-semibold transition cursor-pointer flex items-center gap-2"
+                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/50 text-xs font-mono text-[#D4AF37] font-semibold transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
                   >
                     <FileText className="w-3.5 h-3.5" />
                     <span>Sample PDF Preview</span>
@@ -2717,7 +2763,7 @@ function AppContent() {
                   setIsSampleModalOpen(false);
                   setIsSamplePdfPreviewOpen(false);
                 }}
-                className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white cursor-pointer"
+                className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
                 aria-label="Close sample analysis"
               >
                 <X className="w-4 h-4" />
@@ -2778,7 +2824,7 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={() => setIsSamplePdfPreviewOpen((v) => !v)}
-                  className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer flex items-center gap-2"
+                  className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer flex items-center gap-2 min-h-[44px]"
                 >
                   <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
                   <span>{isSamplePdfPreviewOpen ? 'Hide Sample PDF Preview' : 'Preview Sample PDF'}</span>
@@ -2795,7 +2841,7 @@ function AppContent() {
                     <span className="font-bold text-white">AQARI MEMORANDUM PREVIEW · MUSCAT SAMPLE</span>
                     <span className="text-amber-300">SAMPLE ONLY</span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 tabular-nums">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 tabular-nums">
                     <div>Purchase Price: $120,000</div>
                     <div>Annual Rent: $9,600</div>
                     <div>Annual NOI: ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US')}</div>
@@ -2824,7 +2870,7 @@ function AppContent() {
                     setIsAuthOpen(true);
                   }
                 }}
-                className="px-5 py-2.5 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono transition cursor-pointer"
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono transition cursor-pointer min-h-[44px]"
               >
                 {user ? 'Analyze Your Property' : 'Start Free (3 Analyses)'}
               </button>
@@ -2835,7 +2881,7 @@ function AppContent() {
 
       {/* Bottom Toast Announcement */}
       {config.announcement.active && showToast && (
-        <div className="fixed bottom-6 right-6 z-40 max-w-sm rounded-2xl glass-dropdown p-4 border border-cyan-500/30 shadow-[0_15px_40px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-bottom-5 duration-300">
+        <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-40 sm:max-w-sm rounded-2xl glass-dropdown p-4 border border-cyan-500/30 shadow-[0_15px_40px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-bottom-5 duration-300">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />

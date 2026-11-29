@@ -1,5 +1,5 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, Suspense } from 'react';
 import {
   CurrencyCode,
   RemoteConfig,
@@ -43,12 +43,7 @@ import {
   sanitizeEnglishDecimal,
 } from '../utils/formatters';
 import { formatTimeLeft } from '../utils/emailService';
-import {
-  downloadMemorandumPdf,
-  downloadInstitutionalMemorandumPdf,
-  downloadWhiteGlovePdf,
-  type InstitutionalMemoInput,
-} from '../utils/pdfExport';
+import type { InstitutionalMemoInput } from '../utils/pdfExport';
 import type { LiveMarketResponse } from '../utils/marketDataService';
 import { getPaddleEnvironment } from '../utils/paddleClient';
 import {
@@ -153,15 +148,44 @@ import {
   RiskScenarioChart,
   MonteCarloDistributionChart,
   ForecastTrajectoryChart,
-} from './charts/AqariRecharts';
-import { InstitutionalPdfScreen } from './InstitutionalPdfScreen';
-import { AnalyzeFromFileTab } from './features/AnalyzeFromFileTab';
-import { PropertyStudioTab } from './features/PropertyStudioTab';
-import { PortfolioIntelligencePanel } from './features/PortfolioIntelligenceTab';
-import { DocumentDueDiligencePanel } from './features/DocumentDueDiligencePanel';
-import { ScenarioComparatorTab } from './features/ScenarioComparatorTab';
-import { EnterpriseWorkspaceTab } from './features/EnterpriseWorkspaceTab';
-import { MarketIntelligencePanel } from './features/MarketIntelligencePanel';
+} from './charts/LazyAqariCharts';
+
+const InstitutionalPdfScreen = React.lazy(() =>
+  import('./InstitutionalPdfScreen').then((m) => ({ default: m.InstitutionalPdfScreen }))
+);
+const AnalyzeFromFileTab = React.lazy(() =>
+  import('./features/AnalyzeFromFileTab').then((m) => ({ default: m.AnalyzeFromFileTab }))
+);
+const PropertyStudioTab = React.lazy(() =>
+  import('./features/PropertyStudioTab').then((m) => ({ default: m.PropertyStudioTab }))
+);
+const PortfolioIntelligencePanel = React.lazy(() =>
+  import('./features/PortfolioIntelligenceTab').then((m) => ({ default: m.PortfolioIntelligencePanel }))
+);
+const DocumentDueDiligencePanel = React.lazy(() =>
+  import('./features/DocumentDueDiligencePanel').then((m) => ({ default: m.DocumentDueDiligencePanel }))
+);
+const ScenarioComparatorTab = React.lazy(() =>
+  import('./features/ScenarioComparatorTab').then((m) => ({ default: m.ScenarioComparatorTab }))
+);
+const EnterpriseWorkspaceTab = React.lazy(() =>
+  import('./features/EnterpriseWorkspaceTab').then((m) => ({ default: m.EnterpriseWorkspaceTab }))
+);
+const MarketIntelligencePanel = React.lazy(() =>
+  import('./features/MarketIntelligencePanel').then((m) => ({ default: m.MarketIntelligencePanel }))
+);
+
+function TabSkeleton() {
+  return (
+    <div className="space-y-4 animate-pulse">
+      <div className="h-24 rounded-2xl bg-white/[0.04] border border-white/[0.06]" />
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="h-56 rounded-2xl bg-white/[0.04] border border-white/[0.06]" />
+        <div className="h-56 rounded-2xl bg-white/[0.04] border border-white/[0.06]" />
+      </div>
+    </div>
+  );
+}
 
 function resolveCityFromInput(rawInput: string): CityEntry | null {
   const cleaned = String(rawInput || '').trim();
@@ -293,6 +317,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   // Mobile sidebar drawer state
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [pdfScreenMemo, setPdfScreenMemo] = useState<InstitutionalMemoInput | null>(null);
+  const [exportingPdfKey, setExportingPdfKey] = useState<string | null>(null);
 
   // Tool Issue & Subscription Cancellation modal states
   const [isIssueModalOpen, setIsIssueModalOpen] = useState(false);
@@ -1886,7 +1911,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   };
 
   const handleExportForecastPdf = async () => {
-    if (!fcResult) return;
+    if (!fcResult || exportingPdfKey) return;
     if (isAccountLocked) {
       showToast(lockBannerMessage);
       onOpenRenewal();
@@ -1908,7 +1933,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       `Confidence: ${fcResult.confidence} | Recommendation: ${fcResult.recommendation}`,
       `Disclaimer: ${fcResult.disclaimer}`,
     ];
+    setExportingPdfKey('forecast');
     try {
+      const { downloadMemorandumPdf } = await import('../utils/pdfExport');
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1951,17 +1978,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       showToast(`Exported PDF: ${filename}`);
     } catch {
-      const filename = downloadMemorandumPdf({
-        title,
-        city: fcResult.city,
-        userEmail: user.email,
-        planDisplay: license.displayName,
-        metricsLines,
-        notes: fcResult.disclaimer,
-        isWatermarked: license.planKey === 'free',
-        branding: canWhiteLabelReports ? user.branding || null : null,
-      });
-      showToast(`Exported PDF: ${filename}`);
+      try {
+        const { downloadMemorandumPdf } = await import('../utils/pdfExport');
+        const filename = downloadMemorandumPdf({
+          title,
+          city: fcResult.city,
+          userEmail: user.email,
+          planDisplay: license.displayName,
+          metricsLines,
+          notes: fcResult.disclaimer,
+          isWatermarked: license.planKey === 'free',
+          branding: canWhiteLabelReports ? user.branding || null : null,
+        });
+        showToast(`Exported PDF: ${filename}`);
+      } catch {
+        showToast('Unable to export PDF right now.');
+      }
+    } finally {
+      setExportingPdfKey(null);
     }
   };
 
@@ -2141,7 +2175,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   };
 
   const handleExportDueDiligencePdf = async () => {
-    if (!ddResult) return;
+    if (!ddResult || exportingPdfKey) return;
     if (isAccountLocked) {
       showToast(lockBannerMessage);
       onOpenRenewal();
@@ -2163,7 +2197,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         (row) => `[${row.status.toUpperCase()}] ${row.category} - ${row.item}: ${row.note}`
       ),
     ];
+    setExportingPdfKey('dd');
     try {
+      const { downloadMemorandumPdf } = await import('../utils/pdfExport');
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2205,17 +2241,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       showToast(`Exported PDF: ${filename}`);
     } catch {
-      const filename = downloadMemorandumPdf({
-        title,
-        city: ddResult.city,
-        userEmail: user.email,
-        planDisplay: license.displayName,
-        metricsLines,
-        notes: ddResult.disclaimer,
-        isWatermarked: license.planKey === 'free',
-        branding: canWhiteLabelReports ? user.branding || null : null,
-      });
-      showToast(`Exported PDF: ${filename}`);
+      try {
+        const { downloadMemorandumPdf } = await import('../utils/pdfExport');
+        const filename = downloadMemorandumPdf({
+          title,
+          city: ddResult.city,
+          userEmail: user.email,
+          planDisplay: license.displayName,
+          metricsLines,
+          notes: ddResult.disclaimer,
+          isWatermarked: license.planKey === 'free',
+          branding: canWhiteLabelReports ? user.branding || null : null,
+        });
+        showToast(`Exported PDF: ${filename}`);
+      } catch {
+        showToast('Unable to export PDF right now.');
+      }
+    } finally {
+      setExportingPdfKey(null);
     }
   };
 
@@ -2403,7 +2446,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   };
 
   const handleExportOptimizerPdf = async () => {
-    if (!optResult) return;
+    if (!optResult || exportingPdfKey) return;
     if (isAccountLocked) {
       showToast(lockBannerMessage);
       onOpenRenewal();
@@ -2424,7 +2467,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           `${a.city} (${a.country}): ${a.allocationPct}% | ${formatPrice(a.amountUSD, 'USD')} | Cap ${a.estCapRate}% | Est Rent ${formatPrice(a.estAnnualRentUSD, 'USD')}/yr`
       ),
     ];
+    setExportingPdfKey('optimizer');
     try {
+      const { downloadMemorandumPdf } = await import('../utils/pdfExport');
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2466,17 +2511,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       showToast(`Exported PDF: ${filename}`);
     } catch {
-      const filename = downloadMemorandumPdf({
-        title,
-        city: optResult.cities.join(', '),
-        userEmail: user.email,
-        planDisplay: license.displayName,
-        metricsLines,
-        notes: optResult.disclaimer,
-        isWatermarked: license.planKey === 'free',
-        branding: canWhiteLabelReports ? user.branding || null : null,
-      });
-      showToast(`Exported PDF: ${filename}`);
+      try {
+        const { downloadMemorandumPdf } = await import('../utils/pdfExport');
+        const filename = downloadMemorandumPdf({
+          title,
+          city: optResult.cities.join(', '),
+          userEmail: user.email,
+          planDisplay: license.displayName,
+          metricsLines,
+          notes: optResult.disclaimer,
+          isWatermarked: license.planKey === 'free',
+          branding: canWhiteLabelReports ? user.branding || null : null,
+        });
+        showToast(`Exported PDF: ${filename}`);
+      } catch {
+        showToast('Unable to export PDF right now.');
+      }
+    } finally {
+      setExportingPdfKey(null);
     }
   };
 
@@ -2654,7 +2706,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   };
 
   const handleExportAdvisorPdf = async () => {
-    if (!advResult) return;
+    if (!advResult || exportingPdfKey) return;
     if (isAccountLocked) {
       showToast(lockBannerMessage);
       onOpenRenewal();
@@ -2675,7 +2727,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       ...advResult.riskFactors.map((r, i) => `Risk ${i + 1}: ${r}`),
       ...advResult.nextSteps.map((s, i) => `Next Step ${i + 1}: ${s}`),
     ];
+    setExportingPdfKey('advisor');
     try {
+      const { downloadMemorandumPdf } = await import('../utils/pdfExport');
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2717,17 +2771,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       showToast(`Exported PDF: ${filename}`);
     } catch {
-      const filename = downloadMemorandumPdf({
-        title,
-        city: advResult.city,
-        userEmail: user.email,
-        planDisplay: license.displayName,
-        metricsLines,
-        notes: advResult.disclaimer,
-        isWatermarked: license.planKey === 'free',
-        branding: canWhiteLabelReports ? user.branding || null : null,
-      });
-      showToast(`Exported PDF: ${filename}`);
+      try {
+        const { downloadMemorandumPdf } = await import('../utils/pdfExport');
+        const filename = downloadMemorandumPdf({
+          title,
+          city: advResult.city,
+          userEmail: user.email,
+          planDisplay: license.displayName,
+          metricsLines,
+          notes: advResult.disclaimer,
+          isWatermarked: license.planKey === 'free',
+          branding: canWhiteLabelReports ? user.branding || null : null,
+        });
+        showToast(`Exported PDF: ${filename}`);
+      } catch {
+        showToast('Unable to export PDF right now.');
+      }
+    } finally {
+      setExportingPdfKey(null);
     }
   };
 
@@ -2856,6 +2917,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   };
 
   const handleExportDealPdf = async (deal: DealFinderDeal) => {
+    if (exportingPdfKey) return;
     if (!canPdfExport) {
       showToast('Available in PROFESSIONAL / SOVEREIGN - Upgrade');
       onOpenRenewal();
@@ -2873,7 +2935,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       `Debt Service Coverage Ratio (DSCR): ${deal.dscr ? `${deal.dscr}x` : 'Not available: No debt'}`,
       `Est. Monthly Cashflow: ${formatPrice(deal.monthlyCashflow, 'USD')}`,
     ];
+    setExportingPdfKey(`deal:${deal.id}`);
     try {
+      const { downloadMemorandumPdf } = await import('../utils/pdfExport');
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2915,17 +2979,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       showToast(`Exported PDF: ${filename}`);
     } catch {
-      const filename = downloadMemorandumPdf({
-        title: deal.name,
-        city: deal.city,
-        userEmail: user.email,
-        planDisplay: license.displayName,
-        metricsLines,
-        notes: 'AI Deal Finder Simulated Memorandum',
-        isWatermarked: license.planKey === 'free',
-        branding: canWhiteLabelReports ? user.branding || null : null,
-      });
-      showToast(`Exported PDF: ${filename}`);
+      try {
+        const { downloadMemorandumPdf } = await import('../utils/pdfExport');
+        const filename = downloadMemorandumPdf({
+          title: deal.name,
+          city: deal.city,
+          userEmail: user.email,
+          planDisplay: license.displayName,
+          metricsLines,
+          notes: 'AI Deal Finder Simulated Memorandum',
+          isWatermarked: license.planKey === 'free',
+          branding: canWhiteLabelReports ? user.branding || null : null,
+        });
+        showToast(`Exported PDF: ${filename}`);
+      } catch {
+        showToast('Unable to export PDF right now.');
+      }
+    } finally {
+      setExportingPdfKey(null);
     }
   };
 
@@ -3879,7 +3950,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   };
 
   // Backend-enforced Institutional PDF Memorandum Export
-  const handleExportPDF = async (title: string) => {
+  const handleExportPDF = async (title: string, key = 'main') => {
+    if (exportingPdfKey) return;
     if (isAccountLocked) {
       showToast(lockBannerMessage);
       onOpenRenewal();
@@ -3896,7 +3968,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       return;
     }
 
+    setExportingPdfKey(key);
     try {
+      const { downloadInstitutionalMemorandumPdf } = await import('../utils/pdfExport');
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3933,6 +4007,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       showToast(`Downloaded Institutional Memorandum PDF: ${filename}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to export PDF from server. Please try again.');
+    } finally {
+      setExportingPdfKey(null);
     }
   };
 
@@ -4178,7 +4254,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-20 right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
+        <div className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
           <Sparkles className="w-4 h-4 text-[#D4AF37] shrink-0" />
           <span>{toastMessage}</span>
         </div>
@@ -4274,34 +4350,34 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         </div>
 
         {/* Status Indicators & User Controls */}
-        <div className="flex items-center gap-2 sm:gap-4">
+        <div className="flex items-center gap-1.5 sm:gap-4 min-w-0">
           
           {/* Unified Plan Badge: Free No Expiry / Paid Days Left / Credits Only */}
           {isEndingIn24h ? (
             <button
               onClick={onOpenRenewal}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-red-950/80 border border-red-500/60 text-xs font-mono text-red-300 font-bold uppercase cursor-pointer tabular-nums"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-red-950/80 border border-red-500/60 text-xs font-mono text-red-300 font-bold uppercase cursor-pointer tabular-nums min-w-0 max-w-[145px] sm:max-w-none min-h-[36px]"
               title={`Your ${planDisplayName} expires tomorrow ${expiryDateFormatted}. Renew now to keep access. No auto-charge will happen.`}
             >
-              <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-              <span>{planDisplayName} • Expires {expiryDateFormatted} - Renew</span>
+              <span className="w-2 h-2 rounded-full bg-red-500 animate-ping shrink-0" />
+              <span className="truncate">{planDisplayName} • {expiryDateFormatted}</span>
             </button>
           ) : isCreditsOnlyMode ? (
             <button
               onClick={onOpenRenewal}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-950/70 border border-amber-500/50 text-xs font-mono text-amber-200 font-bold uppercase cursor-pointer tabular-nums"
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-950/70 border border-amber-500/50 text-xs font-mono text-amber-200 font-bold uppercase cursor-pointer tabular-nums min-w-0 max-w-[145px] sm:max-w-none min-h-[36px]"
             >
-              <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span>{planDisplayName} Expired • {creditsBalance} Credits Left</span>
+              <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+              <span className="truncate">{creditsBalance} Credits</span>
             </button>
           ) : (
-            <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-mono tabular-nums">
-              <span className={`w-2 h-2 rounded-full ${isExpired ? 'bg-rose-500' : isFreePlan ? 'bg-[#D4AF37]' : 'bg-emerald-400 animate-pulse'}`} />
-              <span className="font-bold uppercase text-white tracking-wide">
+            <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-mono tabular-nums min-w-0 max-w-[145px] sm:max-w-none">
+              <span className={`w-2 h-2 rounded-full shrink-0 ${isExpired ? 'bg-rose-500' : isFreePlan ? 'bg-[#D4AF37]' : 'bg-emerald-400 animate-pulse'}`} />
+              <span className="font-bold uppercase text-white tracking-wide truncate">
                 {license.displayName}
               </span>
-              <span className="text-zinc-600">•</span>
-              <span className={isExpired ? 'text-rose-400 font-bold' : 'text-zinc-300'}>
+              <span className="hidden sm:inline text-zinc-600">•</span>
+              <span className={`hidden sm:inline ${isExpired ? 'text-rose-400 font-bold' : 'text-zinc-300'}`}>
                 {isFreePlan ? 'No Expiry' : isExpired ? 'Expired' : `${daysLeft} days left`}
               </span>
             </div>
@@ -4326,11 +4402,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-xs font-mono text-zinc-200 cursor-pointer transition min-h-[36px]"
+                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-xs font-mono text-zinc-200 cursor-pointer transition min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-0 shrink-0"
                 aria-label="Terminal quick menu"
               >
                 <span className="hidden sm:inline truncate max-w-[110px]">{user.name || user.email.split('@')[0]}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <ChevronDown className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#D4AF37]" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -4412,6 +4488,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <img
                     src={user.picture}
                     alt={user.name || user.email}
+                    loading="lazy"
                     className="w-10 h-10 rounded-xl object-cover border border-[#D4AF37]/40 shadow-sm shrink-0"
                   />
                 ) : (
@@ -6071,12 +6148,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                             <Button
                               type="button"
                               variant="outline"
-                              onClick={() => handleExportPDF(runResult.inputs.propertyTitle || propertyName)}
-                              className="w-full"
+                              disabled={exportingPdfKey !== null}
+                              onClick={() => handleExportPDF(runResult.inputs.propertyTitle || propertyName, 'main')}
+                              className="w-full min-h-[44px]"
                             >
-                              <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                              {exportingPdfKey === 'main' ? (
+                                <Loader2 className="w-3.5 h-3.5 text-[#D4AF37] animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                              )}
                               <span>
-                                {canMemorandumPdf
+                                {exportingPdfKey === 'main'
+                                  ? 'Exporting...'
+                                  : canMemorandumPdf
                                   ? 'EXPORT MEMORANDUM PDF (-1 CREDIT)'
                                   : license.planKey === 'free'
                                   ? 'EXPORT WATERMARKED PDF (-1 CREDIT)'
@@ -6943,16 +7027,23 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                                 {reqItem.status === 'Done' && reqItem.deliverable && (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      downloadWhiteGlovePdf({
-                                        deliverable: reqItem.deliverable!,
-                                        userEmail: user.email,
-                                      })
-                                    }
-                                    className="px-2.5 py-1 rounded bg-[#D4AF37] text-black font-bold text-[10px] cursor-pointer flex items-center gap-1"
+                                    disabled={exportingPdfKey !== null}
+                                    onClick={async () => {
+                                      setExportingPdfKey(`wg:${reqItem.id}`);
+                                      try {
+                                        const { downloadWhiteGlovePdf } = await import('../utils/pdfExport');
+                                        downloadWhiteGlovePdf({
+                                          deliverable: reqItem.deliverable!,
+                                          userEmail: user.email,
+                                        });
+                                      } finally {
+                                        setExportingPdfKey(null);
+                                      }
+                                    }}
+                                    className="px-3 py-2 rounded-lg bg-[#D4AF37] text-black font-bold text-[11px] cursor-pointer flex items-center gap-1.5 min-h-[44px] disabled:opacity-50"
                                   >
-                                    <Download className="w-3 h-3" />
-                                    <span>Download Custom PDF</span>
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>{exportingPdfKey === `wg:${reqItem.id}` ? 'Exporting...' : 'Download Custom PDF'}</span>
                                   </button>
                                 )}
                               </div>
@@ -7291,6 +7382,73 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     secondarySeriesName="Cash-on-Cash (%)"
                   />
 
+                  <div className="md:hidden space-y-3">
+                    {dfDeals.map((deal) => (
+                      <div key={deal.id} className="p-4 rounded-xl bg-black/50 border border-white/10 space-y-3 font-mono text-xs tabular-nums">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-white text-sm">{deal.name}</div>
+                            <div className="text-[11px] text-zinc-400">{deal.city} • {deal.propertyType}</div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37] font-bold shrink-0">
+                            {deal.score}/100
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="p-2 rounded-lg bg-white/[0.03] border border-white/5">
+                            <div className="text-[10px] text-zinc-500 uppercase">Price</div>
+                            <div className="text-white font-semibold">${deal.price.toLocaleString('en-US')}</div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white/[0.03] border border-white/5">
+                            <div className="text-[10px] text-zinc-500 uppercase">Est. Rent</div>
+                            <div className="text-zinc-200">${deal.rent.toLocaleString('en-US')}/mo</div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white/[0.03] border border-white/5">
+                            <div className="text-[10px] text-zinc-500 uppercase">Cap Rate</div>
+                            <div className="text-[#D4AF37] font-bold">{deal.capRate}%</div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-white/[0.03] border border-white/5">
+                            <div className="text-[10px] text-zinc-500 uppercase">Cash-on-Cash</div>
+                            <div className="text-emerald-400 font-bold">{deal.cashOnCash}%</div>
+                          </div>
+                        </div>
+                        <div className="flex flex-col gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleViewDealInAnalyze(deal)}
+                            className="w-full px-3 py-2 rounded-xl bg-white/10 hover:bg-[#D4AF37] hover:text-black text-white font-bold text-xs cursor-pointer transition min-h-[44px]"
+                          >
+                            View Analysis
+                          </button>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={savingDealId === deal.id || isAccountLocked}
+                              onClick={() => handleSaveDealFromFinder(deal)}
+                              className="w-full px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-bold text-xs cursor-pointer transition min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {savingDealId === deal.id ? 'Saving...' : 'Save Deal'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAccountLocked || exportingPdfKey !== null}
+                              onClick={() => handleExportDealPdf(deal)}
+                              className="w-full px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-bold text-xs cursor-pointer transition flex items-center justify-center gap-1 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              {exportingPdfKey === `deal:${deal.id}` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (!canPdfExport || isAccountLocked) ? (
+                                <Lock className="w-3.5 h-3.5" />
+                              ) : null}
+                              <span>{exportingPdfKey === `deal:${deal.id}` ? 'Exporting...' : 'Export PDF'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="hidden md:block">
                   <Table>
                     <TableHeader>
                       <TableRow className="hover:bg-transparent">
@@ -7348,7 +7506,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleViewDealInAnalyze(deal)}
-                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-[#D4AF37] hover:text-black text-white font-bold text-[11px] cursor-pointer transition"
+                                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-[#D4AF37] hover:text-black text-white font-bold text-[11px] cursor-pointer transition min-h-[36px]"
                               >
                                 View Analysis
                               </button>
@@ -7356,18 +7514,22 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                                 type="button"
                                 disabled={savingDealId === deal.id || isAccountLocked}
                                 onClick={() => handleSaveDealFromFinder(deal)}
-                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-bold text-[11px] cursor-pointer transition disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-bold text-[11px] cursor-pointer transition min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 {savingDealId === deal.id ? 'Saving...' : 'Save to Portfolio'}
                               </button>
                               <button
                                 type="button"
-                                disabled={isAccountLocked}
+                                disabled={isAccountLocked || exportingPdfKey !== null}
                                 onClick={() => handleExportDealPdf(deal)}
-                                className="px-2.5 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-bold text-[11px] cursor-pointer transition flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="px-2.5 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-bold text-[11px] cursor-pointer transition flex items-center gap-1 min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
                               >
-                                {(!canPdfExport || isAccountLocked) && <Lock className="w-3 h-3" />}
-                                <span>Export PDF</span>
+                                {exportingPdfKey === `deal:${deal.id}` ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (!canPdfExport || isAccountLocked) ? (
+                                  <Lock className="w-3 h-3" />
+                                ) : null}
+                                <span>{exportingPdfKey === `deal:${deal.id}` ? 'Exporting...' : 'Export PDF'}</span>
                               </button>
                             </div>
                           </TableCell>
@@ -7375,6 +7537,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       ))}
                     </TableBody>
                   </Table>
+                  </div>
 
                   <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-200">
                     {dfDisclaimer ||
@@ -7770,7 +7933,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       type="button"
                       disabled={isSavingForecast || isAccountLocked}
                       onClick={handleSaveForecast}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <BookmarkCheck className="w-4 h-4" />
                       <span>{isSavingForecast ? 'Saving...' : `Save to Portfolio (${savedAnalyses.length}/${maxSaved})`}</span>
@@ -7778,12 +7941,18 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked}
+                      disabled={isAccountLocked || exportingPdfKey !== null}
                       onClick={handleExportForecastPdf}
-                      className="px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {(!canPdfExport || isAccountLocked) ? <Lock className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>Export PDF</span>
+                      {exportingPdfKey === 'forecast' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (!canPdfExport || isAccountLocked) ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>{exportingPdfKey === 'forecast' ? 'Exporting...' : 'Export PDF'}</span>
                     </button>
                   </div>
 
@@ -8212,7 +8381,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       type="button"
                       disabled={isSavingDd || isAccountLocked}
                       onClick={handleSaveDueDiligence}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <BookmarkCheck className="w-4 h-4" />
                       <span>{isSavingDd ? 'Saving...' : `Save to Portfolio (${savedAnalyses.length}/${maxSaved})`}</span>
@@ -8220,12 +8389,18 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked}
+                      disabled={isAccountLocked || exportingPdfKey !== null}
                       onClick={handleExportDueDiligencePdf}
-                      className="px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {(!canPdfExport || isAccountLocked) ? <Lock className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>Export PDF</span>
+                      {exportingPdfKey === 'dd' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (!canPdfExport || isAccountLocked) ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>{exportingPdfKey === 'dd' ? 'Exporting...' : 'Export PDF'}</span>
                     </button>
                   </div>
 
@@ -8238,6 +8413,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 </FadeInCard>
               )}
 
+              <Suspense fallback={<TabSkeleton />}>
               <DocumentDueDiligencePanel
                 userEmail={user.email}
                 canDueDiligence={canDueDiligence}
@@ -8272,6 +8448,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 }}
                 onOpenRenewal={onOpenRenewal}
               />
+              </Suspense>
             </div>
           )}
 
@@ -8602,7 +8779,36 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       })()}
                     </div>
 
-                    <div className="lg:col-span-8 overflow-x-auto">
+                    <div className="lg:col-span-8">
+                      <div className="md:hidden space-y-2.5 font-mono text-xs tabular-nums">
+                        {optResult.allocations.map((row) => (
+                          <div key={row.city} className="p-3.5 rounded-xl bg-black/50 border border-white/10 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-bold text-white">{row.city}</div>
+                                <div className="text-[10px] text-zinc-500">{row.country}</div>
+                              </div>
+                              <span className="text-[#D4AF37] font-bold">{row.allocationPct}%</span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2 pt-1 border-t border-white/10">
+                              <div>
+                                <div className="text-[10px] text-zinc-500">Amount</div>
+                                <div className="text-white font-semibold">{formatPrice(row.amountUSD, 'USD')}</div>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-zinc-500">Cap</div>
+                                <div className="text-cyan-300">{row.estCapRate}%</div>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-zinc-500">Est Rent</div>
+                                <div className="text-emerald-400 font-bold">{formatPrice(row.estAnnualRentUSD, 'USD')}/yr</div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left border-collapse font-mono text-xs tabular-nums">
                         <thead>
                           <tr className="border-b border-white/10 text-zinc-400 uppercase text-[10px]">
@@ -8632,6 +8838,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           ))}
                         </tbody>
                       </table>
+                      </div>
                     </div>
                   </div>
 
@@ -8641,7 +8848,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       type="button"
                       disabled={isSavingOpt || isAccountLocked}
                       onClick={handleSaveOptimizer}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <BookmarkCheck className="w-4 h-4" />
                       <span>{isSavingOpt ? 'Saving...' : `Save (${savedAnalyses.length}/${maxSaved})`}</span>
@@ -8649,12 +8856,18 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked}
+                      disabled={isAccountLocked || exportingPdfKey !== null}
                       onClick={handleExportOptimizerPdf}
-                      className="px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {(!canPdfExport || isAccountLocked) ? <Lock className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>Export PDF</span>
+                      {exportingPdfKey === 'optimizer' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (!canPdfExport || isAccountLocked) ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>{exportingPdfKey === 'optimizer' ? 'Exporting...' : 'Export PDF'}</span>
                     </button>
                   </div>
 
@@ -8970,7 +9183,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       type="button"
                       disabled={isSavingAdv || isAccountLocked}
                       onClick={handleSaveAdvisor}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <BookmarkCheck className="w-4 h-4" />
                       <span>{isSavingAdv ? 'Saving...' : `Save (${savedAnalyses.length}/${maxSaved})`}</span>
@@ -8978,12 +9191,18 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked}
+                      disabled={isAccountLocked || exportingPdfKey !== null}
                       onClick={handleExportAdvisorPdf}
-                      className="px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {(!canPdfExport || isAccountLocked) ? <Lock className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>Export PDF</span>
+                      {exportingPdfKey === 'advisor' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (!canPdfExport || isAccountLocked) ? (
+                        <Lock className="w-3.5 h-3.5" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>{exportingPdfKey === 'advisor' ? 'Exporting...' : 'Export PDF'}</span>
                     </button>
                   </div>
 
@@ -8998,6 +9217,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           {/* TAB 1G: ANALYZE FROM IMAGE / PDF */}
           {activeTab === 'fileanalyze' && (
             <div className="max-w-6xl mx-auto">
+              <Suspense fallback={<TabSkeleton />}>
               <AnalyzeFromFileTab
                 userEmail={user.email}
                 planDisplay={license.displayName}
@@ -9063,12 +9283,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 onSaveToPortfolio={handleSaveFileAnalysisToPortfolio}
                 onOpenRenewal={onOpenRenewal}
               />
+              </Suspense>
             </div>
           )}
 
           {/* TAB 1H: AI PROPERTY STUDIO */}
           {activeTab === 'studio' && (
             <div className="max-w-6xl mx-auto">
+              <Suspense fallback={<TabSkeleton />}>
               <PropertyStudioTab
                 userEmail={user.email}
                 userName={user.name}
@@ -9125,12 +9347,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   showToast('Property Studio brief generated and saved.');
                 }}
               />
+              </Suspense>
             </div>
           )}
 
           {/* TAB 1I: SCENARIO COMPARATOR */}
           {activeTab === 'comparator' && (
             <div className="max-w-6xl mx-auto">
+              <Suspense fallback={<TabSkeleton />}>
               <ScenarioComparatorTab
                 userEmail={user.email}
                 currentCurrency={currentCurrency}
@@ -9149,12 +9373,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   showToast('Scenario comparison updated.');
                 }}
               />
+              </Suspense>
             </div>
           )}
 
           {/* TAB 1J: ENTERPRISE WORKSPACE */}
           {activeTab === 'workspace' && (
             <div className="max-w-6xl mx-auto">
+              <Suspense fallback={<TabSkeleton />}>
               <EnterpriseWorkspaceTab
                 userEmail={user.email}
                 currentCurrency={currentCurrency}
@@ -9162,6 +9388,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 teamUsersLimit={user.teamUsersLimit ?? PLANS[license.planKey].teamUsersLimit}
                 isInstitutional={license.planKey === 'institutional'}
               />
+              </Suspense>
             </div>
           )}
 
@@ -9343,16 +9570,20 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                           <div className="flex items-center gap-2">
                             <button
-                              disabled={isAccountLocked}
-                              onClick={() => handleExportPDF(item.property)}
-                              className="p-2 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              disabled={isAccountLocked || exportingPdfKey !== null}
+                              onClick={() => handleExportPDF(item.property, `saved:${item.id}`)}
+                              className="p-2.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
                               title="Export PDF Memo (PROFESSIONAL / SOVEREIGN)"
                             >
-                              <Download className="w-4 h-4" />
+                              {exportingPdfKey === `saved:${item.id}` ? (
+                                <Loader2 className="w-4 h-4 animate-spin text-[#D4AF37]" />
+                              ) : (
+                                <Download className="w-4 h-4" />
+                              )}
                             </button>
                             <button
                               onClick={() => handleDeleteSaved(item.id)}
-                              className="p-2 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                              className="p-2.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
                               title="Delete Analysis"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -9569,6 +9800,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 </>
               )}
 
+              <Suspense fallback={<TabSkeleton />}>
               <PortfolioIntelligencePanel
                 userEmail={user.email}
                 currentCurrency={currentCurrency}
@@ -9576,6 +9808,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 initialAssets={user.portfolioAssets}
                 portfolioAssetsLimit={user.portfolioAssetsLimit ?? PLANS[license.planKey].portfolioAssetsLimit}
               />
+              </Suspense>
             </div>
           )}
 
@@ -9612,7 +9845,50 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               </div>
 
               <div className="glass-panel overflow-hidden">
-                <div className="overflow-x-auto">
+                <div className="md:hidden divide-y divide-white/[0.06] font-mono text-xs tabular-nums">
+                  {(canFullMatrix ? CROSS_BORDER_DATA : CROSS_BORDER_DATA.slice(0, 2)).map((row: MarketMatrixRow) => (
+                    <div key={row.city} className="p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-bold text-white text-sm">
+                          <span className="mr-1.5">{row.flag}</span>
+                          {row.city}
+                        </div>
+                        <span className="text-[#D4AF37] font-bold text-base">
+                          {row.avgGrossYield}%
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Price / m²</div>
+                          <div className="text-zinc-200 font-semibold">{formatPrice(row.basePriceSqMUSD, currentCurrency)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Transfer Tax</div>
+                          <div className="text-zinc-300">{canFullMatrix ? `${row.transferTaxPct}%` : '🔒 Starter'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Capital Gains</div>
+                          <div className="text-emerald-400 font-semibold">{canFullMatrix ? row.capitalGainsTax : '🔒 Starter'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Golden Visa</div>
+                          <div className="text-cyan-400">
+                            {canFullMatrix
+                              ? row.goldenVisaUSD
+                                ? formatPrice(row.goldenVisaUSD, currentCurrency, { compact: true })
+                                : 'N/A'
+                              : '🔒 Starter'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-[10px] text-zinc-400">
+                        {row.taxSource || row.source || 'Official Registry'} • {row.updatedDate || '2026-04-01'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left text-sm font-mono">
                     <thead className="bg-white/[0.03] border-b border-white/[0.06] text-zinc-400 uppercase text-xs">
                       <tr>
@@ -9672,22 +9948,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <span className="font-bold text-amber-300">Not legal/tax advice. Verify with licensed counsel.</span>
                 </div>
                 {!canFullMatrix && (
-                  <div className="p-4 bg-black/70 border-t border-[#D4AF37]/30 flex items-center justify-between text-xs font-mono text-amber-200">
+                  <div className="p-4 bg-black/70 border-t border-[#D4AF37]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono text-amber-200">
                     <span className="flex items-center gap-2">
-                      <Lock className="w-4 h-4 text-[#D4AF37]" />
+                      <Lock className="w-4 h-4 text-[#D4AF37] shrink-0" />
                       <span>5 additional markets + full tax &amp; visa rules locked on FREE tier.</span>
                     </span>
-                    <button onClick={onOpenRenewal} className="text-[#D4AF37] font-bold underline cursor-pointer">
+                    <button onClick={onOpenRenewal} className="text-[#D4AF37] font-bold underline cursor-pointer min-h-[44px] sm:min-h-0 text-left">
                       Upgrade to Starter
                     </button>
                   </div>
                 )}
               </div>
 
+              <Suspense fallback={<TabSkeleton />}>
               <MarketIntelligencePanel
                 currentCurrency={currentCurrency}
                 onOpenRenewal={onOpenRenewal}
               />
+              </Suspense>
             </div>
           )}
 
@@ -10678,7 +10956,30 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       'No payment webhook events received yet.'}
                   </div>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <>
+                  <div className="md:hidden space-y-2.5 font-mono text-xs">
+                    {webhookLogs.slice(0, 20).map((w) => (
+                      <div key={w.id} className="p-3.5 rounded-xl bg-black/40 border border-white/10 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-white font-bold truncate">{w.event || w.event_name || 'order_created'}</span>
+                          <span className="uppercase text-[#D4AF37] font-bold shrink-0">{w.plan}</span>
+                        </div>
+                        <div className="text-zinc-300 break-all">{w.payment_email || w.email}</div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                          <span>${w.amount} {w.currency}</span>
+                          <span>• {w.signature_valid === false ? 'FAILED' : 'VALID'}</span>
+                          <span>• {w.test_mode ? 'TEST' : 'LIVE'}</span>
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          {w.order_id} • {w.timestamp ? new Date(w.timestamp).toLocaleString('en-US') : '-'}
+                        </div>
+                        {(w.raw_error || w.error) && (
+                          <div className="text-rose-400 text-[11px]">{w.raw_error || w.error}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left text-sm font-mono">
                       <thead className="text-zinc-500 border-b border-white/10 uppercase text-xs">
                         <tr>
@@ -10729,6 +11030,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  </>
                 )}
 
                 {/* Email Dispatch & Admin Alert Audit Logs */}
@@ -10742,7 +11044,20 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       No email notifications logged yet.
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
+                    <>
+                    <div className="md:hidden space-y-2 font-mono text-xs">
+                      {emailLogs.slice(0, 20).map((em) => (
+                        <div key={em.id} className="p-3 rounded-xl bg-black/40 border border-white/10 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[#D4AF37] font-bold">{em.event_type || 'alert'}</span>
+                            <span className="text-[10px] uppercase text-zinc-300">{em.status || 'logged'}</span>
+                          </div>
+                          <div className="text-white truncate">{em.subject}</div>
+                          <div className="text-zinc-400 text-[11px] truncate">{em.to}</div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="hidden md:block overflow-x-auto">
                       <table className="w-full text-left text-xs font-mono">
                         <thead className="text-zinc-500 border-b border-white/10 uppercase text-[11px]">
                           <tr>
@@ -10780,6 +11095,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         </tbody>
                       </table>
                     </div>
+                    </>
                   )}
                 </div>
 
@@ -10939,12 +11255,16 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       </Dialog>
 
       {/* Separate Editorial Mobile-Friendly PDF Template Screen */}
-      <InstitutionalPdfScreen
-        open={Boolean(pdfScreenMemo)}
-        onClose={() => setPdfScreenMemo(null)}
-        memo={pdfScreenMemo}
-        onAfterDownload={(filename) => showToast(`Downloaded Official PDF: ${filename}`)}
-      />
+      {pdfScreenMemo && (
+        <Suspense fallback={null}>
+          <InstitutionalPdfScreen
+            open={Boolean(pdfScreenMemo)}
+            onClose={() => setPdfScreenMemo(null)}
+            memo={pdfScreenMemo}
+            onAfterDownload={(filename) => showToast(`Downloaded Official PDF: ${filename}`)}
+          />
+        </Suspense>
+      )}
 
     </div>
     </TooltipProvider>

@@ -3,7 +3,6 @@ import { User, AnalystThread, WhiteGloveRequest } from '../types';
 import { PricingPublicPayload, PlanKey, findPlanPricing } from '../../lib/plans';
 import { CITIES, findCityEntry, searchCities, CityEntry } from '../../data/cities';
 import { calculateUnderwriting, computePortfolioAggregation } from '../../lib/underwriting';
-import { downloadWhiteGlovePdf } from '../utils/pdfExport';
 import { parseEnglishNumber, sanitizeEnglishDecimal } from '../utils/formatters';
 import {
   ShieldCheck,
@@ -116,6 +115,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [entExtraCredits, setEntExtraCredits] = useState('');
   const [entOverrideReason, setEntOverrideReason] = useState('');
   const [savingEntLimits, setSavingEntLimits] = useState(false);
+  const [isExportingWgPdf, setIsExportingWgPdf] = useState(false);
 
   // Analyst Desk Inbox state
   const [analystThreads, setAnalystThreads] = useState<AnalystThread[]>([]);
@@ -871,7 +871,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={() => setAdminTab('users')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'users'
                   ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                   : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
@@ -886,7 +886,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 setAdminTab('analyst');
                 loadAnalystInbox();
               }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'analyst'
                   ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                   : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
@@ -903,7 +903,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 setAdminTab('whiteglove');
                 loadWhiteGloveRequests();
               }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'whiteglove'
                   ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                   : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
@@ -917,7 +917,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={() => setAdminTab('pricing')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'pricing'
                   ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                   : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
@@ -932,7 +932,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 setAdminTab('issues');
                 loadIssuesAndCancellations();
               }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'issues'
                   ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                   : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
@@ -949,7 +949,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 setAdminTab('logs');
                 loadAdminLogs();
               }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'logs'
                   ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                   : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
@@ -964,7 +964,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 setAdminTab('auditlog');
                 loadAuditLog(1);
               }}
-              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'auditlog'
                   ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
                   : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
@@ -976,7 +976,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <button
               type="button"
               onClick={() => onRedirectHome()}
-              className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-mono text-white flex items-center gap-2 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-mono text-white flex items-center gap-2 cursor-pointer min-h-[44px]"
             >
               <ArrowLeft className="w-4 h-4 text-[#D4AF37]" />
               <span>Return to App</span>
@@ -1237,9 +1237,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             setUsersPage(1);
             loadUsers(search, userSearchFilter, 1);
           }}
-          className="glass-panel p-4 flex flex-wrap items-center gap-3"
+          className="glass-panel p-4 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3"
         >
-          <div className="relative flex-1 min-w-[220px]">
+          <div className="relative flex-1 min-w-0 sm:min-w-[220px]">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -1251,7 +1251,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 loadUsers(v, userSearchFilter, 1);
               }}
               placeholder="Search user by email..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-black/60 border border-white/10 text-xs font-mono text-white outline-none focus:border-[#D4AF37]"
+              className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-black/60 border border-white/10 text-xs font-mono text-white outline-none focus:border-[#D4AF37] min-h-[44px]"
             />
           </div>
 
@@ -1263,7 +1263,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               setUsersPage(1);
               loadUsers(search, nextF, 1);
             }}
-            className="px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs font-mono text-white"
+            className="w-full sm:w-auto px-3 py-2.5 rounded-xl bg-zinc-900 border border-white/10 text-xs font-mono text-white min-h-[44px]"
           >
             <option value="all">Filter: All Users</option>
             <option value="paid">Paid Plans</option>
@@ -1274,7 +1274,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           <button
             type="submit"
-            className="px-4 py-2 rounded-xl bg-[#D4AF37] text-black text-xs font-mono font-bold cursor-pointer hover:brightness-110"
+            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#D4AF37] text-black text-xs font-mono font-bold cursor-pointer hover:brightness-110 min-h-[44px]"
           >
             Search
           </button>
@@ -1295,7 +1295,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {/* Paginated Users Table (20/page) */}
         <div className="glass-panel overflow-hidden border border-white/10">
-          <div className="overflow-x-auto">
+          <div className="md:hidden divide-y divide-white/[0.06] text-xs font-mono">
+            {loading ? (
+              <div className="py-8 text-center text-zinc-500">Loading forensic user database...</div>
+            ) : users.length === 0 ? (
+              <div className="py-8 text-center text-zinc-500">No matching user records found.</div>
+            ) : (
+              users.map((u) => (
+                <button
+                  key={u.email}
+                  type="button"
+                  onClick={() => openUserDetail(u.email)}
+                  className="w-full text-left p-4 space-y-2 hover:bg-[#D4AF37]/10 transition cursor-pointer"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-bold text-white break-all">{u.email}</span>
+                    <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold shrink-0">
+                      {u.plan}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div>
+                      <span className="text-zinc-500">Status: </span>
+                      <span className="text-zinc-200 uppercase font-bold">{u.status}</span>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500">Runs: </span>
+                      <span className="text-white font-bold">{u.analysesCount} / {u.totalAnalyses}</span>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500">Expires: </span>
+                      <span className="text-zinc-300">{u.planExpiresAt ? String(u.planExpiresAt).slice(0, 10) : '-'}</span>
+                    </div>
+                    <div>
+                      <span className="text-zinc-500">Paid: </span>
+                      <span className="text-emerald-400 font-bold">${u.totalPaidUSD || 0}</span>
+                    </div>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs font-mono">
               <thead className="bg-white/[0.04] border-b border-white/10 text-zinc-400 uppercase text-[10px]">
                 <tr>
@@ -1366,7 +1408,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </table>
           </div>
 
-          <div className="flex items-center justify-between px-4 py-3 border-t border-white/10 text-xs font-mono text-zinc-400">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 border-t border-white/10 text-xs font-mono text-zinc-400">
             <span>
               Page {usersPage} of {usersTotalPages} • Total matching users: {usersTotal}
             </span>
@@ -1379,7 +1421,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   setUsersPage(p);
                   loadUsers(search, userSearchFilter, p);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer min-h-[44px]"
               >
                 Prev
               </button>
@@ -1391,7 +1433,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   setUsersPage(p);
                   loadUsers(search, userSearchFilter, p);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-40 cursor-pointer min-h-[44px]"
               >
                 Next
               </button>
@@ -1637,16 +1679,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         {activeReq?.deliverable && (
                           <button
                             type="button"
-                            onClick={() =>
-                              downloadWhiteGlovePdf({
-                                deliverable: activeReq.deliverable!,
-                                userEmail: activeReq.email,
-                              })
-                            }
-                            className="px-3 py-1.5 rounded-lg bg-[#D4AF37] text-black font-bold flex items-center gap-1 cursor-pointer"
+                            disabled={isExportingWgPdf}
+                            onClick={async () => {
+                              if (isExportingWgPdf) return;
+                              setIsExportingWgPdf(true);
+                              try {
+                                const { downloadWhiteGlovePdf } = await import('../utils/pdfExport');
+                                downloadWhiteGlovePdf({
+                                  deliverable: activeReq.deliverable!,
+                                  userEmail: activeReq.email,
+                                });
+                              } finally {
+                                setIsExportingWgPdf(false);
+                              }
+                            }}
+                            className="px-3.5 py-2 rounded-lg bg-[#D4AF37] text-black font-bold flex items-center gap-1.5 cursor-pointer min-h-[44px] disabled:opacity-50"
                           >
                             <Download className="w-3.5 h-3.5" />
-                            <span>Preview PDF</span>
+                            <span>{isExportingWgPdf ? 'Exporting...' : 'Preview PDF'}</span>
                           </button>
                         )}
                       </div>
@@ -2011,7 +2061,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {issuesList.length === 0 ? (
                 <div className="text-zinc-500 py-6 text-center">No tool issues reported yet.</div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="md:hidden space-y-2.5">
+                  {issuesList.map((iss) => (
+                    <div key={iss.email} className="p-3.5 rounded-xl bg-black/50 border border-white/10 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-bold text-white break-all">{iss.email}</span>
+                        <span className="uppercase text-[#D4AF37] font-bold shrink-0">{iss.plan}</span>
+                      </div>
+                      <p className="text-zinc-300 whitespace-pre-wrap">{iss.issue_description || '-'}</p>
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                        <span>Runs: {iss.successful_analyses ?? 0}</span>
+                        <span>{iss.issue_status === 'resolved' ? 'Resolved' : 'Reported Issue'}</span>
+                      </div>
+                      {iss.issue_status !== 'resolved' && (
+                        <button
+                          type="button"
+                          disabled={resolvingIssueEmail === iss.email}
+                          onClick={() => handleResolveIssue(iss.email)}
+                          className="w-full px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs cursor-pointer min-h-[44px] disabled:opacity-60"
+                        >
+                          {resolvingIssueEmail === iss.email ? 'Resolving...' : 'Mark Resolved'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
                       <tr>
@@ -2074,6 +2150,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
 
@@ -2085,7 +2162,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {cancellationsList.length === 0 ? (
                 <div className="text-zinc-500 py-6 text-center">No cancellations processed yet.</div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="md:hidden space-y-2.5">
+                  {cancellationsList.map((c: any) => (
+                    <div key={c.id || `${c.email}-${c.timestamp}`} className="p-3.5 rounded-xl bg-black/50 border border-white/10 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="font-bold text-white break-all">{c.email}</span>
+                        <span className="text-emerald-400 font-bold shrink-0">${c.refunded_amount_usd ?? 0}</span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        Plan: {c.previous_plan || '-'} • Rule {c.rule || '-'} • Order: {c.order_id || '-'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
                       <tr>
@@ -2119,6 +2210,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
           </div>
@@ -2128,14 +2220,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {adminTab === 'logs' && (
           <div className="space-y-6 text-xs font-mono">
             <div className="glass-panel p-5 border border-white/10 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-bold uppercase text-[#D4AF37]">
                   Admin Email Alerts &amp; Client Notification Logs ({emailLogs.length})
                 </span>
                 <button
                   type="button"
                   onClick={loadAdminLogs}
-                  className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer flex items-center gap-1.5 min-h-[44px]"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Refresh</span>
@@ -2144,7 +2236,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {emailLogs.length === 0 ? (
                 <div className="text-zinc-500 py-4">No email alerts logged yet.</div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="md:hidden space-y-2">
+                  {emailLogs.map((em) => (
+                    <div key={em.id} className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#D4AF37] font-bold">{em.event_type}</span>
+                        <span className="text-[10px] uppercase text-zinc-300">{em.status}</span>
+                      </div>
+                      <div className="text-white truncate">{em.subject}</div>
+                      <div className="text-zinc-400 text-[11px] truncate">{em.to}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
                       <tr>
@@ -2182,6 +2287,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
 
@@ -2192,7 +2298,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {webhookLogs.length === 0 ? (
                 <div className="text-zinc-500 py-4">No payment webhooks logged yet.</div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="md:hidden space-y-2">
+                  {webhookLogs.map((w) => (
+                    <div key={w.id} className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-white font-bold">{w.event || w.event_name || 'order_created'}</span>
+                        <span className="text-[#D4AF37] font-bold uppercase">{w.plan}</span>
+                      </div>
+                      <div className="text-zinc-300 break-all">{w.payment_email || w.email}</div>
+                      <div className="text-zinc-400 text-[11px]">${w.amount} • {w.order_id}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
                       <tr>
@@ -2220,6 +2339,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
           </div>
@@ -2228,22 +2348,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {adminTab === 'auditlog' && (
           <div className="space-y-4 text-xs font-mono">
             <div className="glass-panel p-5 border border-white/10 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="font-bold uppercase text-[#D4AF37] flex items-center gap-2">
-                  <Clock className="w-4 h-4" />
+                  <Clock className="w-4 h-4 shrink-0" />
                   <span>Admin &amp; Refund Audit Log (Last {auditTotal} Entries)</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => loadAuditLog(auditPage)}
-                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer flex items-center gap-1.5 min-h-[44px]"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Refresh</span>
                 </button>
               </div>
 
-              <div className="overflow-x-auto">
+              <div className="md:hidden space-y-2.5">
+                {loadingAudit ? (
+                  <div className="py-6 text-center text-zinc-500">Loading audit log...</div>
+                ) : auditLogs.length === 0 ? (
+                  <div className="py-6 text-center text-zinc-500">No audit entries recorded yet.</div>
+                ) : (
+                  auditLogs.map((entry: any) => (
+                    <div key={entry.id} className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#D4AF37] font-bold">{entry.action}</span>
+                        <span className="text-[10px] text-zinc-400">
+                          {entry.timestamp ? new Date(entry.timestamp).toLocaleDateString('en-US') : '-'}
+                        </span>
+                      </div>
+                      <div className="text-white break-all">{entry.targetEmail}</div>
+                      <div className="text-zinc-300 text-[11px]">{entry.reason}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left">
                   <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
                     <tr>
@@ -2372,7 +2513,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {selectedUserAnalyses.length === 0 ? (
                 <div className="text-zinc-500">No analyses recorded for this user.</div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="md:hidden space-y-2">
+                  {selectedUserAnalyses.map((a: any) => (
+                    <div key={a.analysisId} className="p-3 rounded-xl bg-black/40 border border-white/10 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#D4AF37] font-bold truncate">{a.analysisId}</span>
+                        <span className="text-white font-semibold shrink-0">${Number(a.price || 0).toLocaleString('en-US')}</span>
+                      </div>
+                      <div className="text-zinc-300">{a.city}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
                       <tr>
@@ -2396,6 +2549,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
 
@@ -2407,7 +2561,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {selectedUserPayments.length === 0 ? (
                 <div className="text-zinc-500">No payment orders recorded for this user.</div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="md:hidden space-y-2">
+                  {selectedUserPayments.map((p: any) => (
+                    <div key={p.orderId} className="p-3 rounded-xl bg-black/40 border border-white/10 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-white font-bold truncate">{p.orderId}</span>
+                        <span className="text-[#D4AF37] font-bold shrink-0">{p.plan}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                        <span>${Number(p.amount || 0)}</span>
+                        <span className="uppercase font-bold">{p.status}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
                       <tr>
@@ -2447,6 +2616,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </div>
 

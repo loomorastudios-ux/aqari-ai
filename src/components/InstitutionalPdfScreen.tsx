@@ -1,8 +1,8 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved.
-import React from 'react';
+import React, { useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Download, Printer, ArrowLeft, ShieldCheck, AlertTriangle } from 'lucide-react';
-import { InstitutionalMemoInput, downloadInstitutionalMemorandumPdf } from '../utils/pdfExport';
+import type { InstitutionalMemoInput } from '../utils/pdfExport';
 
 interface InstitutionalPdfScreenProps {
   open: boolean;
@@ -21,6 +21,8 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
   memo,
   onAfterDownload,
 }) => {
+  const [isDownloading, setIsDownloading] = useState(false);
+
   if (!open || !memo) return null;
 
   const dateStr = new Date().toISOString().slice(0, 10);
@@ -52,11 +54,16 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
   };
 
   const handleDownloadPdf = async () => {
+    if (isDownloading) return;
+    setIsDownloading(true);
     try {
+      const { downloadInstitutionalMemorandumPdf } = await import('../utils/pdfExport');
       const filename = await downloadInstitutionalMemorandumPdf(memo);
       onAfterDownload?.(filename);
     } catch {
       // Server PDF export error
+    } finally {
+      setIsDownloading(false);
     }
   };
 
@@ -74,32 +81,33 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
 
           {/* Sticky Editorial Action Bar (hidden during print) */}
           <div className="sticky top-0 z-20 border-b border-[#D7CEBC] bg-[#F6F2E9]/95 backdrop-blur-md px-3 sm:px-6 py-3 print:hidden">
-            <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="max-w-4xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#C9BEA6] bg-white px-3 py-2 text-xs font-mono font-semibold text-[#1E1E24] hover:bg-[#F1ECE0] cursor-pointer transition"
+                className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#C9BEA6] bg-white px-3 py-2 text-xs font-mono font-semibold text-[#1E1E24] hover:bg-[#F1ECE0] cursor-pointer transition"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Back to Terminal</span>
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#C9BEA6] bg-white px-3 py-2 text-xs font-mono font-semibold text-[#1E1E24] hover:bg-[#F1ECE0] cursor-pointer transition"
+                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#C9BEA6] bg-white px-3 py-2 text-xs font-mono font-semibold text-[#1E1E24] hover:bg-[#F1ECE0] cursor-pointer transition"
                 >
                   <Printer className="w-3.5 h-3.5 text-[#8A6712]" />
-                  <span className="hidden xs:inline">Print / Save PDF</span>
+                  <span>Print / Save PDF</span>
                 </button>
                 <button
                   type="button"
+                  disabled={isDownloading}
                   onClick={handleDownloadPdf}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#141419] px-3.5 py-2 text-xs font-mono font-bold text-[#E6C56B] hover:bg-[#23232C] cursor-pointer transition shadow-sm"
+                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141419] px-3.5 py-2 text-xs font-mono font-bold text-[#E6C56B] hover:bg-[#23232C] cursor-pointer transition shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Download Official PDF</span>
+                  <span>{isDownloading ? 'Exporting...' : 'Download Official PDF'}</span>
                 </button>
               </div>
             </div>
@@ -277,7 +285,39 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
                       <h2 className="text-lg font-bold text-[#141418]">5-Year Cashflow &amp; Coverage Schedule</h2>
                     </div>
 
-                    <div className="overflow-x-auto rounded-xl border border-[#E5DEC9] bg-white">
+                    {/* Mobile Stacked Cards (<768px) */}
+                    <div className="md:hidden space-y-2.5">
+                      {memo.yearByYear.map((yr) => (
+                        <div key={yr.year} className="rounded-xl border border-[#E5DEC9] bg-white p-3.5 font-mono text-xs space-y-2">
+                          <div className="flex items-center justify-between border-b border-[#EFEAD8] pb-1.5">
+                            <span className="font-bold text-[#141418]">Year {yr.year}</span>
+                            <span className={`font-bold ${yr.netCashflowUSD >= 0 ? 'text-[#146C43]' : 'text-[#9F1239]'}`}>
+                              {fmtUSD(yr.netCashflowUSD)} Net
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div>
+                              <span className="text-[#5C584F] block">Gross Rent</span>
+                              <span className="font-semibold">{fmtUSD(yr.grossRentUSD)}</span>
+                            </div>
+                            <div>
+                              <span className="text-[#5C584F] block">OPEX</span>
+                              <span className="text-[#9F1239]">{fmtUSD(yr.operatingExpensesUSD)}</span>
+                            </div>
+                            <div>
+                              <span className="text-[#5C584F] block">NOI</span>
+                              <span className="font-semibold text-[#146C43]">{fmtUSD(yr.noiUSD)}</span>
+                            </div>
+                            <div>
+                              <span className="text-[#5C584F] block">Debt / DSCR</span>
+                              <span>{fmtUSD(yr.debtServiceUSD)} • {yr.dscr !== null ? `${yr.dscr.toFixed(2)}x` : 'N/A'}</span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="hidden md:block overflow-x-auto rounded-xl border border-[#E5DEC9] bg-white">
                       <table className="w-full text-left text-xs font-mono border-collapse min-w-[540px]">
                         <thead>
                           <tr className="bg-[#141419] text-[#E6C56B]">

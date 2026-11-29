@@ -366,6 +366,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       <img
                         src={account.picture || account.avatar}
                         alt={account.name}
+                        loading="lazy"
                         className="w-10 h-10 rounded-xl object-cover border border-[#D4AF37]/40 shadow-sm shrink-0"
                       />
                     ) : (

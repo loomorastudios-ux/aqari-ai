@@ -20,8 +20,7 @@ import type {
   FileAnalysisReport,
 } from '../../types';
 import { formatPrice } from '../../utils/formatters';
-import { downloadInstitutionalMemorandumPdf } from '../../utils/pdfExport';
-import { IrrNoiDscrChart } from '../charts/AqariRecharts';
+import { IrrNoiDscrChart } from '../charts/LazyAqariCharts';
 import { CityAutocomplete } from '../ui/CityAutocomplete';
 import { findCityEntry } from '../../../data/cities';
 
@@ -116,6 +115,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
   const [provenance, setProvenance] = useState<Record<string, FieldProvenanceTag>>({});
 
   const [isRunning, setIsRunning] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
@@ -349,6 +349,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
                   <img
                     src={selectedFile.previewUrl}
                     alt="Uploaded property"
+                    loading="lazy"
                     className="max-h-32 rounded-xl border border-white/15 mx-auto object-contain"
                   />
                 ) : (
@@ -399,12 +400,12 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
           <button
             type="button"
             disabled={isExtracting || isAccountLocked}
             onClick={handleExtract}
-            className="px-5 py-3 rounded-xl bg-[#D4AF37] hover:bg-[#F3E5AB] text-black font-mono font-bold text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] justify-center px-5 py-3 rounded-xl bg-[#D4AF37] hover:bg-[#F3E5AB] text-black font-mono font-bold text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {isExtracting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             <span>{isExtracting ? 'Extracting via Gemini...' : 'Step 1: Extract Location & Financials (-1 CREDIT)'}</span>
@@ -444,7 +445,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
                   aiSummary: 'Ready for manual confirmation.',
                 })
               }
-              className="px-4 py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 font-mono text-xs cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-zinc-200 font-mono text-xs cursor-pointer flex items-center"
             >
               Skip to Manual Confirmation Form
             </button>
@@ -877,7 +878,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
             <button
               type="button"
               disabled={isSaving}
@@ -891,7 +892,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
                   setIsSaving(false);
                 }
               }}
-              className="px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer flex items-center gap-2"
+              className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-300 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
             >
               <BookmarkCheck className="w-4 h-4" />
               <span>{isSaving ? 'Saving...' : 'Save to Portfolio'}</span>
@@ -899,86 +900,104 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
 
             <button
               type="button"
+              disabled={isExportingPdf}
               onClick={async () => {
+                if (isExportingPdf) return;
                 if (!canPdfExport || isAccountLocked) {
                   onOpenRenewal();
                   return;
                 }
+                setIsExportingPdf(true);
                 const targetDocType = canMemorandumPdf ? 'memorandum' : 'pdf';
                 try {
-                  const res = await fetch('/api/app?action=export', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    credentials: 'include',
-                    body: JSON.stringify({
-                      email: userEmail,
-                      login_email: userEmail,
-                      format: 'pdf',
-                      docType: targetDocType,
-                      propertyTitle: report.inputs.propertyTitle,
-                    }),
-                  });
-                  const data = await res.json().catch(() => ({}));
-                  if (res.status === 403) {
-                    setRunError(data?.error || 'PDF quota exceeded or upgrade required.');
-                    onOpenRenewal();
-                    return;
-                  }
-                  if (typeof data?.analyses_left === 'number' || typeof data?.pdfs_used === 'number') {
-                    onReportCreated(report, {
-                      analysesLeft: data?.analyses_left,
-                      analysesUsed: data?.analyses_used,
-                      pdfsUsed: data?.pdfs_used,
+                  try {
+                    const res = await fetch('/api/app?action=export', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      credentials: 'include',
+                      body: JSON.stringify({
+                        email: userEmail,
+                        login_email: userEmail,
+                        format: 'pdf',
+                        docType: targetDocType,
+                        propertyTitle: report.inputs.propertyTitle,
+                      }),
                     });
-                  }
-                } catch {}
-                await downloadInstitutionalMemorandumPdf({
-                  title: report.inputs.propertyTitle,
-                  city: report.inputs.city,
-                  country: report.inputs.country,
-                  userEmail,
-                  planDisplay,
-                  valuationUSD: report.inputs.priceUSD,
-                  monthlyRentUSD: report.inputs.rentUSD,
-                  noiUSD: report.results.netOperatingIncomeUSD,
-                  noiReason: report.results.noiReason,
-                  capRate: report.results.capRate,
-                  capRateReason: report.results.capRateReason,
-                  cashOnCash: report.results.cashOnCash,
-                  cashOnCashReason: report.results.cashOnCashReason,
-                  irr5Yr: report.results.irr5Yr,
-                  irrError: report.results.irrError,
-                  dscr: report.results.dscr,
-                  dscrReason: report.results.dscrReason,
-                  monthlyCashflowUSD: report.results.monthlyCashflowUSD,
-                  monthlyCashflowReason: report.results.monthlyCashflowReason,
-                  riskScore: `${report.riskScore}/100 (${report.verdict})`,
-                  noiBreakdown: report.results.noiBreakdown,
-                  yearByYear: report.results.yearByYear,
-                  marketBenchmarks: {
-                    avgGrossYield: report.marketContext.cityAvgCapRate,
-                    transferTaxPct: report.marketContext.transferTaxPct,
-                    capitalGainsTax: report.marketContext.capitalGainsTax,
-                    rentGrowthYoY: report.marketContext.rentGrowthYoY,
-                    source: report.marketContext.source,
-                    updatedDate: report.marketContext.updatedDate,
-                  },
-                  monteCarlo: report.results.monteCarlo,
-                  assumptions: report.results.assumptions,
-                  warnings: report.warnings,
-                  sources: [
-                    `Source file: ${report.fileName} (Provenance tracked per field)`,
-                    `Market benchmark: ${report.marketContext.source} (${report.marketContext.updatedDate})`,
-                  ],
-                  isWatermarked: Boolean(isFreeTier),
-                  branding: branding || null,
-                });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.status === 403) {
+                      setRunError(data?.error || 'PDF quota exceeded or upgrade required.');
+                      onOpenRenewal();
+                      return;
+                    }
+                    if (typeof data?.analyses_left === 'number' || typeof data?.pdfs_used === 'number') {
+                      onReportCreated(report, {
+                        analysesLeft: data?.analyses_left,
+                        analysesUsed: data?.analyses_used,
+                        pdfsUsed: data?.pdfs_used,
+                      });
+                    }
+                  } catch {}
+                  const { downloadInstitutionalMemorandumPdf } = await import('../../utils/pdfExport');
+                  await downloadInstitutionalMemorandumPdf({
+                    title: report.inputs.propertyTitle,
+                    city: report.inputs.city,
+                    country: report.inputs.country,
+                    userEmail,
+                    planDisplay,
+                    valuationUSD: report.inputs.priceUSD,
+                    monthlyRentUSD: report.inputs.rentUSD,
+                    noiUSD: report.results.netOperatingIncomeUSD,
+                    noiReason: report.results.noiReason,
+                    capRate: report.results.capRate,
+                    capRateReason: report.results.capRateReason,
+                    cashOnCash: report.results.cashOnCash,
+                    cashOnCashReason: report.results.cashOnCashReason,
+                    irr5Yr: report.results.irr5Yr,
+                    irrError: report.results.irrError,
+                    dscr: report.results.dscr,
+                    dscrReason: report.results.dscrReason,
+                    monthlyCashflowUSD: report.results.monthlyCashflowUSD,
+                    monthlyCashflowReason: report.results.monthlyCashflowReason,
+                    riskScore: `${report.riskScore}/100 (${report.verdict})`,
+                    noiBreakdown: report.results.noiBreakdown,
+                    yearByYear: report.results.yearByYear,
+                    marketBenchmarks: {
+                      avgGrossYield: report.marketContext.cityAvgCapRate,
+                      transferTaxPct: report.marketContext.transferTaxPct,
+                      capitalGainsTax: report.marketContext.capitalGainsTax,
+                      rentGrowthYoY: report.marketContext.rentGrowthYoY,
+                      source: report.marketContext.source,
+                      updatedDate: report.marketContext.updatedDate,
+                    },
+                    monteCarlo: report.results.monteCarlo,
+                    assumptions: report.results.assumptions,
+                    warnings: report.warnings,
+                    sources: [
+                      `Source file: ${report.fileName} (Provenance tracked per field)`,
+                      `Market benchmark: ${report.marketContext.source} (${report.marketContext.updatedDate})`,
+                    ],
+                    isWatermarked: Boolean(isFreeTier),
+                    branding: branding || null,
+                  });
+                } finally {
+                  setIsExportingPdf(false);
+                }
               }}
-              className="px-4 py-2.5 rounded-xl bg-[#D4AF37]/20 hover:bg-[#D4AF37] hover:text-black border border-[#D4AF37]/40 text-[#D4AF37] font-mono font-bold text-xs cursor-pointer flex items-center gap-2"
+              className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-2.5 rounded-xl bg-[#D4AF37]/20 hover:bg-[#D4AF37] hover:text-black border border-[#D4AF37]/40 text-[#D4AF37] font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {canPdfExport && !isAccountLocked ? <Download className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+              {isExportingPdf ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : canPdfExport && !isAccountLocked ? (
+                <Download className="w-4 h-4" />
+              ) : (
+                <Lock className="w-4 h-4" />
+              )}
               <span>
-                {isFreeTier ? 'Export Watermarked PDF (-1 CREDIT)' : 'Export Institutional Memorandum PDF (-1 CREDIT)'}
+                {isExportingPdf
+                  ? 'Exporting...'
+                  : isFreeTier
+                  ? 'Export Watermarked PDF (-1 CREDIT)'
+                  : 'Export Institutional Memorandum PDF (-1 CREDIT)'}
               </span>
             </button>
 

@@ -22,7 +22,6 @@ import {
 } from 'recharts';
 import { SafeChartContainer } from '../charts/SafeChartContainer';
 import type { PropertyStudioDraft } from '../../types';
-import { downloadPropertyStudioPdf } from '../../utils/pdfExport';
 import { CityAutocomplete } from '../ui/CityAutocomplete';
 import { findCityEntry } from '../../../data/cities';
 
@@ -138,6 +137,7 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
   const [riskNotes, setRiskNotes] = useState<string[]>(persistedDraft?.riskNotes || []);
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [exportingType, setExportingType] = useState<'listing' | 'memorandum' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
@@ -223,6 +223,7 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
   };
 
   const handleDownloadPdf = async (chosenType: 'listing' | 'memorandum') => {
+    if (exportingType) return;
     if (isAccountLocked) {
       onOpenRenewal?.();
       return;
@@ -233,6 +234,7 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
       return;
     }
     setError(null);
+    setExportingType(chosenType);
     try {
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
@@ -287,39 +289,44 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
             'Returns are not guaranteed and fluctuate with interest rates and occupancy.',
           ];
 
-    const file = downloadPropertyStudioPdf({
-      docType: chosenType,
-      isVirtual,
-      title,
-      country,
-      city,
-      areaDistrict,
-      propertyType,
-      budgetUSD: budgetNum,
-      areaSqM: areaNum,
-      bedrooms: Number(bedrooms) || 0,
-      bathrooms: Number(bathrooms) || 0,
-      expectedMonthlyRentUSD: rentNum,
-      targetYieldPct: targetYieldNum,
-      finishing,
-      amenities,
-      targetAudience,
-      description: safeDesc,
-      locationNarrative: safeLoc,
-      investmentHighlights: safeHighlights,
-      riskNotes: safeRisks,
-      isRentYieldReliable,
-      rentYieldBasisNote: isRentYieldReliable
-        ? `Indicative Gross Yield (${impliedGrossYield}%) based on supplied rent & budget. Not guaranteed.`
-        : 'Monthly rent / yield unverified or omitted from formal projections.',
-      contactName,
-      contactEmail,
-      contactPhone,
-      contactFirm,
-      isWatermarked: Boolean(isFreeTier),
-      branding: branding || null,
-    });
-    setPdfNotice(`Downloaded ${file}`);
+    try {
+      const { downloadPropertyStudioPdf } = await import('../../utils/pdfExport');
+      const file = downloadPropertyStudioPdf({
+        docType: chosenType,
+        isVirtual,
+        title,
+        country,
+        city,
+        areaDistrict,
+        propertyType,
+        budgetUSD: budgetNum,
+        areaSqM: areaNum,
+        bedrooms: Number(bedrooms) || 0,
+        bathrooms: Number(bathrooms) || 0,
+        expectedMonthlyRentUSD: rentNum,
+        targetYieldPct: targetYieldNum,
+        finishing,
+        amenities,
+        targetAudience,
+        description: safeDesc,
+        locationNarrative: safeLoc,
+        investmentHighlights: safeHighlights,
+        riskNotes: safeRisks,
+        isRentYieldReliable,
+        rentYieldBasisNote: isRentYieldReliable
+          ? `Indicative Gross Yield (${impliedGrossYield}%) based on supplied rent & budget. Not guaranteed.`
+          : 'Monthly rent / yield unverified or omitted from formal projections.',
+        contactName,
+        contactEmail,
+        contactPhone,
+        contactFirm,
+        isWatermarked: Boolean(isFreeTier),
+        branding: branding || null,
+      });
+      setPdfNotice(`Downloaded ${file}`);
+    } finally {
+      setExportingType(null);
+    }
   };
 
   const chartData = isRentYieldReliable
@@ -683,12 +690,12 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
           <button
             type="button"
             disabled={isGenerating || isAccountLocked}
             onClick={() => handleGenerate(true)}
-            className="px-5 py-3 rounded-xl bg-[#D4AF37] hover:bg-[#F3E5AB] text-black font-mono font-bold text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] justify-center px-5 py-3 rounded-xl bg-[#D4AF37] hover:bg-[#F3E5AB] text-black font-mono font-bold text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer disabled:opacity-50"
           >
             {isGenerating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             <span>{isGenerating ? 'Generating Copy...' : 'Generate Copy with Gemini AI (-2 CREDITS)'}</span>
@@ -698,29 +705,41 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
             type="button"
             disabled={isGenerating || isAccountLocked}
             onClick={() => handleGenerate(false)}
-            className="px-4 py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white font-mono text-xs cursor-pointer disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-white font-mono text-xs cursor-pointer disabled:opacity-50 flex items-center"
           >
             Save Structured Draft (-2 CREDITS)
           </button>
 
           <button
             type="button"
-            disabled={isAccountLocked}
+            disabled={isAccountLocked || exportingType !== null}
             onClick={() => handleDownloadPdf('listing')}
-            className="px-4 py-3 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-3 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
           >
-            <Download className="w-4 h-4" />
-            <span>{isFreeTier ? 'Export Watermarked Listing PDF (-1 CR)' : 'Export Property Listing PDF (-1 CR)'}</span>
+            {exportingType === 'listing' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            <span>
+              {exportingType === 'listing'
+                ? 'Exporting...'
+                : isFreeTier
+                ? 'Export Watermarked Listing PDF (-1 CR)'
+                : 'Export Property Listing PDF (-1 CR)'}
+            </span>
           </button>
 
           <button
             type="button"
-            disabled={isAccountLocked}
+            disabled={isAccountLocked || exportingType !== null}
             onClick={() => handleDownloadPdf('memorandum')}
-            className="px-4 py-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-200 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
+            className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-200 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
           >
-            <FileText className="w-4 h-4" />
-            <span>{canMemorandumPdf ? 'Export Investment Memo PDF (-1 CR)' : 'Investment Memo PDF (PRO+)'}</span>
+            {exportingType === 'memorandum' ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+            <span>
+              {exportingType === 'memorandum'
+                ? 'Exporting...'
+                : canMemorandumPdf
+                ? 'Export Investment Memo PDF (-1 CR)'
+                : 'Investment Memo PDF (PRO+)'}
+            </span>
           </button>
         </div>
 

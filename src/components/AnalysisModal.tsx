@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { CurrencyCode, PropertyListing, User } from '../types';
 import { formatPrice } from '../utils/formatters';
-import { downloadMemorandumPdf } from '../utils/pdfExport';
 import { canUseFeature, normalizePlanKey, PLANS } from '../../lib/plans';
 import { calculateUnderwriting } from '../../lib/underwriting';
 import { 
@@ -40,6 +39,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   onOpenUpgrade,
 }) => {
   const [downloadSuccess, setDownloadSuccess] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   if (!property) return null;
@@ -71,10 +71,12 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
     currentSavedCount < effectiveSavedLimit;
 
   const handleDownloadMemo = async () => {
+    if (isExportingPdf) return;
     if (!canExportPdf) {
       if (onOpenUpgrade) onOpenUpgrade();
       return;
     }
+    setIsExportingPdf(true);
     try {
       const res = await fetch('/api/app?action=export', {
         method: 'POST',
@@ -115,6 +117,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
         `Monthly NOI: ${uw.netOperatingIncomeUSD !== null ? formatPrice(Math.round(uw.netOperatingIncomeUSD / 12), currentCurrency) : `Not available: ${uw.noiReason || 'Invalid inputs'}`}`,
         `DSCR: ${uw.dscr !== null ? `${uw.dscr}x` : `Not available: ${uw.dscrReason || 'No debt'}`}`,
       ];
+      const { downloadMemorandumPdf } = await import('../utils/pdfExport');
       downloadMemorandumPdf({
         title: property.title,
         city: property.city,
@@ -130,6 +133,8 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
       setTimeout(() => setDownloadSuccess(false), 3000);
     } catch {
       if (onOpenUpgrade) onOpenUpgrade();
+    } finally {
+      setIsExportingPdf(false);
     }
   };
 
@@ -175,14 +180,21 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
+              disabled={isExportingPdf}
               onClick={handleDownloadMemo}
-              className={`hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-mono font-semibold transition cursor-pointer ${
+              className={`hidden sm:flex items-center gap-2 px-3 py-1.5 min-h-[44px] rounded-xl border text-xs font-mono font-semibold transition cursor-pointer disabled:opacity-50 ${
                 canExportPdf
                   ? 'bg-white/[0.06] hover:bg-[#D4AF37] hover:text-black border-white/10 text-white'
                   : 'bg-zinc-800 text-zinc-400 border-zinc-700 hover:border-amber-400/40'
               }`}
             >
-              {!canExportPdf ? (
+              {isExportingPdf ? (
+                <>
+                  <Download className="w-4 h-4 text-[#D4AF37] animate-pulse" />
+                  <span>Exporting...</span>
+                </>
+              ) : !canExportPdf ? (
                 <>
                   <Lock className="w-3.5 h-3.5 text-amber-400" />
                   <span>EXPORT PDF (UPGRADE)</span>
@@ -208,7 +220,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
               <button
                 onClick={handleSave}
                 title={!canSave ? 'Upgrade to save more' : 'Save analysis'}
-                className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-mono font-semibold transition cursor-pointer ${
+                className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-xl border text-xs font-mono font-semibold transition cursor-pointer ${
                   canSave
                     ? 'bg-white/[0.06] hover:bg-white/10 border-white/10 text-white'
                     : 'bg-zinc-800 text-zinc-400 border-zinc-700 hover:border-amber-400/40'
@@ -225,7 +237,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
 
             <button
               onClick={onClose}
-              className="p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              className="p-2 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
               aria-label="Close"
             >
               <X className="w-5 h-5" />
@@ -371,18 +383,39 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
             <span>Audited under RICS global institutional valuation guidelines</span>
           </div>
           
-          <div className="flex items-center gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+            <button
+              type="button"
+              disabled={isExportingPdf}
+              onClick={handleDownloadMemo}
+              className={`sm:hidden w-full min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-xs font-mono font-semibold transition cursor-pointer disabled:opacity-50 ${
+                canExportPdf
+                  ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                  : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+              }`}
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span>
+                {isExportingPdf
+                  ? 'Exporting...'
+                  : !canExportPdf
+                  ? 'EXPORT PDF (UPGRADE)'
+                  : downloadSuccess
+                  ? 'PDF EXPORTED'
+                  : 'EXPORT PDF (1 cr)'}
+              </span>
+            </button>
             {onSaveAnalysis && (
               <button
                 onClick={handleSave}
-                className="sm:hidden px-3 py-1.5 rounded-xl bg-white/10 text-xs font-mono text-white"
+                className="sm:hidden w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-white/10 text-xs font-mono text-white font-semibold"
               >
                 {savedSuccess ? 'Saved' : 'Save'}
               </button>
             )}
             <button
               onClick={onClose}
-              className="px-5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-mono font-semibold transition cursor-pointer"
+              className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-mono font-semibold transition cursor-pointer"
             >
               Close Dossier
             </button>
