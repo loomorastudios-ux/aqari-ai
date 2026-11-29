@@ -8,6 +8,7 @@ import {
   type AiAnalysisOutput,
 } from './ai';
 import type { MarketDataResult } from './marketData';
+import { NO_BENCHMARK_MESSAGE, type BenchmarkComparisonResult } from './marketBenchmarks';
 
 export const PDF_AI_DISCLAIMER_EN = AI_DISCLAIMER_EN;
 export const PDF_AI_DISCLAIMER_AR = AI_DISCLAIMER_AR;
@@ -849,6 +850,7 @@ export interface ServerInstitutionalMemoInput {
   };
   isWatermarked?: boolean;
   branding?: PdfBrandingOptions | null;
+  benchmarkComparison?: BenchmarkComparisonResult | null;
 }
 
 export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMemoInput): {
@@ -1042,6 +1044,61 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
       },
     },
     {
+      heading: '3B. CURATED AREA BENCHMARK COMPARISON',
+      subtitle: params.benchmarkComparison?.available
+        ? `${toPdfSafeAscii(params.benchmarkComparison.city)} - ${toPdfSafeAscii(params.benchmarkComparison.area)} (${toPdfSafeAscii(params.benchmarkComparison.type)})`
+        : `Area benchmark lookup for ${toPdfSafeAscii(params.city)}`,
+      keyValues: params.benchmarkComparison?.available
+        ? [
+            {
+              label: 'User Price vs Benchmark Avg ($/m2)',
+              value:
+                params.benchmarkComparison.userPricePerSqm !== null
+                  ? `$${params.benchmarkComparison.userPricePerSqm.toLocaleString('en-US')}/m2 vs $${params.benchmarkComparison.benchmarkAvgPricePerSqm.toLocaleString('en-US')}/m2`
+                  : `Benchmark: $${params.benchmarkComparison.benchmarkAvgPricePerSqm.toLocaleString('en-US')}/m2 (Enter size m2)`,
+            },
+            {
+              label: 'Price Difference %',
+              value:
+                params.benchmarkComparison.differencePct !== null
+                  ? `${params.benchmarkComparison.differencePct >= 0 ? '+' : ''}${params.benchmarkComparison.differencePct.toFixed(1)}%`
+                  : 'Size m2 required',
+            },
+            {
+              label: 'Area Price Verdict',
+              value: toPdfSafeAscii(params.benchmarkComparison.verdict || 'Size m2 required'),
+            },
+            {
+              label: 'User Gross Yield vs Benchmark Rent Yield',
+              value: `${
+                params.benchmarkComparison.userGrossYieldPct !== null
+                  ? `${params.benchmarkComparison.userGrossYieldPct.toFixed(2)}%`
+                  : 'N/A'
+              } vs ${params.benchmarkComparison.benchmarkAvgRentYield.toFixed(2)}% avg`,
+            },
+            {
+              label: 'Benchmark Source',
+              value: toPdfSafeAscii(params.benchmarkComparison.source),
+            },
+            {
+              label: 'Benchmark Date & Confidence',
+              value: `${toPdfSafeAscii(params.benchmarkComparison.lastUpdated)} (${toPdfSafeAscii(params.benchmarkComparison.confidence)})`,
+            },
+          ]
+        : [
+            {
+              label: 'Area Benchmark Status',
+              value: 'Not available for this area',
+            },
+          ],
+      callout: {
+        tone: params.benchmarkComparison?.available ? 'gold' : 'warning',
+        text: params.benchmarkComparison?.available
+          ? `Source: ${toPdfSafeAscii(params.benchmarkComparison.source)} | Date: ${toPdfSafeAscii(params.benchmarkComparison.lastUpdated)} | Curated reference benchmark (NOT live pricing or exchange data).`
+          : toPdfSafeAscii(params.benchmarkComparison?.message || NO_BENCHMARK_MESSAGE),
+      },
+    },
+    {
       heading: '4. RISK ASSESSMENT',
       subtitle: 'Model sanity checks, debt coverage, and structural exposures',
       keyValues: [
@@ -1195,6 +1252,7 @@ export interface ServerAnalysisPdfInput {
   marketData?: Partial<MarketDataResult> | null;
   monteCarlo?: ServerInstitutionalMemoInput['monteCarlo'];
   marketBenchmarks?: ServerInstitutionalMemoInput['marketBenchmarks'];
+  benchmarkComparison?: BenchmarkComparisonResult | null;
   isWatermarked?: boolean;
   branding?: PdfBrandingOptions | null;
 }
@@ -1269,6 +1327,7 @@ export function buildServerAnalysisPdfBytes(params: ServerAnalysisPdfInput): {
     noiBreakdown: uw.noiBreakdown,
     yearByYear: uw.yearByYear,
     marketBenchmarks: params.marketBenchmarks,
+    benchmarkComparison: params.benchmarkComparison ?? null,
     monteCarlo: params.monteCarlo || null,
     assumptions: uw.assumptions,
     warnings: combinedWarnings,

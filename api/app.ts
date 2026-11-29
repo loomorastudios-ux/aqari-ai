@@ -66,7 +66,17 @@ import {
   appendFeedbackToDb,
   getFeedbackListFromDb,
   FeedbackType,
+  getMarketBenchmarksFromDb,
+  upsertMarketBenchmarkInDb,
 } from '../lib/serverStore';
+import {
+  NO_BENCHMARK_MESSAGE,
+  findMarketBenchmark,
+  compareWithMarketBenchmark,
+  type BenchmarkConfidence,
+  type MarketBenchmarkRecord,
+  type BenchmarkComparisonResult,
+} from '../lib/marketBenchmarks';
 import {
   getServerPrices,
   resolvePaddleEnv,
@@ -1337,6 +1347,7 @@ interface PersistedLastResults {
     results: Record<string, any>;
     created_at: string;
     marketData?: any;
+    benchmarkComparison?: any;
     aiAnalysis?: any;
     aiError?: string | null;
     aiMeta?: any;
@@ -5457,6 +5468,8 @@ export default async function handler(req: any, res: any) {
             'submitFeedback',
             'adminGetFeedback',
             'adminGetGrowth',
+            'getMarketBenchmarks',
+            'adminUpdateBenchmark',
           ],
         });
       }
@@ -6105,6 +6118,144 @@ export default async function handler(req: any, res: any) {
           analyses7d,
           analyses30d,
           topCities,
+        });
+      }
+
+      case 'getmarketbenchmarks': {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const benchmarks = await getMarketBenchmarksFromDb();
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          isLivePrice: false,
+          benchmarks,
+        });
+      }
+
+      case 'adminupdatebenchmark': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const rl = await checkRateLimit(`adminBenchmark:${adminAuth.user.email}`, 60, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'too many requests',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
+
+        const cityCheck = validateSafeText(parsedBody?.city, 'city', {
+          required: true,
+          minLen: 2,
+          maxLen: 120,
+        });
+        if (!cityCheck.ok) {
+          return res.status(400).json({ success: false, error: cityCheck.error, code: 'INVALID_INPUTS' });
+        }
+        const areaCheck = validateSafeText(parsedBody?.area, 'area', {
+          required: true,
+          minLen: 2,
+          maxLen: 120,
+        });
+        if (!areaCheck.ok) {
+          return res.status(400).json({ success: false, error: areaCheck.error, code: 'INVALID_INPUTS' });
+        }
+        const typeCheck = validateSafeText(parsedBody?.type || 'Apartment', 'type', {
+          required: true,
+          minLen: 2,
+          maxLen: 60,
+        });
+        if (!typeCheck.ok) {
+          return res.status(400).json({ success: false, error: typeCheck.error, code: 'INVALID_INPUTS' });
+        }
+        const priceCheck = validateFiniteNumber(parsedBody?.avgPricePerSqm, 'avgPricePerSqm', {
+          min: 1,
+          max: 1_000_000,
+        });
+        if (!priceCheck.ok) {
+          return res.status(400).json({ success: false, error: priceCheck.error, code: 'INVALID_INPUTS' });
+        }
+        const yieldCheck = validateFiniteNumber(parsedBody?.avgRentYield, 'avgRentYield', {
+          min: 0,
+          max: 100,
+        });
+        if (!yieldCheck.ok) {
+          return res.status(400).json({ success: false, error: yieldCheck.error, code: 'INVALID_INPUTS' });
+        }
+        const sourceCheck = validateSafeText(parsedBody?.source, 'source', {
+          required: true,
+          minLen: 3,
+          maxLen: 200,
+        });
+        if (!sourceCheck.ok) {
+          return res.status(400).json({ success: false, error: sourceCheck.error, code: 'INVALID_INPUTS' });
+        }
+
+        const rawLastUpdated = String(
+          parsedBody?.lastUpdated ?? new Date().toISOString().slice(0, 10)
+        ).trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawLastUpdated) || Number.isNaN(Date.parse(rawLastUpdated))) {
+          return res.status(400).json({
+            success: false,
+            error: 'lastUpdated must be a valid YYYY-MM-DD date.',
+            code: 'INVALID_INPUTS',
+          });
+        }
+
+        const rawConf = String(parsedBody?.confidence || 'Medium').trim().toLowerCase();
+        let confidence: BenchmarkConfidence | null = null;
+        if (rawConf === 'high') confidence = 'High';
+        else if (rawConf === 'medium') confidence = 'Medium';
+        else if (rawConf === 'low') confidence = 'Low';
+        if (!confidence) {
+          return res.status(400).json({
+            success: false,
+            error: 'confidence must be High, Medium, or Low.',
+            code: 'INVALID_INPUTS',
+          });
+        }
+
+        const stripHtmlChars = (v: string) => v.replace(/[<>]/g, '').trim();
+        const record: MarketBenchmarkRecord = {
+          city: stripHtmlChars(cityCheck.value),
+          area: stripHtmlChars(areaCheck.value),
+          type: stripHtmlChars(typeCheck.value),
+          avgPricePerSqm: Number(priceCheck.value.toFixed(2)),
+          avgRentYield: Number(yieldCheck.value.toFixed(2)),
+          source: stripHtmlChars(sourceCheck.value),
+          lastUpdated: rawLastUpdated,
+          confidence,
+        };
+
+        const saved = await upsertMarketBenchmarkInDb(record);
+
+        await logAdminAction({
+          adminEmail: adminAuth.user.email,
+          targetEmail: `benchmark:${record.city}:${record.area}:${record.type}`,
+          action: 'adminUpdateBenchmark',
+          details: {
+            reason: `Updated benchmark ${record.city} / ${record.area} (${record.type}) from ${record.source} (${record.lastUpdated})`,
+            ...record,
+          },
+          ip: getClientIp(req),
+        }).catch(() => {});
+
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          isLivePrice: false,
+          benchmark: saved.updated,
+          benchmarks: saved.benchmarks,
         });
       }
 
@@ -7161,6 +7312,33 @@ export default async function handler(req: any, res: any) {
           return res.status(400).json({ success: false, error: titleCheck.error, code: 'INVALID_INPUTS' });
         }
 
+        const areaCheck = validateSafeText(
+          body.area ?? body.district ?? '',
+          'area',
+          { maxLen: 120 }
+        );
+        if (!areaCheck.ok) {
+          return res.status(400).json({ success: false, error: areaCheck.error, code: 'INVALID_INPUTS' });
+        }
+
+        const propTypeCheck = validateSafeText(
+          body.type ?? body.propertyType ?? '',
+          'type',
+          { maxLen: 60 }
+        );
+        if (!propTypeCheck.ok) {
+          return res.status(400).json({ success: false, error: propTypeCheck.error, code: 'INVALID_INPUTS' });
+        }
+
+        const rawAreaSqmInput = body.areaSqm ?? body.sizeSqm ?? body.areaSqM;
+        const areaSqmCheck =
+          rawAreaSqmInput !== undefined && rawAreaSqmInput !== null && String(rawAreaSqmInput).trim() !== ''
+            ? validateFiniteNumber(rawAreaSqmInput, 'areaSqm', { min: 1, max: 1e7 })
+            : ({ ok: true as const, value: 0 });
+        if (!areaSqmCheck.ok) {
+          return res.status(400).json({ success: false, error: areaSqmCheck.error, code: 'INVALID_INPUTS' });
+        }
+
         const rawPriceCheck = validateFiniteNumber(
           body.priceUSD ?? body.acquisitionValuation ?? body.valuation,
           'priceUSD',
@@ -7350,6 +7528,9 @@ export default async function handler(req: any, res: any) {
         const noExitValue = Boolean(body.noExitValue);
         const city = cityEntry.city;
         const propertyTitle = titleCheck.value || `${city} Prime Institutional Asset`;
+        const cleanArea = areaCheck.value.replace(/[<>]/g, '').trim();
+        const cleanPropType = propTypeCheck.value.replace(/[<>]/g, '').trim();
+        const areaSqm = areaSqmCheck.value > 0 ? Number(areaSqmCheck.value) : null;
 
         const uwInputs: UnderwritingInputs = {
           priceUSD,
@@ -7406,6 +7587,9 @@ export default async function handler(req: any, res: any) {
           propertyTitle,
           city_id: cityEntry.city_id,
           city,
+          ...(cleanArea ? { area: cleanArea } : {}),
+          ...(cleanPropType ? { type: cleanPropType } : {}),
+          ...(areaSqm !== null ? { areaSqm } : {}),
           country: cityEntry.country,
           countryCode: cityEntry.countryCode,
           currency: 'USD',
@@ -7559,6 +7743,23 @@ export default async function handler(req: any, res: any) {
           updatedDate: marketPayload.timestamp || 'Not live',
         };
 
+        const allCuratedBenchmarks = await getMarketBenchmarksFromDb();
+        const matchedBenchmark = findMarketBenchmark(allCuratedBenchmarks, {
+          city,
+          area: cleanArea,
+          type: cleanPropType || undefined,
+        });
+        const benchmarkComparison: BenchmarkComparisonResult = compareWithMarketBenchmark({
+          benchmark: matchedBenchmark,
+          city,
+          area: cleanArea || undefined,
+          type: cleanPropType || undefined,
+          priceUSD,
+          rentUSD,
+          grossYieldPct: uw.grossYieldPct,
+          areaSqm,
+        });
+
         const updatedUser = await recordUserAnalysis(
           userRecord,
           {
@@ -7580,6 +7781,7 @@ export default async function handler(req: any, res: any) {
                 results: analysisResultPayload,
                 created_at: analyzedAt,
                 marketData: marketPayload,
+                benchmarkComparison,
                 aiAnalysis: aiPayload,
                 aiError,
                 aiMeta,
@@ -7595,10 +7797,16 @@ export default async function handler(req: any, res: any) {
               propertyTitle,
               city,
               country: cityEntry.country,
-              inputs: uwInputs,
+              inputs: {
+                ...uwInputs,
+                ...(cleanArea ? { area: cleanArea } : {}),
+                ...(cleanPropType ? { type: cleanPropType } : {}),
+                ...(areaSqm !== null ? { areaSqm } : {}),
+              },
               underwriting: analysisResultPayload,
               marketData: marketPayload,
               marketBenchmarks: marketBenchmarksPayload,
+              benchmarkComparison,
               monteCarlo,
               aiAnalysis: aiPayload,
               aiError,
@@ -7622,6 +7830,7 @@ export default async function handler(req: any, res: any) {
           result: analysisResultPayload,
           results: analysisResultPayload,
           marketData: marketPayload,
+          benchmarkComparison,
           aiAnalysis: aiPayload,
           aiError,
           fallback: aiFallback,
@@ -10091,6 +10300,7 @@ export default async function handler(req: any, res: any) {
             country: lrAna.inputs?.country || lrAna.cityData?.country,
             inputs: lrAna.inputs,
             marketData: lrAna.marketData,
+            benchmarkComparison: lrAna.benchmarkComparison ?? null,
             aiAnalysis: lrAna.aiAnalysis,
             monteCarlo: lrAna.results?.monteCarlo,
             createdAt: lrAna.created_at,
@@ -10230,6 +10440,12 @@ export default async function handler(req: any, res: any) {
             transferTaxPct: cityStats.transferTaxPct ?? cityEntry.taxRate,
             capitalGainsTax: cityStats.capitalGainsTax,
             source: cityStats.source || 'Static Reference Schedule',
+          },
+          benchmarkComparison: ownedPayload.benchmarkComparison ?? {
+            available: false,
+            isLivePrice: false,
+            city: String(ownedPayload.city || cityEntry.city),
+            message: NO_BENCHMARK_MESSAGE,
           },
           isWatermarked,
           branding,
@@ -14872,6 +15088,8 @@ Return JSON with:
             'submitFeedback',
             'adminGetFeedback',
             'adminGetGrowth',
+            'getMarketBenchmarks',
+            'adminUpdateBenchmark',
           ],
         });
     }

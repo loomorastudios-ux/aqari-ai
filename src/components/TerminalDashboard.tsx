@@ -47,6 +47,11 @@ import type { InstitutionalMemoInput } from '../utils/pdfExport';
 import type { LiveMarketResponse } from '../utils/marketDataService';
 import { getPaddleEnvironment } from '../utils/paddleClient';
 import {
+  NO_BENCHMARK_MESSAGE,
+  type BenchmarkComparisonResult,
+  type MarketBenchmarkRecord,
+} from '../../lib/marketBenchmarks';
+import {
   Building2,
   Calculator,
   BookmarkCheck,
@@ -791,6 +796,26 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const cityComboInputRef = useRef<HTMLInputElement | null>(null);
   const [propertyName, setPropertyName] = useState<string>(PROPERTY_LISTINGS[0].title);
   const [propertyImageUrl, setPropertyImageUrl] = useState<string>(PROPERTY_LISTINGS[0].imageUrl);
+  const [propertyArea, setPropertyArea] = useState<string>('');
+  const [propertyType, setPropertyType] = useState<string>('Apartment');
+  const [areaSqm, setAreaSqm] = useState<number>(PROPERTY_LISTINGS[0].areaSqM || 250);
+  const [areaSqmDraft, setAreaSqmDraft] = useState<string>(String(PROPERTY_LISTINGS[0].areaSqM || 250));
+  const [curatedBenchmarks, setCuratedBenchmarks] = useState<MarketBenchmarkRecord[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/app?action=getMarketBenchmarks', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (active && Array.isArray(d?.benchmarks)) {
+          setCuratedBenchmarks(d.benchmarks);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Live pre-run validation warnings ONLY (never leaks metrics before clicking RUN ANALYSIS)
   const preRunWarnings = useMemo(() => {
@@ -850,6 +875,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     inputs: {
       propertyTitle: string;
       city: string;
+      area?: string;
+      type?: string;
+      areaSqm?: number;
       priceUSD: number;
       rentUSD: number;
       downPaymentPct: number;
@@ -993,6 +1021,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       notice?: string;
       data?: Record<string, unknown> | null;
     };
+    benchmarkComparison?: BenchmarkComparisonResult | null;
     aiAnalysis?: {
       summary: string;
       strengths: string[];
@@ -1249,6 +1278,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         lastHydratedSigRef.current.analysis = sig;
         const inp = lr.analysis.inputs || ({} as any);
         if (inp.propertyTitle) setPropertyName(String(inp.propertyTitle));
+        if (typeof inp.area === 'string') setPropertyArea(inp.area);
+        if (typeof inp.type === 'string' && inp.type.trim()) setPropertyType(inp.type.trim());
+        if (typeof inp.areaSqm === 'number' && inp.areaSqm > 0) {
+          setAreaSqm(inp.areaSqm);
+          setAreaSqmDraft(String(inp.areaSqm));
+        }
         if (inp.city) {
           const entry = resolveCityFromInput(String(inp.city));
           if (entry) {
@@ -1338,6 +1373,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           inputs: {
             propertyTitle: String(inp.propertyTitle || 'Institutional Asset'),
             city: String(inp.city || 'Muscat'),
+            ...(inp.area ? { area: String(inp.area) } : {}),
+            ...(inp.type ? { type: String(inp.type) } : {}),
+            ...(typeof inp.areaSqm === 'number' && inp.areaSqm > 0 ? { areaSqm: inp.areaSqm } : {}),
             priceUSD: Number(inp.priceUSD || 0),
             rentUSD: Number(inp.rentUSD || 0),
             downPaymentPct: Number(inp.downPaymentPct ?? 30),
@@ -1361,6 +1399,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           },
           ...lr.analysis.results,
           marketData: lr.analysis.marketData,
+          benchmarkComparison: lr.analysis.benchmarkComparison ?? null,
           aiAnalysis: lr.analysis.aiAnalysis ?? null,
           aiError: lr.analysis.aiError ?? null,
           aiMeta: lr.analysis.aiMeta ?? null,
@@ -3309,6 +3348,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     selectTargetCity(prop.city, true);
     setPriceUSD(prop.basePriceUSD);
     setRentUSD(prop.baseRentMonthlyUSD);
+    if (prop.areaSqM > 0) {
+      setAreaSqm(prop.areaSqM);
+      setAreaSqmDraft(String(prop.areaSqM));
+    }
     setPropertyImageUrl(prop.imageUrl);
     clearPendingRun();
   };
@@ -3362,6 +3405,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           propertyTitle: propertyName.trim() || 'Institutional Asset',
           city: cleanCityName,
           city_id: validatedCity.city_id,
+          ...(propertyArea.trim() ? { area: propertyArea.trim() } : {}),
+          ...(propertyType.trim() ? { type: propertyType.trim() } : {}),
+          ...(areaSqm > 0 ? { areaSqm } : {}),
           priceUSD,
           rentUSD,
           downPaymentPct,
@@ -3451,6 +3497,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           inputs: data.inputs || {
             propertyTitle: propertyName,
             city: cleanCityName,
+            ...(propertyArea.trim() ? { area: propertyArea.trim() } : {}),
+            ...(propertyType.trim() ? { type: propertyType.trim() } : {}),
+            ...(areaSqm > 0 ? { areaSqm } : {}),
             priceUSD,
             rentUSD,
             downPaymentPct,
@@ -3474,6 +3523,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           },
           ...data.result,
           marketData: data.marketData,
+          benchmarkComparison: data.benchmarkComparison ?? null,
           aiAnalysis: data.aiAnalysis ?? data.fallback ?? null,
           aiError: data.aiError ?? null,
           aiMeta: data.aiMeta ?? null,
@@ -3928,6 +3978,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         updatedDate: r.marketData?.timestamp || cityBench?.updatedDate || 'Not live',
       },
       marketStatus: r.marketData,
+      benchmarkComparison: r.benchmarkComparison ?? null,
       aiAnalysis: r.aiAnalysis ?? null,
       disclaimer: r.disclaimer,
       monteCarlo: mc || null,
@@ -5154,6 +5205,91 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </div>
                   </div>
 
+                  {/* Area / District, Property Type & Size (sqm) for Curated Benchmark Comparison */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label htmlFor="td-property-area" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
+                        Area / District
+                      </label>
+                      <input
+                        id="td-property-area"
+                        type="text"
+                        lang="en"
+                        list="td-area-suggestions"
+                        value={propertyArea}
+                        onChange={(e) => {
+                          setPropertyArea(e.target.value);
+                          clearPendingRun();
+                        }}
+                        placeholder="e.g. Al Khuwair"
+                        className="w-full px-3 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-white text-base sm:text-sm font-mono outline-none focus:border-[#D4AF37]"
+                      />
+                      <datalist id="td-area-suggestions">
+                        {curatedBenchmarks
+                          .filter(
+                            (b) =>
+                              !city ||
+                              b.city.toLowerCase() === city.toLowerCase()
+                          )
+                          .map((b) => (
+                            <option
+                              key={`${b.city}-${b.area}-${b.type}`}
+                              value={b.area}
+                            />
+                          ))}
+                      </datalist>
+                    </div>
+
+                    <div>
+                      <label htmlFor="td-property-type" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
+                        Property Type
+                      </label>
+                      <select
+                        id="td-property-type"
+                        value={propertyType}
+                        onChange={(e) => {
+                          setPropertyType(e.target.value);
+                          clearPendingRun();
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl bg-zinc-900 border border-white/10 text-white text-base sm:text-sm font-mono outline-none focus:border-[#D4AF37]"
+                      >
+                        <option value="Apartment">Apartment</option>
+                        <option value="Villa">Villa</option>
+                        <option value="Commercial">Commercial</option>
+                        <option value="Office">Office</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label htmlFor="td-area-sqm" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
+                        Size (sqm)
+                      </label>
+                      <div className="flex items-center rounded-xl bg-white/[0.04] border border-white/10 focus-within:border-[#D4AF37] px-3">
+                        <input
+                          id="td-area-sqm"
+                          type="text"
+                          data-numeric="true"
+                          lang="en"
+                          dir="ltr"
+                          inputMode="decimal"
+                          autoComplete="off"
+                          style={EN_INPUT_STYLE}
+                          value={areaSqmDraft}
+                          onChange={(e) => {
+                            const clean = sanitizeEnglishDecimal(e.target.value, true);
+                            setAreaSqmDraft(clean);
+                            setAreaSqm(Math.max(0, parseEnglishNumber(clean, 0)));
+                            clearPendingRun();
+                          }}
+                          onBlur={() => setAreaSqmDraft(areaSqm > 0 ? String(areaSqm) : '')}
+                          placeholder="e.g. 120"
+                          className="w-full py-2.5 bg-transparent text-white font-mono text-base sm:text-sm outline-none"
+                        />
+                        <span className="text-[11px] font-mono text-zinc-400 ml-1.5">m²</span>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Typed English Number Inputs: Acquisition Valuation ($) & Gross Monthly Rent ($/mo) */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
@@ -6074,6 +6210,74 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           ) : (
                             <div className="text-amber-300 leading-relaxed">
                               Market data not available for this city - analysis based on your inputs only
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Curated Area Benchmark Comparison */}
+                        <div className="p-3 rounded-xl bg-white/[0.025] border border-white/10 text-[11px] font-mono space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-zinc-300 uppercase font-semibold">
+                              Area Benchmark Comparison
+                            </span>
+                            {runResult.benchmarkComparison?.available ? (
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                  runResult.benchmarkComparison.verdict === 'Above'
+                                    ? 'bg-rose-500/10 text-rose-300 border-rose-500/30'
+                                    : runResult.benchmarkComparison.verdict === 'Below'
+                                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-[#D4AF37]/10 text-[#D4AF37] border-[#D4AF37]/30'
+                                }`}
+                              >
+                                {runResult.benchmarkComparison.verdict || 'CURATED BENCHMARK'}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded border text-[10px] font-bold bg-amber-500/10 text-amber-300 border-amber-500/30">
+                                NO BENCHMARK
+                              </span>
+                            )}
+                          </div>
+
+                          {runResult.benchmarkComparison?.available ? (
+                            <div className="space-y-1.5 text-zinc-200">
+                              <div className="text-[10px] text-zinc-400">
+                                {runResult.benchmarkComparison.city} &bull; {runResult.benchmarkComparison.area} ({runResult.benchmarkComparison.type})
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div className="p-2 rounded-lg bg-black/40 border border-white/[0.06]">
+                                  <div className="text-[9px] text-zinc-400 uppercase">User Price vs Benchmark Avg</div>
+                                  <div className="font-bold text-white mt-0.5">
+                                    {runResult.benchmarkComparison.userPricePerSqm !== null
+                                      ? `$${runResult.benchmarkComparison.userPricePerSqm.toLocaleString('en-US')}/m² vs $${runResult.benchmarkComparison.benchmarkAvgPricePerSqm.toLocaleString('en-US')}/m²`
+                                      : `Benchmark: $${runResult.benchmarkComparison.benchmarkAvgPricePerSqm.toLocaleString('en-US')}/m²`}
+                                  </div>
+                                </div>
+                                <div className="p-2 rounded-lg bg-black/40 border border-white/[0.06]">
+                                  <div className="text-[9px] text-zinc-400 uppercase">Difference % / Verdict</div>
+                                  <div className="font-bold text-[#D4AF37] mt-0.5">
+                                    {runResult.benchmarkComparison.differencePct !== null
+                                      ? `${runResult.benchmarkComparison.differencePct >= 0 ? '+' : ''}${runResult.benchmarkComparison.differencePct.toFixed(1)}% (${runResult.benchmarkComparison.verdict})`
+                                      : 'Enter Size (sqm) to compare $/m²'}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-300">
+                                <span>
+                                  Avg Rent Yield: {runResult.benchmarkComparison.benchmarkAvgRentYield.toFixed(2)}%
+                                  {runResult.benchmarkComparison.userGrossYieldPct !== null
+                                    ? ` (Yours: ${runResult.benchmarkComparison.userGrossYieldPct.toFixed(2)}%)`
+                                    : ''}
+                                </span>
+                                <span>Confidence: {runResult.benchmarkComparison.confidence}</span>
+                              </div>
+                              <div className="text-[10px] text-zinc-400 leading-relaxed border-t border-white/[0.06] pt-1.5">
+                                Source: {runResult.benchmarkComparison.source} | Date: {runResult.benchmarkComparison.lastUpdated} | Curated static reference (NOT live prices or exchange data).
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-amber-300 leading-relaxed">
+                              {runResult.benchmarkComparison?.message || NO_BENCHMARK_MESSAGE}
                             </div>
                           )}
                         </div>

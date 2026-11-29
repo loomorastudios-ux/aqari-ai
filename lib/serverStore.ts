@@ -12,6 +12,12 @@ import {
   computeLicenseStatus,
   normalizePlanKey,
 } from './plans';
+import {
+  MarketBenchmarkRecord,
+  CURATED_MARKET_BENCHMARKS,
+  mergeMarketBenchmarks,
+  benchmarkRecordKey,
+} from './marketBenchmarks';
 
 export class StorageUnavailableError extends Error {
   readonly statusCode = 500;
@@ -520,6 +526,7 @@ const ANALYST_THREADS_INDEX_KEY = 'aqari:analyst_threads:index';
 const LEGACY_ANALYST_THREADS_MAP_KEY = 'aqari:analyst_threads:v1';
 const WHITEGLOVE_REQUESTS_KEY = 'aqari:whiteglove_requests:v1';
 const FEEDBACK_LIST_KEY = 'aqari:feedback:list:v1';
+const MARKET_BENCHMARKS_KEY = 'aqari:market_benchmarks:v1';
 
 export function normalizeEmail(email: string): string {
   return String(email || '').trim().toLowerCase();
@@ -2613,6 +2620,50 @@ export async function getFeedbackListFromDb(limit = 50): Promise<FeedbackRecord[
       .filter((x): x is FeedbackRecord => Boolean(x && x.id && x.message))
       .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
       .slice(0, safeLimit);
+  });
+}
+
+export async function getMarketBenchmarksFromDb(): Promise<MarketBenchmarkRecord[]> {
+  return withRedis(async (redis) => {
+    const raw = await redis.get<string>(MARKET_BENCHMARKS_KEY);
+    const parsed = safeParseJson<MarketBenchmarkRecord[]>(raw);
+    const overrides = Array.isArray(parsed)
+      ? parsed.filter(
+          (x): x is MarketBenchmarkRecord =>
+            Boolean(
+              x &&
+                typeof x.city === 'string' &&
+                x.city.trim() &&
+                typeof x.area === 'string' &&
+                x.area.trim() &&
+                typeof x.avgPricePerSqm === 'number' &&
+                Number.isFinite(x.avgPricePerSqm) &&
+                x.avgPricePerSqm > 0
+            )
+        )
+      : [];
+    return mergeMarketBenchmarks(CURATED_MARKET_BENCHMARKS, overrides);
+  });
+}
+
+export async function upsertMarketBenchmarkInDb(record: MarketBenchmarkRecord): Promise<{
+  updated: MarketBenchmarkRecord;
+  benchmarks: MarketBenchmarkRecord[];
+}> {
+  return withRedis(async (redis) => {
+    const raw = await redis.get<string>(MARKET_BENCHMARKS_KEY);
+    const parsed = safeParseJson<MarketBenchmarkRecord[]>(raw);
+    const existingOverrides = Array.isArray(parsed) ? parsed : [];
+    const targetKey = benchmarkRecordKey(record.city, record.area, record.type);
+    const nextOverrides = existingOverrides.filter(
+      (item) => benchmarkRecordKey(item?.city || '', item?.area || '', item?.type || '') !== targetKey
+    );
+    nextOverrides.push({ ...record });
+    await redis.set(MARKET_BENCHMARKS_KEY, JSON.stringify(nextOverrides));
+    return {
+      updated: { ...record },
+      benchmarks: mergeMarketBenchmarks(CURATED_MARKET_BENCHMARKS, nextOverrides),
+    };
   });
 }
 

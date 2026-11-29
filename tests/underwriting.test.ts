@@ -20,6 +20,12 @@ import {
   calculateIRRMetric,
   computeIrrFromCashflows,
 } from '../lib/underwriting';
+import {
+  CURATED_MARKET_BENCHMARKS,
+  NO_BENCHMARK_MESSAGE,
+  findMarketBenchmark,
+  compareWithMarketBenchmark,
+} from '../lib/marketBenchmarks';
 
 // In-process Upstash Redis REST server for deterministic persistent-storage tests
 interface MockRedisState {
@@ -5183,7 +5189,341 @@ test('Phase 13 — Admin Advanced Customer Management (Search/Pagination, Activa
   assert.ok(!JSON.stringify(auditRes.data).includes('aqari_live_'), 'Audit log must contain zero secrets/tokens');
 });
 
+test('Phase 17 — Curated Market Benchmarks (Comparison, Missing Area Safety, PDF Parity & Admin adminUpdateBenchmark)', async (t) => {
+  const ts = Date.now();
+  const adminEmail = `p17_admin_${ts}@aqari.test`;
+  const userEmail = `p17_user_${ts}@aqari.test`;
+  const prevAdminEnv = process.env.ADMIN_EMAIL;
+  process.env.ADMIN_EMAIL = adminEmail;
 
+  await seedTestStoreUser(adminEmail, {
+    email: adminEmail,
+    name: 'Phase 17 Admin',
+    plan: 'enterprise',
+    analyses_total: 300,
+    analyses_left: 300,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+  await seedTestStoreUser(userEmail, {
+    email: userEmail,
+    name: 'Phase 17 User',
+    plan: 'pro',
+    analyses_total: 100,
+    analyses_left: 90,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
 
+  const adminCookie = await createTestSessionCookie(adminEmail, 'Phase 17 Admin');
+  const userCookie = await createTestSessionCookie(userEmail, 'Phase 17 User');
 
+  t.after(async () => {
+    if (prevAdminEnv === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = prevAdminEnv;
+    await deleteTestUsers(adminEmail, userEmail);
+  });
 
+  // 1. Curated seed matches user-provided benchmark structure and values
+  const muscatSeed = findMarketBenchmark(CURATED_MARKET_BENCHMARKS, {
+    city: 'Muscat',
+    area: 'Al Khuwair',
+    type: 'Apartment',
+  });
+  assert.ok(muscatSeed, 'Curated seed must include Muscat / Al Khuwair / Apartment');
+  assert.equal(muscatSeed.avgPricePerSqm, 1612);
+  assert.equal(muscatSeed.avgRentYield, 8.4);
+  assert.equal(muscatSeed.source, 'Dubizzle / Ministry of Housing / Property Finder');
+  assert.equal(muscatSeed.lastUpdated, '2026-11-01');
+  assert.equal(muscatSeed.confidence, 'Medium');
+
+  // 2. Unit comparison verdicts: Above (> +5%), Below (< -5%), In Range ([-5%, +5%]), missing areaSqm, missing area
+  const cmpAbove = compareWithMarketBenchmark({
+    benchmark: muscatSeed,
+    city: 'Muscat',
+    area: 'Al Khuwair',
+    type: 'Apartment',
+    priceUSD: 250_000,
+    areaSqm: 120, // 2083.33 $/sqm vs 1612 => Above
+  });
+  assert.equal(cmpAbove.available, true);
+  assert.equal(cmpAbove.isLivePrice, false);
+  assert.equal(cmpAbove.verdict, 'Above');
+  assert.ok(cmpAbove.differencePct !== null && cmpAbove.differencePct > 25);
+
+  const cmpBelow = compareWithMarketBenchmark({
+    benchmark: muscatSeed,
+    city: 'Muscat',
+    area: 'Al Khuwair',
+    type: 'Apartment',
+    priceUSD: 140_000,
+    areaSqm: 120, // 1166.67 $/sqm vs 1612 => Below
+  });
+  assert.equal(cmpBelow.available, true);
+  assert.equal(cmpBelow.verdict, 'Below');
+
+  const cmpRange = compareWithMarketBenchmark({
+    benchmark: muscatSeed,
+    city: 'Muscat',
+    area: 'Al Khuwair',
+    type: 'Apartment',
+    priceUSD: 193_440,
+    areaSqm: 120, // exact 1612 $/sqm => In Range
+  });
+  assert.equal(cmpRange.available, true);
+  assert.equal(cmpRange.verdict, 'In Range');
+  assert.equal(cmpRange.differencePct, 0);
+
+  const cmpNoSqm = compareWithMarketBenchmark({
+    benchmark: muscatSeed,
+    city: 'Muscat',
+    area: 'Al Khuwair',
+    type: 'Apartment',
+    priceUSD: 193_440,
+    areaSqm: 0,
+  });
+  assert.equal(cmpNoSqm.available, true);
+  assert.equal(cmpNoSqm.userPricePerSqm, null);
+  assert.equal(cmpNoSqm.verdict, null);
+
+  const unmappedLookup = findMarketBenchmark(CURATED_MARKET_BENCHMARKS, {
+    city: 'Muscat',
+    area: 'Unknown District XYZ',
+    type: 'Apartment',
+  });
+  assert.equal(unmappedLookup, null);
+
+  const cmpMissing = compareWithMarketBenchmark({
+    benchmark: unmappedLookup,
+    city: 'Muscat',
+    area: 'Unknown District XYZ',
+    type: 'Apartment',
+    priceUSD: 250_000,
+    areaSqm: 120,
+  });
+  assert.deepEqual(cmpMissing, {
+    available: false,
+    isLivePrice: false,
+    city: 'Muscat',
+    area: 'Unknown District XYZ',
+    type: 'Apartment',
+    message: NO_BENCHMARK_MESSAGE,
+  });
+  assert.equal(NO_BENCHMARK_MESSAGE, 'No benchmark for this area yet. Analysis based on your inputs only.');
+
+  // 3. API integration: run-analysis + exportPDF with matched benchmark (Muscat / Al Khuwair)
+  const matchedRun = await invokeApi({
+    action: 'run-analysis',
+    headers: { cookie: userCookie },
+    body: {
+      propertyTitle: 'Al Khuwair Curated Benchmark Apt',
+      city: 'Muscat',
+      area: 'Al Khuwair',
+      type: 'Apartment',
+      areaSqm: 120,
+      priceUSD: 240_000,
+      rentUSD: 1_800,
+      downPaymentPct: 25,
+      interestRatePct: 5.5,
+      operatingExpensePct: 18,
+      vacancyRatePct: 5,
+    },
+  });
+  assert.equal(matchedRun.statusCode, 200);
+  assert.equal(matchedRun.data.benchmarkComparison?.available, true);
+  assert.equal(matchedRun.data.benchmarkComparison?.isLivePrice, false);
+  assert.equal(matchedRun.data.benchmarkComparison?.benchmarkAvgPricePerSqm, 1612);
+  assert.equal(matchedRun.data.benchmarkComparison?.verdict, 'Above');
+  assert.equal(
+    matchedRun.data.benchmarkComparison?.source,
+    'Dubizzle / Ministry of Housing / Property Finder'
+  );
+  assert.equal(matchedRun.data.benchmarkComparison?.lastUpdated, '2026-11-01');
+
+  const matchedPdfRes = await invokeApi({
+    action: 'exportPDF',
+    headers: { cookie: userCookie },
+    body: { analysisId: matchedRun.data.analysisId },
+  });
+  assert.equal(matchedPdfRes.statusCode, 200);
+  const matchedPdfText = (matchedPdfRes.data as Buffer).toString('utf8');
+  assert.ok(matchedPdfText.includes('CURATED AREA BENCHMARK COMPARISON'));
+  assert.ok(matchedPdfText.includes('Dubizzle / Ministry of Housing / Property Finder'));
+  assert.ok(matchedPdfText.includes('2026-11-01'));
+  assert.ok(matchedPdfText.includes('Above'));
+
+  // 4. API integration: run-analysis + exportPDF with unmapped area -> NEVER invents prices
+  const missingRun = await invokeApi({
+    action: 'run-analysis',
+    headers: { cookie: userCookie },
+    body: {
+      propertyTitle: 'Unmapped Area Apt',
+      city: 'Muscat',
+      area: 'Unmapped District 999',
+      type: 'Apartment',
+      areaSqm: 120,
+      priceUSD: 240_000,
+      rentUSD: 1_800,
+      downPaymentPct: 25,
+      interestRatePct: 5.5,
+      operatingExpensePct: 18,
+      vacancyRatePct: 5,
+    },
+  });
+  assert.equal(missingRun.statusCode, 200);
+  assert.deepEqual(missingRun.data.benchmarkComparison, {
+    available: false,
+    isLivePrice: false,
+    city: 'Muscat',
+    area: 'Unmapped District 999',
+    type: 'Apartment',
+    message: 'No benchmark for this area yet. Analysis based on your inputs only.',
+  });
+
+  const missingPdfRes = await invokeApi({
+    action: 'exportPDF',
+    headers: { cookie: userCookie },
+    body: { analysisId: missingRun.data.analysisId },
+  });
+  assert.equal(missingPdfRes.statusCode, 200);
+  const missingPdfText = (missingPdfRes.data as Buffer).toString('utf8');
+  assert.ok(missingPdfText.includes('No benchmark for this area yet. Analysis based on your inputs only.'));
+
+  // 5. Admin action=adminUpdateBenchmark RBAC + validation + persistence + audit log
+  const unauthUpdate = await invokeApi({
+    method: 'POST',
+    action: 'adminUpdateBenchmark',
+    body: {
+      city: 'Dubai',
+      area: 'Business Bay',
+      type: 'Apartment',
+      avgPricePerSqm: 4300,
+      avgRentYield: 7.1,
+      source: 'Dubai Land Department / Property Finder',
+      lastUpdated: '2026-11-15',
+      confidence: 'High',
+    },
+  });
+  assert.equal(unauthUpdate.statusCode, 401);
+
+  const nonAdminUpdate = await invokeApi({
+    method: 'POST',
+    action: 'adminUpdateBenchmark',
+    headers: { cookie: userCookie },
+    body: {
+      city: 'Dubai',
+      area: 'Business Bay',
+      type: 'Apartment',
+      avgPricePerSqm: 4300,
+      avgRentYield: 7.1,
+      source: 'Dubai Land Department / Property Finder',
+      lastUpdated: '2026-11-15',
+      confidence: 'High',
+    },
+  });
+  assert.equal(nonAdminUpdate.statusCode, 403);
+
+  const badInputs = [
+    { city: 'Dubai', area: 'Business Bay', type: 'Apartment', avgPricePerSqm: -50, avgRentYield: 7.1, source: 'DLD', lastUpdated: '2026-11-15', confidence: 'High' },
+    { city: 'Dubai', area: 'Business Bay', type: 'Apartment', avgPricePerSqm: 4300, avgRentYield: 7.1, source: '', lastUpdated: '2026-11-15', confidence: 'High' },
+    { city: 'Dubai', area: 'Business Bay', type: 'Apartment', avgPricePerSqm: 4300, avgRentYield: 7.1, source: 'DLD', lastUpdated: '15-11-2026', confidence: 'High' },
+    { city: 'Dubai', area: '<script>alert(1)</script>', type: 'Apartment', avgPricePerSqm: 4300, avgRentYield: 7.1, source: 'DLD', lastUpdated: '2026-11-15', confidence: 'High' },
+    { city: 'Dubai', area: 'Business Bay', type: 'Apartment', avgPricePerSqm: 4300, avgRentYield: 7.1, source: 'DLD', lastUpdated: '2026-11-15', confidence: 'Ultra' },
+  ];
+  for (const invalidBody of badInputs) {
+    const badRes = await invokeApi({
+      method: 'POST',
+      action: 'adminUpdateBenchmark',
+      headers: { cookie: adminCookie },
+      body: invalidBody,
+    });
+    assert.equal(badRes.statusCode, 400, `Invalid benchmark payload should return 400: ${JSON.stringify(invalidBody)}`);
+  }
+
+  const validUpdate = await invokeApi({
+    method: 'POST',
+    action: 'adminUpdateBenchmark',
+    headers: { cookie: adminCookie },
+    body: {
+      city: 'Dubai',
+      area: 'Business Bay',
+      type: 'Apartment',
+      avgPricePerSqm: 4300,
+      avgRentYield: 7.1,
+      source: 'Dubai Land Department / Property Finder',
+      lastUpdated: '2026-11-15',
+      confidence: 'High',
+    },
+  });
+  assert.equal(validUpdate.statusCode, 200);
+  assert.equal(validUpdate.data.benchmark?.avgPricePerSqm, 4300);
+
+  // Confirm getMarketBenchmarks returns both Muscat seed and newly persisted Dubai benchmark
+  const listRes = await invokeApi({
+    method: 'GET',
+    action: 'getMarketBenchmarks',
+  });
+  assert.equal(listRes.statusCode, 200);
+  assert.equal(listRes.data.isLivePrice, false);
+  assert.ok(
+    Array.isArray(listRes.data.benchmarks) &&
+      listRes.data.benchmarks.some((b: any) => b.city === 'Dubai' && b.area === 'Business Bay' && b.avgPricePerSqm === 4300)
+  );
+
+  // Confirm subsequent run-analysis & PDF use the admin-updated benchmark with Source + Date
+  const dubaiRun = await invokeApi({
+    action: 'run-analysis',
+    headers: { cookie: userCookie },
+    body: {
+      propertyTitle: 'Business Bay Executive Unit',
+      city: 'Dubai',
+      area: 'Business Bay',
+      type: 'Apartment',
+      areaSqm: 100,
+      priceUSD: 430_000, // 4300 $/sqm -> exact In Range
+      rentUSD: 2_600,
+      downPaymentPct: 25,
+      interestRatePct: 5.5,
+      operatingExpensePct: 18,
+      vacancyRatePct: 5,
+    },
+  });
+  assert.equal(dubaiRun.statusCode, 200);
+  assert.equal(dubaiRun.data.benchmarkComparison?.available, true);
+  assert.equal(dubaiRun.data.benchmarkComparison?.verdict, 'In Range');
+  assert.equal(dubaiRun.data.benchmarkComparison?.benchmarkAvgPricePerSqm, 4300);
+  assert.equal(dubaiRun.data.benchmarkComparison?.source, 'Dubai Land Department / Property Finder');
+  assert.equal(dubaiRun.data.benchmarkComparison?.lastUpdated, '2026-11-15');
+
+  const dubaiPdf = await invokeApi({
+    action: 'exportPDF',
+    headers: { cookie: userCookie },
+    body: { analysisId: dubaiRun.data.analysisId },
+  });
+  assert.equal(dubaiPdf.statusCode, 200);
+  const dubaiPdfText = (dubaiPdf.data as Buffer).toString('utf8');
+  assert.ok(dubaiPdfText.includes('Dubai Land Department / Property Finder'));
+  assert.ok(dubaiPdfText.includes('2026-11-15'));
+
+  // Confirm audit log entry recorded adminUpdateBenchmark
+  const auditRes = await invokeApi({
+    method: 'GET',
+    action: 'adminGetAuditLog',
+    headers: { cookie: adminCookie },
+    query: { page: '1', limit: '50' },
+  });
+  assert.equal(auditRes.statusCode, 200);
+  assert.ok(
+    auditRes.data.logs.some(
+      (l: any) =>
+        l.action === 'adminUpdateBenchmark' &&
+        l.adminEmail === adminEmail &&
+        String(l.reason || l.details || '').includes('Dubai / Business Bay')
+    ),
+    'Audit log must record adminUpdateBenchmark changes'
+  );
+});

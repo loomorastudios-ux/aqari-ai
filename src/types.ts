@@ -1,3 +1,9 @@
+import type {
+  BenchmarkComparisonResult,
+  MarketBenchmarkRecord,
+} from '../lib/marketBenchmarks';
+
+export type { BenchmarkComparisonResult, MarketBenchmarkRecord };
 export type CurrencyCode = 'USD' | 'OMR' | 'AED' | 'GBP';
 
 export interface SavedAnalysis {
@@ -249,6 +255,9 @@ export interface LastResultsData {
     inputs: {
       propertyTitle: string;
       city: string;
+      area?: string;
+      type?: string;
+      areaSqm?: number;
       country?: string;
       countryCode?: string;
       currency?: string;
@@ -350,6 +359,7 @@ export interface LastResultsData {
       notice: string;
       data: any;
     };
+    benchmarkComparison?: BenchmarkComparisonResult | null;
     aiAnalysis?: {
       summary: string;
       strengths: string[];

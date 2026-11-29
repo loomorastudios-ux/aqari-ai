@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, AnalystThread, WhiteGloveRequest } from '../types';
 import { PricingPublicPayload, PlanKey, findPlanPricing } from '../../lib/plans';
+import { MarketBenchmarkRecord, BenchmarkConfidence } from '../../lib/marketBenchmarks';
 import { CITIES, findCityEntry, searchCities, CityEntry } from '../../data/cities';
 import { calculateUnderwriting, computePortfolioAggregation } from '../../lib/underwriting';
 import { parseEnglishNumber, sanitizeEnglishDecimal } from '../utils/formatters';
@@ -25,6 +26,7 @@ import {
   Plus,
   Trash2,
   RefreshCw,
+  Database,
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -73,7 +75,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onRedirectHome,
   onPricingUpdated,
 }) => {
-  const [adminTab, setAdminTab] = useState<'users' | 'pricing' | 'analyst' | 'whiteglove' | 'issues' | 'logs' | 'auditlog'>('users');
+  const [adminTab, setAdminTab] = useState<'users' | 'pricing' | 'benchmarks' | 'analyst' | 'whiteglove' | 'issues' | 'logs' | 'auditlog'>('users');
   const [users, setUsers] = useState<any[]>([]);
   const [usersTotal, setUsersTotal] = useState(0);
   const [usersPage, setUsersPage] = useState(1);
@@ -154,6 +156,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   });
   const [pricingMsg, setPricingMsg] = useState<string | null>(null);
   const [savingPricingKey, setSavingPricingKey] = useState<string | null>(null);
+
+  // Market Benchmarks state
+  const [benchmarksList, setBenchmarksList] = useState<MarketBenchmarkRecord[]>([]);
+  const [loadingBenchmarks, setLoadingBenchmarks] = useState(false);
+  const [benchmarksMsg, setBenchmarksMsg] = useState<string | null>(null);
+  const [savingBenchmark, setSavingBenchmark] = useState(false);
+  const [bmCity, setBmCity] = useState('Muscat');
+  const [bmArea, setBmArea] = useState('Al Khuwair');
+  const [bmType, setBmType] = useState('Apartment');
+  const [bmAvgPricePerSqm, setBmAvgPricePerSqm] = useState('1612');
+  const [bmAvgRentYield, setBmAvgRentYield] = useState('8.4');
+  const [bmSource, setBmSource] = useState('Dubizzle / Ministry of Housing / Property Finder');
+  const [bmLastUpdated, setBmLastUpdated] = useState('2026-11-01');
+  const [bmConfidence, setBmConfidence] = useState<BenchmarkConfidence>('Medium');
 
   const hydratePricingDrafts = (p: PricingPublicPayload) => {
     setPricingState(p);
@@ -269,6 +285,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch {
     } finally {
       setLoadingAudit(false);
+    }
+  };
+
+  const loadBenchmarks = async () => {
+    setLoadingBenchmarks(true);
+    try {
+      const res = await fetch('/api/app?action=getMarketBenchmarks', { credentials: 'include' });
+      if (res.status === 403 || res.status === 401) {
+        onRedirectHome('Access denied: Owner admin access only');
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.benchmarks)) {
+          setBenchmarksList(data.benchmarks);
+        }
+      }
+    } catch {
+    } finally {
+      setLoadingBenchmarks(false);
+    }
+  };
+
+  const handleUpdateBenchmark = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBenchmarksMsg(null);
+    const priceNum = Number(bmAvgPricePerSqm);
+    const yieldNum = Number(bmAvgRentYield);
+    if (!bmCity.trim() || !bmArea.trim() || !bmType.trim() || !bmSource.trim()) {
+      setBenchmarksMsg('City, Area, Property Type, and Source are all required.');
+      return;
+    }
+    if (!Number.isFinite(priceNum) || priceNum <= 0 || !Number.isFinite(yieldNum) || yieldNum < 0) {
+      setBenchmarksMsg('Average Price/sqm (> 0) and Average Rent Yield (>= 0) must be valid numbers.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(bmLastUpdated.trim())) {
+      setBenchmarksMsg('Last Updated Date must use YYYY-MM-DD format.');
+      return;
+    }
+    setSavingBenchmark(true);
+    try {
+      const res = await fetch('/api/app?action=adminUpdateBenchmark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          city: bmCity.trim(),
+          area: bmArea.trim(),
+          type: bmType.trim(),
+          avgPricePerSqm: priceNum,
+          avgRentYield: yieldNum,
+          source: bmSource.trim(),
+          lastUpdated: bmLastUpdated.trim(),
+          confidence: bmConfidence,
+        }),
+      });
+      if (res.status === 403 || res.status === 401) {
+        onRedirectHome('Access denied: Owner admin access only');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        if (Array.isArray(data.benchmarks)) setBenchmarksList(data.benchmarks);
+        setBenchmarksMsg(`Saved benchmark: ${bmCity.trim()} / ${bmArea.trim()} (${bmType.trim()}) — Source: ${bmSource.trim()} (${bmLastUpdated.trim()})`);
+      } else {
+        setBenchmarksMsg(data?.error || 'Failed to save benchmark.');
+      }
+    } catch {
+      setBenchmarksMsg('Network error saving benchmark.');
+    } finally {
+      setSavingBenchmark(false);
     }
   };
 
@@ -925,6 +1013,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             >
               <DollarSign className="w-4 h-4" />
               <span>Pricing Control</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminTab('benchmarks');
+                loadBenchmarks();
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
+                adminTab === 'benchmarks'
+                  ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                  : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
+              }`}
+            >
+              <Database className="w-4 h-4" />
+              <span>Market Benchmarks</span>
             </button>
             <button
               type="button"
@@ -2455,6 +2558,260 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     Next
                   </button>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* CURATED MARKET BENCHMARKS TAB */}
+        {adminTab === 'benchmarks' && (
+          <div className="space-y-6 text-xs font-mono">
+            <div className="glass-panel p-5 border border-[#D4AF37]/30 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2 font-bold uppercase text-[#D4AF37]">
+                    <Database className="w-4 h-4 shrink-0" />
+                    <span>Curated Area Market Benchmarks (Admin Controlled)</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-1">
+                    Curated reference points only — never live market feeds. Areas without a verified entry show no benchmark in user analysis &amp; PDFs.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadBenchmarks}
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer flex items-center gap-1.5 min-h-[44px] self-start"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              {benchmarksMsg && (
+                <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{benchmarksMsg}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleUpdateBenchmark} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-white/10">
+                <label className="space-y-1">
+                  <span className="text-[10px] text-zinc-400 uppercase block">City</span>
+                  <input
+                    type="text"
+                    value={bmCity}
+                    onChange={(e) => setBmCity(e.target.value)}
+                    placeholder="Muscat"
+                    className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white text-base sm:text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-zinc-400 uppercase block">Area / District</span>
+                  <input
+                    type="text"
+                    value={bmArea}
+                    onChange={(e) => setBmArea(e.target.value)}
+                    placeholder="Al Khuwair"
+                    className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white text-base sm:text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-zinc-400 uppercase block">Property Type</span>
+                  <input
+                    type="text"
+                    value={bmType}
+                    onChange={(e) => setBmType(e.target.value)}
+                    placeholder="Apartment"
+                    className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white text-base sm:text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-zinc-400 uppercase block">Avg Price / sqm (USD)</span>
+                  <input
+                    type="text"
+                    data-numeric="true"
+                    lang="en"
+                    dir="ltr"
+                    inputMode="decimal"
+                    style={EN_ADMIN_INPUT_STYLE}
+                    value={bmAvgPricePerSqm}
+                    onChange={(e) => setBmAvgPricePerSqm(sanitizeEnglishDecimal(e.target.value, true))}
+                    placeholder="1612"
+                    className="w-full px-3 py-2 rounded-xl bg-black/60 border border-[#D4AF37]/40 text-[#D4AF37] font-bold text-base sm:text-xs"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[10px] text-zinc-400 uppercase block">Avg Rent Yield (%)</span>
+                  <input
+                    type="text"
+                    data-numeric="true"
+                    lang="en"
+                    dir="ltr"
+                    inputMode="decimal"
+                    style={EN_ADMIN_INPUT_STYLE}
+                    value={bmAvgRentYield}
+                    onChange={(e) => setBmAvgRentYield(sanitizeEnglishDecimal(e.target.value, true))}
+                    placeholder="8.4"
+                    className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white text-base sm:text-xs"
+                  />
+                </label>
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="text-[10px] text-zinc-400 uppercase block">Verified Source Citation</span>
+                  <input
+                    type="text"
+                    value={bmSource}
+                    onChange={(e) => setBmSource(e.target.value)}
+                    placeholder="Dubizzle / Ministry of Housing / Property Finder"
+                    className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white text-base sm:text-xs"
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-zinc-400 uppercase block">Date (YYYY-MM-DD)</span>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      lang="en"
+                      style={EN_ADMIN_INPUT_STYLE}
+                      value={bmLastUpdated}
+                      onChange={(e) => setBmLastUpdated(e.target.value)}
+                      placeholder="2026-11-01"
+                      className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-white text-base sm:text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-zinc-400 uppercase block">Confidence</span>
+                    <select
+                      value={bmConfidence}
+                      onChange={(e) => setBmConfidence(e.target.value as BenchmarkConfidence)}
+                      className="w-full px-2.5 py-2 rounded-xl bg-black/60 border border-white/10 text-white text-base sm:text-xs"
+                    >
+                      <option value="High">High</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Low">Low</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingBenchmark}
+                    className="px-5 py-2.5 rounded-xl bg-[#D4AF37] text-black font-black uppercase tracking-wider cursor-pointer disabled:opacity-60 min-h-[44px] flex items-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{savingBenchmark ? 'Saving Benchmark...' : 'Save / Update Benchmark'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div className="glass-panel p-5 border border-white/10 space-y-3">
+              <div className="font-bold uppercase text-white">
+                Stored Curated Benchmarks ({benchmarksList.length})
+              </div>
+
+              <div className="md:hidden space-y-2.5">
+                {loadingBenchmarks ? (
+                  <div className="py-6 text-center text-zinc-500">Loading benchmarks...</div>
+                ) : benchmarksList.length === 0 ? (
+                  <div className="py-6 text-center text-zinc-500">No curated benchmarks stored.</div>
+                ) : (
+                  benchmarksList.map((bm) => (
+                    <div
+                      key={`${bm.city}-${bm.area}-${bm.type}`}
+                      className="p-3.5 rounded-xl bg-black/50 border border-white/10 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-white">{bm.city} • {bm.area}</span>
+                        <span className="text-[#D4AF37] font-bold">{bm.type}</span>
+                      </div>
+                      <div className="text-zinc-200 tabular-nums">
+                        ${bm.avgPricePerSqm.toLocaleString('en-US')}/sqm • Yield {bm.avgRentYield}% • {bm.confidence}
+                      </div>
+                      <div className="text-[11px] text-zinc-400">
+                        Source: {bm.source} • Date: {bm.lastUpdated}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBmCity(bm.city);
+                          setBmArea(bm.area);
+                          setBmType(bm.type);
+                          setBmAvgPricePerSqm(String(bm.avgPricePerSqm));
+                          setBmAvgRentYield(String(bm.avgRentYield));
+                          setBmSource(bm.source);
+                          setBmLastUpdated(bm.lastUpdated);
+                          setBmConfidence(bm.confidence);
+                        }}
+                        className="w-full mt-1 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white font-bold min-h-[44px] cursor-pointer"
+                      >
+                        Load into Editor
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
+                    <tr>
+                      <th className="py-2.5 pr-3">City</th>
+                      <th className="py-2.5 pr-3">Area</th>
+                      <th className="py-2.5 pr-3">Type</th>
+                      <th className="py-2.5 pr-3">Avg $/sqm</th>
+                      <th className="py-2.5 pr-3">Avg Yield</th>
+                      <th className="py-2.5 pr-3">Source</th>
+                      <th className="py-2.5 pr-3">Date</th>
+                      <th className="py-2.5 pr-3">Confidence</th>
+                      <th className="py-2.5">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-zinc-200">
+                    {loadingBenchmarks ? (
+                      <tr>
+                        <td colSpan={9} className="py-6 text-center text-zinc-500">Loading benchmarks...</td>
+                      </tr>
+                    ) : benchmarksList.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="py-6 text-center text-zinc-500">No curated benchmarks stored.</td>
+                      </tr>
+                    ) : (
+                      benchmarksList.map((bm) => (
+                        <tr key={`${bm.city}-${bm.area}-${bm.type}`}>
+                          <td className="py-2.5 pr-3 font-bold text-white">{bm.city}</td>
+                          <td className="py-2.5 pr-3">{bm.area}</td>
+                          <td className="py-2.5 pr-3 text-[#D4AF37]">{bm.type}</td>
+                          <td className="py-2.5 pr-3 tabular-nums font-bold">
+                            ${bm.avgPricePerSqm.toLocaleString('en-US')}
+                          </td>
+                          <td className="py-2.5 pr-3 tabular-nums">{bm.avgRentYield}%</td>
+                          <td className="py-2.5 pr-3 max-w-[260px] text-zinc-300">{bm.source}</td>
+                          <td className="py-2.5 pr-3 tabular-nums text-zinc-400">{bm.lastUpdated}</td>
+                          <td className="py-2.5 pr-3">{bm.confidence}</td>
+                          <td className="py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBmCity(bm.city);
+                                setBmArea(bm.area);
+                                setBmType(bm.type);
+                                setBmAvgPricePerSqm(String(bm.avgPricePerSqm));
+                                setBmAvgRentYield(String(bm.avgRentYield));
+                                setBmSource(bm.source);
+                                setBmLastUpdated(bm.lastUpdated);
+                                setBmConfidence(bm.confidence);
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
