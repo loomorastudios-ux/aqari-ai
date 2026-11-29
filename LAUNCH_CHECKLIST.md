@@ -90,14 +90,15 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 
 ## 3. Paddle Sandbox → Live Cutover Checklist
 
-1. Create Live Products & Prices in Paddle Live Dashboard matching all plans (`STARTER`, `PRO`, `SOVEREIGN`, `ENTERPRISE`) and credit packs (`25`, `100`, `500`).
+1. Create Live Products & Prices in Paddle Live Dashboard matching exact server-enforced amounts (`STARTER`: `$75` launch / `$129` regular, `PROFESSIONAL`: `$199` launch / `$349` regular, `SOVEREIGN`: `$599` launch / `$999` regular, `ENTERPRISE`: `$1499` launch / `$2499` regular, plus Credit Packs `+25`: `$19`, `+100`: `$59`, `+500`: `$249`).
+   - **CRITICAL:** Set ALL `PADDLE_PRICE_*` environment variables (`PADDLE_PRICE_STARTER`, `PADDLE_PRICE_PRO`, `PADDLE_PRICE_SOVEREIGN`, `PADDLE_PRICE_ENTERPRISE`, `PADDLE_PRICE_CREDIT_25`, `PADDLE_PRICE_CREDIT_100`, `PADDLE_PRICE_CREDIT_500`) in Vercel **Production** with Live `pri_...` IDs so `lib/paddle.ts` does NOT fall back to hardcoded `pri_01m7tg*` IDs (`lib/paddle.ts:113,124,135`).
 2. Configure Live Webhook destination in Paddle Live Dashboard:
    - URL: `https://aqari-ai-rho.vercel.app/api/app?action=paddleWebhook`
-   - Subscribed events: `transaction.completed`, `transaction.paid`, `transaction.canceled`, `transaction.payment_failed`, `subscription.activated`, `subscription.updated`, `subscription.canceled`, `subscription.past_due`, `adjustment.created`, `adjustment.updated`.
-3. Copy the Live Webhook Signing Secret into Vercel Production env `PADDLE_WEBHOOK_SECRET`.
-4. Copy Live `PADDLE_API_KEY`, Live `PADDLE_PRICE_*` IDs, and Live `VITE_PADDLE_CLIENT_TOKEN` into Vercel **Production** environment variables.
+   - Subscribed events: `transaction.completed`, `transaction.paid`, `transaction.canceled`, `transaction.payment_failed`, `transaction.refunded`, `subscription.activated`, `subscription.updated`, `subscription.canceled`, `subscription.past_due`, `adjustment.created`, `adjustment.updated`.
+3. Copy the Live Webhook Signing Secret into Vercel **Production** env `PADDLE_WEBHOOK_SECRET`.
+4. Copy Live `PADDLE_API_KEY`, Live `PADDLE_PRICE_*` IDs, and Live `VITE_PADDLE_CLIENT_TOKEN` / `PADDLE_CLIENT_SIDE_TOKEN` into Vercel **Production** environment variables.
 5. Set `PADDLE_ENVIRONMENT=live` and `VITE_PADDLE_ENVIRONMENT=production` in Vercel **Production**.
-6. Deploy Production, then run **one controlled $1 Live verification purchase** using an authorized test account:
+6. Deploy Production, run the **5-step Post-Deploy Live Check (WITHOUT charging a real card — open Live Checkout modal only and close)**, and optionally perform at most **one** controlled `$1` Live verification + immediate refund only if needed for end-to-end Live webhook validation:
    - Confirm webhook signature verification succeeds (`200 OK`).
    - Confirm plan/credits upgrade persists in Redis and appears in Admin Console.
    - Immediately trigger a **full refund** (`cancel-subscription` or Paddle dashboard adjustment) and confirm entitlement reverts cleanly to `FREE`.
@@ -150,17 +151,19 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 
 ## 8. MONITORING (Built-In Uptime, Logs & Incident Checks)
 
-- **Daily Uptime Check**: Verify `https://aqari-ai-rho.vercel.app/api/app?action=getHealth` returns `200 OK` with `{ "status": "ok", "version": "1.0" }`.
-- **Vercel Deployment & Function Logs**: Check **Vercel Dashboard → Deployments + Logs** for runtime errors or spike in `500` responses; inspect internal `auditLog` entries (`action: "error:*"`) via Admin Console.
-- **Paddle Webhooks**: Check **Paddle Dashboard → Developer Tools → Events / Notifications** for failed or retrying webhook deliveries.
-- **Orders & Payments**: Check **Admin Console → Payments** for any stuck or unapplied orders and inspect `getStats` (`/api/app?action=getStats`, cached 5 min) for anomalies in `last24hPayments` / `last24hAnalyses`.
-- **Failure Threshold Rule**: If `getHealth` fails **3 consecutive times**, immediately redeploy / promote the previous **Ready** deployment in Vercel Dashboard.
+- **First 24h Launch Cadence (Every 2 Hours)**:
+  - Check `https://aqari-ai-rho.vercel.app/api/app?action=getHealth` returns `200 OK` with `{ "status": "ok", "version": "1.0" }` (also check `action=health` for Redis status `{ "ok": true, "storage": "upstash-redis" }`).
+  - Check **Vercel Dashboard → Deployments + Logs** for runtime errors or spike in `500` responses.
+  - Check **Paddle Dashboard → Developer Tools → Events / Notifications** for failed or retrying webhook deliveries.
+  - Check **Admin Console → Audit Log & Payments** for `action: "error:*"`, `WEBHOOK_AUTH_FAILED`, stuck orders, and `getStats` (`/api/app?action=getStats`, cached 5 min) anomalies.
+- **Daily Uptime Check (Post-24h)**: Verify `getHealth` returns `200 OK` daily.
+- **Failure Threshold Rule**: If `getHealth` fails **3 consecutive times**, immediately click **Promote to Production** on the previous **Ready** deployment in Vercel Dashboard.
 
 ---
 
 ## 9. BACKUP (Weekly Manual Export)
 
-- **Backup Frequency**: Run a **manual weekly export** from Admin (`GET /api/app?action=exportBackup` or Admin Backup button) to download the JSON snapshot (`users` plan/expiry/analyses count, `payments`, and `analysesCount` — zero passwords, tokens, or secrets).
+- **Backup Frequency**: Export a **manual backup** at Launch + **weekly** thereafter (daily during high-traffic launch weeks) from Admin (`GET /api/app?action=exportBackup` or Admin Backup button) to download the JSON snapshot (`users` plan/expiry/analyses count, `payments`, and `analysesCount` — zero passwords, tokens, or secrets).
 - **Storage & Handling**: Store exported JSON backups **encrypted** at rest (e.g., encrypted vault / password-protected archive). **Never share** backups or commit them to Git.
 - **Safety Policy**: Data is never auto-deleted by backup jobs; backup is strictly export-only.
 
@@ -194,3 +197,23 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 - **Code Splitting & Bundle Performance**: `TerminalDashboard`, `AdminDashboard`, `InstitutionalPdfScreen`, all heavy feature panels (`AnalyzeFromFileTab`, `PropertyStudioTab`, `PortfolioIntelligencePanel`, `DocumentDueDiligencePanel`, `ScenarioComparatorTab`, `EnterpriseWorkspaceTab`, `MarketIntelligencePanel`), Recharts wrappers (`LazyAqariCharts`), `pdfExport` (`jspdf`), and `canvas-confetti` load lazily with skeleton fallbacks; PDF export buttons lock against double-clicks with `"Exporting..."` state.
 - **Images, Fonts & PWA Compliance**: `muscat_al_mouj_villa` asset compressed below `200KB` (`147KB`), non-hero images use `loading="lazy"`, Google Fonts use `display=swap`; `public/manifest.json` sets `"AQARI GLOBAL TERMINAL"`, `display: "standalone"`, `#000000` colors, and verified 192px/512px/maskable icons alongside `<meta name="theme-color" content="#000000" />` and `viewport-fit=cover` in `index.html`.
 
+---
+
+## 13. PHASE 15 — PRODUCTION GO-LIVE RUNBOOK (COPY-PASTE OPERATOR STEPS)
+
+1. **Pre-Flight Check in Preview**:
+   - Confirm `npx tsc --noEmit`, `npm run build`, and `npm test` all PASS cleanly (`55/55` tests).
+   - Confirm `GET /api/app?action=getHealth` returns `{ "status": "ok", "version": "1.0" }`.
+   - Resolve every item in the **MUST FIX** pre-launch audit (set Live `PADDLE_PRICE_*` IDs in Vercel Production, align `SESSION_SECRET`, `PADDLE_CLIENT_SIDE_TOKEN`/`VITE_PADDLE_CLIENT_TOKEN`, `GEMINI_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ADMIN_EMAIL`, `UPSTASH_REDIS_REST_*`, `CRON_SECRET`, `RESEND_API_KEY`).
+2. **Deploy to Production (`https://aqari-ai-rho.vercel.app`)**:
+   - Push verified release branch to `main` (or in **Vercel Dashboard → Deployments** promote the verified Preview build to Production once Production env vars are saved).
+   - Wait for Vercel Production build status **Ready**.
+3. **Post-Deploy Live Smoke Verification (DO NOT Submit a Real Card)**:
+   - `1.` Open `https://aqari-ai-rho.vercel.app` — confirm landing loads with zero console/network errors.
+   - `2.` Visit `https://aqari-ai-rho.vercel.app/api/app?action=getHealth` — confirm `{ "status": "ok" }`.
+   - `3.` Sign in with Google — confirm authenticated `FREE` dashboard renders.
+   - `4.` Run one free analysis and export PDF — confirm deterministic metrics match `lib/underwriting.ts` and disclaimer `"AI-assisted estimate, not financial advice"` appears.
+   - `5.` Open Pricing → click an upgrade button — confirm **Paddle Live Checkout modal opens** cleanly without error, then **close without paying**.
+4. **First 24h Post-Launch Loop (Every 2 Hours)**:
+   - `getHealth` check → Vercel Logs (`500`s) → Paddle Webhooks → Admin `auditLog` (`error:*`).
+   - Run encrypted Admin backup (`GET /api/app?action=exportBackup`) after first live customer activity and weekly thereafter.
