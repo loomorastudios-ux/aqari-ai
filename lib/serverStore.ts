@@ -395,6 +395,17 @@ export interface SavePaymentResult {
   error?: 'duplicate';
 }
 
+export type FeedbackType = 'Bug' | 'Feature Request' | 'Wrong Calculation' | 'Other';
+
+export interface FeedbackRecord {
+  id: string;
+  timestamp: string;
+  userEmail: string;
+  type: FeedbackType;
+  message: string;
+  analysisId: string | null;
+}
+
 // =========================================================================
 // 1. UPSTASH REDIS CONNECTION (NO MEMORY OR /tmp FALLBACKS)
 // =========================================================================
@@ -508,6 +519,7 @@ const ENTERPRISE_INQUIRIES_KEY = 'aqari:enterprise_inquiries:v1';
 const ANALYST_THREADS_INDEX_KEY = 'aqari:analyst_threads:index';
 const LEGACY_ANALYST_THREADS_MAP_KEY = 'aqari:analyst_threads:v1';
 const WHITEGLOVE_REQUESTS_KEY = 'aqari:whiteglove_requests:v1';
+const FEEDBACK_LIST_KEY = 'aqari:feedback:list:v1';
 
 export function normalizeEmail(email: string): string {
   return String(email || '').trim().toLowerCase();
@@ -2565,6 +2577,42 @@ export async function getAdminAuditLogsFromDb(limit = 200): Promise<any[]> {
       .filter(Boolean)
       .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
       .slice(0, limit);
+  });
+}
+
+export async function appendFeedbackToDb(entry: {
+  userEmail: string;
+  type: FeedbackType;
+  message: string;
+  analysisId?: string | null;
+}): Promise<FeedbackRecord> {
+  const email = normalizeEmail(entry.userEmail);
+  const record: FeedbackRecord = {
+    id: `fb_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+    userEmail: email,
+    type: entry.type,
+    message: String(entry.message || '').slice(0, 500),
+    analysisId: entry.analysisId ? String(entry.analysisId).trim().slice(0, 80) : null,
+  };
+  await withRedis(async (redis) => {
+    const tx = redis.multi();
+    tx.lpush(FEEDBACK_LIST_KEY, JSON.stringify(record));
+    tx.ltrim(FEEDBACK_LIST_KEY, 0, 199);
+    await tx.exec();
+  });
+  return record;
+}
+
+export async function getFeedbackListFromDb(limit = 50): Promise<FeedbackRecord[]> {
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(FEEDBACK_LIST_KEY, 0, safeLimit - 1);
+    return (Array.isArray(rawItems) ? rawItems : [])
+      .map((item) => safeParseJson<FeedbackRecord>(item))
+      .filter((x): x is FeedbackRecord => Boolean(x && x.id && x.message))
+      .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
+      .slice(0, safeLimit);
   });
 }
 

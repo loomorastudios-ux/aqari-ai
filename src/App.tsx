@@ -32,7 +32,8 @@ import {
   PRODUCTION_URL,
 } from '../lib/plans';
 import { calculateUnderwriting } from '../lib/underwriting';
-import { getPaddleClient, getPaddleClientToken, getPaddleEnvironment } from './utils/paddleClient';
+import { getPaddleClient, getPaddleClientToken, getPaddleEnvironment, openPaddleCheckout } from './utils/paddleClient';
+import { exportAnalysisPdfFromServer } from './utils/pdfExport';
 import { AmbientBackground } from './components/AmbientBackground';
 import { CustomCursor } from './components/CustomCursor';
 import { Navbar } from './components/Navbar';
@@ -75,7 +76,55 @@ import {
   ChevronDown,
   Building2,
   Lock,
+  MessageSquare,
+  History,
+  Clock,
+  TrendingUp,
+  Eye,
+  Download,
 } from 'lucide-react';
+
+type FeedbackCategory = 'Bug' | 'Feature Request' | 'Wrong Calculation' | 'Other';
+
+interface UserHistoryItem {
+  id: string;
+  propertyTitle: string;
+  city: string;
+  country?: string;
+  priceUSD: number;
+  rentUSD: number;
+  capRate: number | null;
+  noi: number | null;
+  cashOnCash: number | null;
+  irr5Yr: number | null;
+  dscr: string | null;
+  monthlyCashflowUSD: number | null;
+  createdAt: string;
+  inputs?: any;
+  results?: any;
+  aiAnalysis?: any;
+  marketData?: any;
+  disclaimer?: { en?: string; ar?: string };
+}
+
+interface AdminGrowthSummary {
+  newUsers7d: number;
+  newUsers30d: number;
+  paidUsers: number;
+  expiredUsers: number;
+  analyses7d: number;
+  analyses30d: number;
+  topCities: Array<{ city: string; count: number }>;
+}
+
+interface AdminFeedbackItem {
+  id: string;
+  timestamp: string;
+  userEmail: string;
+  type: FeedbackCategory | string;
+  message: string;
+  analysisId: string | null;
+}
 
 function DashboardSkeleton({ label }: { label?: string }) {
   return (
@@ -384,6 +433,30 @@ function AppContent() {
   const [draftCity, setDraftCity] = useState<string>('Muscat');
   const [draftPriceUSD, setDraftPriceUSD] = useState<number>(120000);
   const [draftRentUSD, setDraftRentUSD] = useState<number>(800);
+
+  // Phase 16 Feedback, History, Expiry Banner, Free Upgrade & Admin Growth states
+  const [analysesHistory, setAnalysesHistory] = useState<UserHistoryItem[]>([]);
+  const [expiredFromPlan, setExpiredFromPlan] = useState<string | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'month'>('all');
+  const [viewingHistoryItem, setViewingHistoryItem] = useState<UserHistoryItem | null>(null);
+  const [exportingHistoryId, setExportingHistoryId] = useState<string | null>(null);
+  const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState<boolean>(false);
+  const [feedbackType, setFeedbackType] = useState<FeedbackCategory>('Bug');
+  const [feedbackMessage, setFeedbackMessage] = useState<string>('');
+  const [feedbackAnalysisId, setFeedbackAnalysisId] = useState<string>('');
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState<boolean>(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+  const [inlineCheckoutLoading, setInlineCheckoutLoading] = useState<'starter' | 'pro' | 'enterprise' | null>(null);
+  const [inlineRefundAccepted, setInlineRefundAccepted] = useState<boolean>(false);
+  const [inlineCheckoutError, setInlineCheckoutError] = useState<string | null>(null);
+  const [adminViewTab, setAdminViewTab] = useState<'console' | 'growth' | 'feedback'>('console');
+  const [adminGrowthData, setAdminGrowthData] = useState<AdminGrowthSummary | null>(null);
+  const [adminGrowthLoading, setAdminGrowthLoading] = useState<boolean>(false);
+  const [adminGrowthError, setAdminGrowthError] = useState<string | null>(null);
+  const [adminFeedbackList, setAdminFeedbackList] = useState<AdminFeedbackItem[]>([]);
+  const [adminFeedbackLoading, setAdminFeedbackLoading] = useState<boolean>(false);
+  const [adminFeedbackError, setAdminFeedbackError] = useState<string | null>(null);
 
   const draftPreviewMetrics = React.useMemo(
     () =>
@@ -784,6 +857,12 @@ function AppContent() {
       expiryEmailSent: false,
     };
 
+    if (Array.isArray(meData?.analyses_history)) {
+      setAnalysesHistory(meData.analyses_history);
+    }
+    if (meData?.expired_from_plan !== undefined) {
+      setExpiredFromPlan(meData.expired_from_plan || null);
+    }
     saveUser(updatedUser);
     setUser(updatedUser);
     setServerSynced(true);
@@ -1297,6 +1376,8 @@ function AppContent() {
     }
     clearSession();
     setUser(null);
+    setAnalysesHistory([]);
+    setExpiredFromPlan(null);
     setTerminalToast(null);
     try {
       await fetch('/api/app?action=session', { method: 'DELETE', credentials: 'include' });
@@ -1342,6 +1423,10 @@ function AppContent() {
         }
 
         setMeError(null);
+        if (Array.isArray(data.analyses_history)) {
+          setAnalysesHistory(data.analyses_history);
+        }
+        setExpiredFromPlan(data.expired_from_plan ? String(data.expired_from_plan) : null);
         const serverPlan = normalizePlanKey(data.planKey || data.user?.plan);
         const serverPlanName = data.plan_name || data.plan || PLANS[serverPlan].displayName;
         const serverPlanPrice =
@@ -1978,24 +2063,296 @@ function AppContent() {
     );
   }
 
+  const fetchAdminGrowth = async () => {
+    setAdminGrowthLoading(true);
+    setAdminGrowthError(null);
+    try {
+      const res = await fetch(`/api/app?action=adminGetGrowth&t=${Date.now()}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setAdminGrowthError(json?.error || `Failed to load growth metrics (${res.status})`);
+      } else {
+        setAdminGrowthData({
+          newUsers7d: Number(json.newUsers7d || 0),
+          newUsers30d: Number(json.newUsers30d || 0),
+          paidUsers: Number(json.paidUsers || 0),
+          expiredUsers: Number(json.expiredUsers || 0),
+          analyses7d: Number(json.analyses7d || 0),
+          analyses30d: Number(json.analyses30d || 0),
+          topCities: Array.isArray(json.topCities) ? json.topCities : [],
+        });
+      }
+    } catch {
+      setAdminGrowthError('Network error loading growth metrics.');
+    } finally {
+      setAdminGrowthLoading(false);
+    }
+  };
+
+  const fetchAdminFeedback = async () => {
+    setAdminFeedbackLoading(true);
+    setAdminFeedbackError(null);
+    try {
+      const res = await fetch(`/api/app?action=adminGetFeedback&t=${Date.now()}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setAdminFeedbackError(json?.error || `Failed to load user feedback (${res.status})`);
+      } else {
+        const list = Array.isArray(json.feedback) ? json.feedback : Array.isArray(json.feedbacks) ? json.feedbacks : [];
+        setAdminFeedbackList(list);
+      }
+    } catch {
+      setAdminFeedbackError('Network error loading feedback.');
+    } finally {
+      setAdminFeedbackLoading(false);
+    }
+  };
+
   // View: Owner-Only Forensic Admin Dashboard (/admin)
   if (route === 'admin') {
     if (!isOwnerAdminEmail(user?.email)) {
       return null;
     }
     return (
-      <div className="min-h-screen bg-black text-slate-100 flex flex-col relative">
+      <div className="min-h-screen bg-black text-slate-100 flex flex-col relative overflow-x-hidden">
         <AmbientBackground />
-        <Suspense fallback={<DashboardSkeleton label="Loading Admin Console..." />}>
-          <AdminDashboard
-            currentUser={user}
-            onRedirectHome={(reason) => {
-              if (reason) showTempToast(reason, 4000);
-              handleGoToHome();
-            }}
-            onPricingUpdated={(updated) => setPricingData(updated)}
-          />
-        </Suspense>
+        <div className="relative z-20 border-b border-white/[0.08] bg-zinc-950/90 backdrop-blur-xl px-4 lg:px-8 py-3">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAdminViewTab('console')}
+                className={`px-4 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[44px] ${
+                  adminViewTab === 'console'
+                    ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                    : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:text-white'
+                }`}
+              >
+                Admin Console
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminViewTab('growth');
+                  void fetchAdminGrowth();
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[44px] flex items-center gap-1.5 ${
+                  adminViewTab === 'growth'
+                    ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                    : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:text-white'
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5" />
+                <span>Growth</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminViewTab('feedback');
+                  void fetchAdminFeedback();
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[44px] flex items-center gap-1.5 ${
+                  adminViewTab === 'feedback'
+                    ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                    : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:text-white'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Feedback</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleGoToHome}
+              className="px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-xs font-mono text-zinc-300 hover:text-white transition cursor-pointer min-h-[44px]"
+            >
+              Back to Site
+            </button>
+          </div>
+        </div>
+
+        {adminViewTab === 'console' && (
+          <Suspense fallback={<DashboardSkeleton label="Loading Admin Console..." />}>
+            <AdminDashboard
+              currentUser={user}
+              onRedirectHome={(reason) => {
+                if (reason) showTempToast(reason, 4000);
+                handleGoToHome();
+              }}
+              onPricingUpdated={(updated) => setPricingData(updated)}
+            />
+          </Suspense>
+        )}
+
+        {adminViewTab === 'growth' && (
+          <main className="relative z-10 max-w-7xl w-full mx-auto px-4 lg:px-8 py-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Growth &amp; Retention Summary
+                </h1>
+                <p className="text-xs font-mono text-zinc-400 mt-1">
+                  Aggregated platform counts only (no personal user data).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchAdminGrowth()}
+                disabled={adminGrowthLoading}
+                className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer min-h-[44px]"
+              >
+                {adminGrowthLoading ? 'Refreshing...' : 'Refresh Growth'}
+              </button>
+            </div>
+
+            {adminGrowthError && (
+              <div className="p-4 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs font-mono text-rose-200">
+                {adminGrowthError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 font-mono tabular-nums">
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08]">
+                <div className="text-xs text-zinc-400">New Users (7d / 30d)</div>
+                <div className="text-2xl font-bold text-white mt-2">
+                  {adminGrowthData ? `${adminGrowthData.newUsers7d} / ${adminGrowthData.newUsers30d}` : '—'}
+                </div>
+              </div>
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08]">
+                <div className="text-xs text-zinc-400">Paid Users</div>
+                <div className="text-2xl font-bold text-[#D4AF37] mt-2">
+                  {adminGrowthData ? adminGrowthData.paidUsers : '—'}
+                </div>
+              </div>
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08]">
+                <div className="text-xs text-zinc-400">Expired Users</div>
+                <div className="text-2xl font-bold text-amber-300 mt-2">
+                  {adminGrowthData ? adminGrowthData.expiredUsers : '—'}
+                </div>
+              </div>
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08]">
+                <div className="text-xs text-zinc-400">Analyses (7d / 30d)</div>
+                <div className="text-2xl font-bold text-emerald-400 mt-2">
+                  {adminGrowthData ? `${adminGrowthData.analyses7d} / ${adminGrowthData.analyses30d}` : '—'}
+                </div>
+              </div>
+              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] sm:col-span-2">
+                <div className="text-xs text-zinc-400 mb-3">Top Cities</div>
+                {adminGrowthData && adminGrowthData.topCities.length > 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    {adminGrowthData.topCities.map((c) => (
+                      <div
+                        key={c.city}
+                        className="flex items-center justify-between px-3 py-2 rounded-xl bg-black/50 border border-white/[0.08] text-xs"
+                      >
+                        <span className="text-white truncate">{c.city}</span>
+                        <span className="text-[#D4AF37] font-bold ml-2">{c.count}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-zinc-500">No city activity recorded yet.</div>
+                )}
+              </div>
+            </div>
+          </main>
+        )}
+
+        {adminViewTab === 'feedback' && (
+          <main className="relative z-10 max-w-7xl w-full mx-auto px-4 lg:px-8 py-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Private User Feedback (Last 50)
+                </h1>
+                <p className="text-xs font-mono text-zinc-400 mt-1">
+                  Admin-only inbox for bug reports, feature requests, and calculation checks.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchAdminFeedback()}
+                disabled={adminFeedbackLoading}
+                className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer min-h-[44px]"
+              >
+                {adminFeedbackLoading ? 'Refreshing...' : 'Refresh Feedback'}
+              </button>
+            </div>
+
+            {adminFeedbackError && (
+              <div className="p-4 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs font-mono text-rose-200">
+                {adminFeedbackError}
+              </div>
+            )}
+
+            {adminFeedbackList.length === 0 ? (
+              <div className="glass-panel p-8 rounded-2xl border border-white/[0.08] text-center text-xs font-mono text-zinc-400">
+                {adminFeedbackLoading ? 'Loading feedback...' : 'No feedback submissions yet.'}
+              </div>
+            ) : (
+              <>
+                <div className="space-y-3 md:hidden">
+                  {adminFeedbackList.map((fb) => (
+                    <div
+                      key={fb.id}
+                      className="glass-panel p-4 rounded-2xl border border-white/[0.08] space-y-2 text-xs font-mono"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#D4AF37] font-bold">{fb.type}</span>
+                        <span className="text-zinc-500">
+                          {new Date(fb.timestamp).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <div className="text-zinc-300 break-all">{fb.userEmail}</div>
+                      <p className="text-white font-sans text-sm leading-relaxed">{fb.message}</p>
+                      {fb.analysisId && (
+                        <div className="text-[11px] text-zinc-400">Analysis: {fb.analysisId}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className="hidden md:block glass-panel rounded-2xl border border-white/[0.08] overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead className="border-b border-white/[0.08] text-zinc-400">
+                      <tr>
+                        <th className="py-3 px-4">Timestamp</th>
+                        <th className="py-3 px-4">User Email</th>
+                        <th className="py-3 px-4">Type</th>
+                        <th className="py-3 px-4">Message</th>
+                        <th className="py-3 px-4">Analysis ID</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.06]">
+                      {adminFeedbackList.map((fb) => (
+                        <tr key={fb.id} className="hover:bg-white/[0.02]">
+                          <td className="py-3 px-4 text-zinc-400 whitespace-nowrap">
+                            {new Date(fb.timestamp).toLocaleString()}
+                          </td>
+                          <td className="py-3 px-4 text-zinc-200">{fb.userEmail}</td>
+                          <td className="py-3 px-4 text-[#D4AF37] font-semibold whitespace-nowrap">
+                            {fb.type}
+                          </td>
+                          <td className="py-3 px-4 text-white font-sans max-w-md break-words">
+                            {fb.message}
+                          </td>
+                          <td className="py-3 px-4 text-zinc-400">
+                            {fb.analysisId || '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </main>
+        )}
       </div>
     );
   }
@@ -2129,183 +2486,577 @@ function AppContent() {
           <>
             <AmbientBackground />
             <CustomCursor />
-            {showEmptyStateGuide &&
-              (user.analysesUsed ?? 0) === 0 &&
-              (user.savedAnalyses?.length ?? 0) === 0 && (
-                <section
-                  aria-label="New user onboarding empty state"
-                  className="max-w-7xl mx-auto px-4 lg:px-8 pt-6 relative z-20"
-                >
-                  <div className="glass-panel rounded-2xl border border-[#D4AF37]/30 p-5 sm:p-6 space-y-5">
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                      <div className="space-y-1.5">
-                        <div className="flex items-center gap-2 text-xs font-mono text-[#D4AF37]">
-                          <span>Step {onboardingStep} of 3</span>
-                          <span aria-hidden="true">·</span>
-                          <span>Quick Start</span>
-                        </div>
-                        <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                          Start your first analysis
-                        </h2>
-                        <p className="text-sm text-zinc-400 max-w-2xl">
-                          Pick an example GCC city to preview instant underwriting metrics, adjust the numbers, or inspect the Muscat sample before running your first analysis.
-                        </p>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {(() => {
+              const planKey = normalizePlanKey(user.plan);
+              const planLabel = user.planName || PLANS[planKey].displayName;
+              const analysesLeftCount = Math.max(0, Number(user.analysesLeft ?? 0));
+              const analysesTotalCount = Math.max(3, Number(user.analysesTotal ?? PLANS[planKey].analysesLimit ?? 3));
+              const expiryTs = user.subscriptionEndsAt ?? user.subscriptionExpiry ?? null;
+              const daysLeft = expiryTs
+                ? Math.max(0, Math.ceil((expiryTs - Date.now()) / (24 * 60 * 60 * 1000)))
+                : 0;
+              const isExpiredNotice = Boolean(
+                user.packageExpired || user.subscriptionStatus === 'expired' || expiredFromPlan
+              );
+              const isFreeLimitReached = planKey === 'free' && analysesLeftCount <= 0;
+
+              const mergedHistory: UserHistoryItem[] = (() => {
+                if (analysesHistory.length > 0) return analysesHistory.slice(0, 20);
+                if (Array.isArray(user.savedAnalyses) && user.savedAnalyses.length > 0) {
+                  return user.savedAnalyses.slice(0, 20).map((s) => ({
+                    id: s.id,
+                    propertyTitle: s.property || 'Saved Property',
+                    city: s.city || 'Unknown',
+                    priceUSD: Number(s.price || 0),
+                    rentUSD: Number(s.rent || 0),
+                    capRate: typeof s.capRate === 'number' ? s.capRate : null,
+                    noi: typeof s.noi === 'number' ? s.noi : null,
+                    cashOnCash: typeof s.cashOnCash === 'number' ? s.cashOnCash : null,
+                    irr5Yr: typeof s.irr === 'number' ? s.irr : null,
+                    dscr: s.dscr ?? null,
+                    monthlyCashflowUSD: typeof s.monthlyCashflow === 'number' ? s.monthlyCashflow : null,
+                    createdAt: s.date ? new Date(s.date).toISOString() : new Date().toISOString(),
+                  }));
+                }
+                return [];
+              })();
+
+              const filteredHistory =
+                historyFilter === 'month'
+                  ? mergedHistory.filter((item) => {
+                      const d = new Date(item.createdAt);
+                      const now = new Date();
+                      return (
+                        !Number.isNaN(d.getTime()) &&
+                        d.getUTCFullYear() === now.getUTCFullYear() &&
+                        d.getUTCMonth() === now.getUTCMonth()
+                      );
+                    })
+                  : mergedHistory;
+
+              const triggerInlineSubscribe = async (targetPlan: 'starter' | 'pro' | 'enterprise') => {
+                if (!inlineRefundAccepted) {
+                  setInlineCheckoutError('Please confirm the 7-day refund policy checkbox before subscribing.');
+                  return;
+                }
+                setInlineCheckoutError(null);
+                setInlineCheckoutLoading(targetPlan);
+                try {
+                  await openPaddleCheckout({
+                    plan: targetPlan,
+                    email: user.email,
+                    userId: user.id || user.googleId,
+                    refundAcceptedAt: new Date().toISOString(),
+                    onVerified: () => {
+                      setInlineCheckoutLoading(null);
+                    },
+                    onError: (msg) => {
+                      setInlineCheckoutLoading(null);
+                      setInlineCheckoutError(msg);
+                    },
+                    onClose: () => {
+                      setInlineCheckoutLoading(null);
+                    },
+                  });
+                } catch (err: any) {
+                  setInlineCheckoutLoading(null);
+                  setInlineCheckoutError(err?.message || 'Unable to start checkout. Please try again.');
+                }
+              };
+
+              return (
+                <>
+                  {/* Dashboard Header Plan / Expiry Reminder Strip (Non-blocking) */}
+                  <div className="max-w-7xl mx-auto px-4 lg:px-8 pt-4 relative z-20">
+                    <div
+                      className={`glass-panel rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono ${
+                        isExpiredNotice
+                          ? 'border-amber-500/40 bg-amber-950/20'
+                          : planKey === 'free'
+                          ? 'border-white/[0.1] bg-zinc-950/70'
+                          : 'border-[#D4AF37]/30 bg-zinc-950/70'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-zinc-200">
+                        <Clock className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                        {isExpiredNotice ? (
+                          <span>
+                            Your plan expired. Your past analyses are still available. ({planLabel} - {analysesLeftCount} / {analysesTotalCount} analyses left)
+                          </span>
+                        ) : planKey === 'free' ? (
+                          <span>
+                            Free - {analysesLeftCount} / {analysesTotalCount} analyses left
+                          </span>
+                        ) : (
+                          <span>
+                            {planLabel} - Expires in {daysLeft} {daysLeft === 1 ? 'day' : 'days'} - {analysesLeftCount} analyses left
+                          </span>
+                        )}
+                      </div>
+                      {(planKey === 'free' || isExpiredNotice || daysLeft <= 3) && (
                         <button
                           type="button"
-                          onClick={() => setIsSampleModalOpen(true)}
-                          className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/40 text-xs font-mono font-semibold text-[#D4AF37] transition cursor-pointer flex items-center gap-2 min-h-[44px]"
+                          onClick={handleGoToHomePricing}
+                          className="px-3.5 py-2 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs transition cursor-pointer min-h-[44px] sm:min-h-[36px] shrink-0"
                         >
-                          <FileText className="w-3.5 h-3.5 shrink-0" />
-                          <span>View Sample Analysis</span>
+                          {isExpiredNotice ? 'Renew Plan' : 'View Plans'}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowEmptyStateGuide(false)}
-                          className="p-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 text-zinc-400 hover:text-white transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
-                          aria-label="Dismiss quick start guide"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
+                      )}
                     </div>
+                  </div>
 
-                    {/* 3-Step Onboarding Strip */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      {ONBOARDING_STEPS.map((s) => {
-                        const active = onboardingStep === s.step;
-                        return (
-                          <button
-                            key={s.step}
-                            type="button"
-                            onClick={() => setOnboardingStep(s.step)}
-                            className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
-                              active
-                                ? 'bg-[#D4AF37]/10 border-[#D4AF37]/60 text-white'
-                                : 'bg-white/[0.02] border-white/[0.08] text-zinc-300 hover:border-white/20'
-                            }`}
-                          >
-                            <div className="text-[11px] font-mono text-[#D4AF37] font-semibold">
-                              0{s.step}. Step {s.step} of 3
-                            </div>
-                            <div className="text-sm font-semibold text-white mt-0.5">{s.title}</div>
-                            <div className="text-xs text-zinc-400 mt-1">{s.description}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* 3 Example City Buttons + Editable Starter Strip (Does NOT auto-run analysis) */}
-                    <div className="pt-3 border-t border-white/[0.08] grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
-                      <div className="lg:col-span-5 space-y-2">
-                        <div className="text-xs font-mono text-zinc-400">
-                          Example Markets (click to fill starter numbers):
+                  {/* Non-blocking Inline Upgrade Card when Free Analyses Limit Reached */}
+                  {isFreeLimitReached && (
+                    <section
+                      aria-label="Free limit upgrade options"
+                      className="max-w-7xl mx-auto px-4 lg:px-8 pt-4 relative z-20"
+                    >
+                      <div className="glass-panel rounded-2xl border border-[#D4AF37]/40 p-5 sm:p-6 space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <h2 className="text-lg font-bold text-white tracking-tight">
+                              You used 3 free analyses. Upgrade to continue.
+                            </h2>
+                            <p className="text-xs text-zinc-400 mt-0.5">
+                              Your past analyses and reports remain available. Choose a one-time 30-day pass below:
+                            </p>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap gap-2">
-                          {EXAMPLE_CITY_PRESETS.map((preset) => {
-                            const selected = draftCity === preset.city;
+
+                        <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={inlineRefundAccepted}
+                            onChange={(e) => {
+                              setInlineRefundAccepted(e.target.checked);
+                              setInlineCheckoutError(null);
+                            }}
+                            className="mt-0.5 rounded border-white/20 bg-black text-[#D4AF37] focus:ring-[#D4AF37]"
+                          />
+                          <span>
+                            I agree to the{' '}
+                            <button
+                              type="button"
+                              onClick={() => navigateLegal('refund')}
+                              className="text-[#D4AF37] underline cursor-pointer"
+                            >
+                              7-Day Refund &amp; Issue Policy
+                            </button>{' '}
+                            (one-time 30-day pass, no auto-renewal).
+                          </span>
+                        </label>
+
+                        {inlineCheckoutError && (
+                          <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs font-mono text-rose-200">
+                            {inlineCheckoutError}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          {(['starter', 'pro', 'enterprise'] as const).map((tierKey) => {
+                            const dyn = findPlanPricing(pricingData, tierKey);
+                            const cfg = PLANS[tierKey];
+                            const price = dyn?.activePrice ?? cfg.launchPrice;
+                            const analysesCount = dyn?.analysesLimit ?? cfg.analysesLimit;
                             return (
-                              <button
-                                key={preset.city}
-                                type="button"
-                                onClick={() => {
-                                  setDraftCity(preset.city);
-                                  setDraftPriceUSD(preset.priceUSD);
-                                  setDraftRentUSD(preset.rentUSD);
-                                  setOnboardingStep(2);
-                                }}
-                                className={`px-3.5 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[44px] ${
-                                  selected
-                                    ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
-                                    : 'bg-white/[0.04] hover:bg-white/[0.08] text-white border-white/10'
-                                }`}
+                              <div
+                                key={tierKey}
+                                className="p-4 rounded-xl bg-black/60 border border-white/[0.1] flex flex-col justify-between gap-3"
                               >
-                                {preset.city}
-                              </button>
+                                <div>
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-mono font-bold text-[#D4AF37]">
+                                      {cfg.displayName}
+                                    </span>
+                                    <span className="text-lg font-bold text-white tabular-nums">
+                                      ${price}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-zinc-400 mt-1">
+                                    {analysesCount} analyses · 30-day access · Server PDF
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={inlineCheckoutLoading !== null}
+                                  onClick={() => void triggerInlineSubscribe(tierKey)}
+                                  className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF37] hover:brightness-110 disabled:opacity-60 text-black font-bold text-xs font-mono transition cursor-pointer min-h-[44px]"
+                                >
+                                  {inlineCheckoutLoading === tierKey ? 'Opening...' : 'Subscribe'}
+                                </button>
+                              </div>
                             );
                           })}
                         </div>
                       </div>
+                    </section>
+                  )}
 
-                      <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-4 gap-3 items-center">
-                        <div>
-                          <label className="block text-[11px] font-mono text-zinc-400 mb-1">
-                            City
-                          </label>
-                          <input
-                            type="text"
-                            value={draftCity}
-                            onChange={(e) => {
-                              setDraftCity(e.target.value);
-                              setOnboardingStep(1);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-mono text-zinc-400 mb-1">
-                            Price (USD)
-                          </label>
-                          <input
-                            type="number"
-                            min={1000}
-                            value={draftPriceUSD}
-                            onChange={(e) => {
-                              setDraftPriceUSD(Number(e.target.value) || 0);
-                              setOnboardingStep(2);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-mono text-zinc-400 mb-1">
-                            Rent / mo (USD)
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={draftRentUSD}
-                            onChange={(e) => {
-                              setDraftRentUSD(Number(e.target.value) || 0);
-                              setOnboardingStep(2);
-                            }}
-                            className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
-                          />
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-black/60 border border-white/10 font-mono text-xs tabular-nums">
-                          <div className="text-[10px] text-zinc-400">Preview Cap / NOI</div>
-                          <div className="text-[#D4AF37] font-bold">
-                            {draftPreviewMetrics.capRate !== null ? `${draftPreviewMetrics.capRate}%` : '—'} · $
-                            {draftPreviewMetrics.netOperatingIncomeUSD !== null
-                              ? Math.round(draftPreviewMetrics.netOperatingIncomeUSD).toLocaleString('en-US')
-                              : '—'}
+                  {showEmptyStateGuide &&
+                    (user.analysesUsed ?? 0) === 0 &&
+                    mergedHistory.length === 0 && (
+                      <section
+                        aria-label="New user onboarding empty state"
+                        className="max-w-7xl mx-auto px-4 lg:px-8 pt-6 relative z-20"
+                      >
+                        <div className="glass-panel rounded-2xl border border-[#D4AF37]/30 p-5 sm:p-6 space-y-5">
+                          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-2 text-xs font-mono text-[#D4AF37]">
+                                <span>Step {onboardingStep} of 3</span>
+                                <span aria-hidden="true">·</span>
+                                <span>Quick Start</span>
+                              </div>
+                              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                                Start your first analysis
+                              </h2>
+                              <p className="text-sm text-zinc-400 max-w-2xl">
+                                Pick an example GCC city to preview instant underwriting metrics, adjust the numbers, or inspect the Muscat sample before running your first analysis.
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setIsSampleModalOpen(true)}
+                                className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/40 text-xs font-mono font-semibold text-[#D4AF37] transition cursor-pointer flex items-center gap-2 min-h-[44px]"
+                              >
+                                <FileText className="w-3.5 h-3.5 shrink-0" />
+                                <span>View Sample Analysis</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowEmptyStateGuide(false)}
+                                className="p-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 text-zinc-400 hover:text-white transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
+                                aria-label="Dismiss quick start guide"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* 3-Step Onboarding Strip */}
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            {ONBOARDING_STEPS.map((s) => {
+                              const active = onboardingStep === s.step;
+                              return (
+                                <button
+                                  key={s.step}
+                                  type="button"
+                                  onClick={() => setOnboardingStep(s.step)}
+                                  className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                                    active
+                                      ? 'bg-[#D4AF37]/10 border-[#D4AF37]/60 text-white'
+                                      : 'bg-white/[0.02] border-white/[0.08] text-zinc-300 hover:border-white/20'
+                                  }`}
+                                >
+                                  <div className="text-[11px] font-mono text-[#D4AF37] font-semibold">
+                                    0{s.step}. Step {s.step} of 3
+                                  </div>
+                                  <div className="text-sm font-semibold text-white mt-0.5">{s.title}</div>
+                                  <div className="text-xs text-zinc-400 mt-1">{s.description}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {/* 3 Example City Buttons + Editable Starter Strip (Does NOT auto-run analysis) */}
+                          <div className="pt-3 border-t border-white/[0.08] grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                            <div className="lg:col-span-5 space-y-2">
+                              <div className="text-xs font-mono text-zinc-400">
+                                Example Markets (click to fill starter numbers):
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                {EXAMPLE_CITY_PRESETS.map((preset) => {
+                                  const selected = draftCity === preset.city;
+                                  return (
+                                    <button
+                                      key={preset.city}
+                                      type="button"
+                                      onClick={() => {
+                                        setDraftCity(preset.city);
+                                        setDraftPriceUSD(preset.priceUSD);
+                                        setDraftRentUSD(preset.rentUSD);
+                                        setOnboardingStep(2);
+                                      }}
+                                      className={`px-3.5 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer min-h-[44px] ${
+                                        selected
+                                          ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                                          : 'bg-white/[0.04] hover:bg-white/[0.08] text-white border-white/10'
+                                      }`}
+                                    >
+                                      {preset.city}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-4 gap-3 items-center">
+                              <div>
+                                <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                                  City
+                                </label>
+                                <input
+                                  type="text"
+                                  value={draftCity}
+                                  onChange={(e) => {
+                                    setDraftCity(e.target.value);
+                                    setOnboardingStep(1);
+                                  }}
+                                  className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                                  Price (USD)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1000}
+                                  value={draftPriceUSD}
+                                  onChange={(e) => {
+                                    setDraftPriceUSD(Number(e.target.value) || 0);
+                                    setOnboardingStep(2);
+                                  }}
+                                  className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] font-mono text-zinc-400 mb-1">
+                                  Rent / mo (USD)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={draftRentUSD}
+                                  onChange={(e) => {
+                                    setDraftRentUSD(Number(e.target.value) || 0);
+                                    setOnboardingStep(2);
+                                  }}
+                                  className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
+                                />
+                              </div>
+                              <div className="p-2.5 rounded-xl bg-black/60 border border-white/10 font-mono text-xs tabular-nums">
+                                <div className="text-[10px] text-zinc-400">Preview Cap / NOI</div>
+                                <div className="text-[#D4AF37] font-bold">
+                                  {draftPreviewMetrics.capRate !== null ? `${draftPreviewMetrics.capRate}%` : '—'} · $
+                                  {draftPreviewMetrics.netOperatingIncomeUSD !== null
+                                    ? Math.round(draftPreviewMetrics.netOperatingIncomeUSD).toLocaleString('en-US')
+                                    : '—'}
+                                </div>
+                              </div>
+                            </div>
                           </div>
                         </div>
+                      </section>
+                    )}
+
+                  <Suspense fallback={<DashboardSkeleton label="Initializing Terminal..." />}>
+                    <TerminalDashboard
+                      user={user}
+                      currentCurrency={currency}
+                      onCurrencyChange={handleCurrencyChange}
+                      config={config}
+                      pricingData={pricingData}
+                      marketLive={marketLive}
+                      onSignOut={handleSignOut}
+                      onGoToHome={handleGoToHome}
+                      onGoToPricing={handleGoToHomePricing}
+                      onOpenRenewal={() => setIsRenewalOpen(true)}
+                      onUpdateUser={handleSaveUser}
+                      onOpenAuth={() => setIsAuthOpen(true)}
+                      onOpenLegal={navigateLegal}
+                      initialToast={terminalToast}
+                    />
+                  </Suspense>
+
+                  {/* My Analyses Read-Only History (Last 20, No Delete) */}
+                  {mergedHistory.length > 0 && (
+                    <section
+                      aria-label="My Analyses History"
+                      className="max-w-7xl mx-auto px-4 lg:px-8 pt-6 relative z-20"
+                    >
+                      <div className="glass-panel rounded-2xl border border-white/[0.08] p-5 sm:p-6 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <History className="w-4 h-4 text-[#D4AF37]" />
+                            <h2 className="text-lg font-bold text-white tracking-tight">
+                              My Analyses
+                            </h2>
+                            <span className="text-xs font-mono text-zinc-400">
+                              (Last {Math.min(20, filteredHistory.length)})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setHistoryFilter('all')}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-mono border transition cursor-pointer min-h-[44px] sm:min-h-[36px] ${
+                                historyFilter === 'all'
+                                  ? 'bg-[#D4AF37] text-black border-[#D4AF37] font-bold'
+                                  : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:text-white'
+                              }`}
+                            >
+                              All
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setHistoryFilter('month')}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-mono border transition cursor-pointer min-h-[44px] sm:min-h-[36px] ${
+                                historyFilter === 'month'
+                                  ? 'bg-[#D4AF37] text-black border-[#D4AF37] font-bold'
+                                  : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:text-white'
+                              }`}
+                            >
+                              This Month
+                            </button>
+                          </div>
+                        </div>
+
+                        {filteredHistory.length === 0 ? (
+                          <div className="p-6 text-center text-xs font-mono text-zinc-400">
+                            No analyses recorded this month.
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-3 md:hidden">
+                              {filteredHistory.map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="p-4 rounded-xl bg-black/50 border border-white/[0.08] space-y-2.5 text-xs font-mono"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-white font-semibold truncate">
+                                      {item.city}
+                                    </span>
+                                    <span className="text-[#D4AF37] font-bold tabular-nums">
+                                      {item.capRate !== null ? `${item.capRate}% Cap` : '—'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between text-zinc-400 tabular-nums">
+                                    <span>${Number(item.priceUSD || 0).toLocaleString('en-US')}</span>
+                                    <span>{new Date(item.createdAt).toLocaleDateString()}</span>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-2 pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setViewingHistoryItem(item)}
+                                      className="px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-white text-xs cursor-pointer min-h-[44px] flex items-center justify-center gap-1.5"
+                                    >
+                                      <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                      <span>View</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={exportingHistoryId === item.id}
+                                      onClick={() => {
+                                        setExportingHistoryId(item.id);
+                                        void exportAnalysisPdfFromServer(item.id)
+                                          .then(() => showTempToast('PDF exported from server.', 3500))
+                                          .catch((err) => showTempToast(err?.message || 'PDF export unavailable.', 4500))
+                                          .finally(() => setExportingHistoryId(null));
+                                      }}
+                                      className="px-3 py-2 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] text-xs cursor-pointer min-h-[44px] flex items-center justify-center gap-1.5 disabled:opacity-60"
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                      <span>{exportingHistoryId === item.id ? 'Exporting...' : 'Export PDF'}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="hidden md:block overflow-x-auto">
+                              <table className="w-full text-left text-xs font-mono">
+                                <thead className="border-b border-white/[0.08] text-zinc-400">
+                                  <tr>
+                                    <th className="py-2.5 px-3">City / Property</th>
+                                    <th className="py-2.5 px-3">Price</th>
+                                    <th className="py-2.5 px-3">Cap Rate</th>
+                                    <th className="py-2.5 px-3">Created</th>
+                                    <th className="py-2.5 px-3 text-right">Actions</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-white/[0.06] tabular-nums">
+                                  {filteredHistory.map((item) => (
+                                    <tr key={item.id} className="hover:bg-white/[0.02]">
+                                      <td className="py-2.5 px-3 text-white font-medium">
+                                        {item.city}
+                                        {item.propertyTitle && item.propertyTitle !== item.city ? (
+                                          <span className="text-zinc-400 font-normal"> · {item.propertyTitle}</span>
+                                        ) : null}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-zinc-200">
+                                        ${Number(item.priceUSD || 0).toLocaleString('en-US')}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-[#D4AF37] font-bold">
+                                        {item.capRate !== null ? `${item.capRate}%` : '—'}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-zinc-400">
+                                        {new Date(item.createdAt).toLocaleDateString()}
+                                      </td>
+                                      <td className="py-2.5 px-3 text-right">
+                                        <div className="inline-flex items-center gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() => setViewingHistoryItem(item)}
+                                            className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-white cursor-pointer"
+                                          >
+                                            View
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={exportingHistoryId === item.id}
+                                            onClick={() => {
+                                              setExportingHistoryId(item.id);
+                                              void exportAnalysisPdfFromServer(item.id)
+                                                .then(() => showTempToast('PDF exported from server.', 3500))
+                                                .catch((err) => showTempToast(err?.message || 'PDF export unavailable.', 4500))
+                                                .finally(() => setExportingHistoryId(null));
+                                            }}
+                                            className="px-3 py-1.5 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] cursor-pointer disabled:opacity-60"
+                                          >
+                                            {exportingHistoryId === item.id ? 'Exporting...' : 'Export PDF'}
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </>
+                        )}
                       </div>
+                    </section>
+                  )}
+
+                  {/* Terminal Dashboard Footer with Feedback / Report Issue Button */}
+                  <footer className="max-w-7xl mx-auto px-4 lg:px-8 py-6 relative z-20 border-t border-white/[0.08] mt-6">
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-mono text-zinc-400">
+                      <span>
+                        AI-assisted estimate, not financial advice. Need help or spot a calculation discrepancy?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFeedbackError(null);
+                          setFeedbackSuccess(null);
+                          setFeedbackAnalysisId(mergedHistory[0]?.id || '');
+                          setIsFeedbackModalOpen(true);
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/40 text-[#D4AF37] font-semibold transition cursor-pointer flex items-center gap-2 min-h-[44px]"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                        <span>Feedback / Report Issue</span>
+                      </button>
                     </div>
-                  </div>
-                </section>
-              )}
-            <Suspense fallback={<DashboardSkeleton label="Initializing Terminal..." />}>
-              <TerminalDashboard
-                user={user}
-                currentCurrency={currency}
-                onCurrencyChange={handleCurrencyChange}
-                config={config}
-                pricingData={pricingData}
-                marketLive={marketLive}
-                onSignOut={handleSignOut}
-                onGoToHome={handleGoToHome}
-                onGoToPricing={handleGoToHomePricing}
-                onOpenRenewal={() => setIsRenewalOpen(true)}
-                onUpdateUser={handleSaveUser}
-                onOpenAuth={() => setIsAuthOpen(true)}
-                onOpenLegal={navigateLegal}
-                initialToast={terminalToast}
-              />
-            </Suspense>
+                  </footer>
+                </>
+              );
+            })()}
           </>
         ) : null}
       </div>
@@ -3047,6 +3798,258 @@ function AppContent() {
         onResetConfig={handleResetConfig}
         onTestUnlock={handleAdminTestUnlock}
       />
+
+      {/* Phase 16 Read-Only Stored Analysis Snapshot Modal (Zero recalculation) */}
+      {viewingHistoryItem && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="max-w-2xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 space-y-5 my-8">
+            <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
+              <div>
+                <div className="text-xs font-mono text-[#D4AF37]">
+                  Stored Read-Only Snapshot · {new Date(viewingHistoryItem.createdAt).toLocaleString()}
+                </div>
+                <h3 className="text-xl font-bold text-white mt-1">
+                  {viewingHistoryItem.propertyTitle || viewingHistoryItem.city}
+                </h3>
+                <div className="text-xs font-mono text-zinc-400 mt-0.5">
+                  {viewingHistoryItem.city}{viewingHistoryItem.country ? `, ${viewingHistoryItem.country}` : ''} · ID: {viewingHistoryItem.id}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingHistoryItem(null)}
+                className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
+                aria-label="Close analysis snapshot"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 font-mono tabular-nums">
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Purchase Price</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  ${Number(viewingHistoryItem.priceUSD || 0).toLocaleString('en-US')}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Monthly Rent</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {viewingHistoryItem.rentUSD > 0
+                    ? `$${Number(viewingHistoryItem.rentUSD).toLocaleString('en-US')}`
+                    : 'Not recorded'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Cap Rate</div>
+                <div className="text-base font-bold text-[#D4AF37] mt-0.5">
+                  {viewingHistoryItem.capRate !== null ? `${viewingHistoryItem.capRate}%` : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Annual NOI</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {viewingHistoryItem.noi !== null
+                    ? `$${Math.round(viewingHistoryItem.noi).toLocaleString('en-US')}`
+                    : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">Cash-on-Cash</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {viewingHistoryItem.cashOnCash !== null ? `${viewingHistoryItem.cashOnCash}%` : '—'}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-black/60 border border-white/10">
+                <div className="text-[11px] text-zinc-400">DSCR / 5Y IRR</div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {viewingHistoryItem.dscr || '—'} / {viewingHistoryItem.irr5Yr !== null ? `${viewingHistoryItem.irr5Yr}%` : '—'}
+                </div>
+              </div>
+            </div>
+
+            {viewingHistoryItem.aiAnalysis?.summary && (
+              <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5">
+                <div className="text-xs font-mono text-[#D4AF37] font-semibold">
+                  Saved AI Summary ({viewingHistoryItem.aiAnalysis?.confidence || 'Stored'})
+                </div>
+                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                  {String(viewingHistoryItem.aiAnalysis.summary)}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
+              <span className="text-[11px] font-mono text-zinc-400">
+                AI-assisted estimate, not financial advice.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exportingHistoryId === viewingHistoryItem.id}
+                  onClick={() => {
+                    setExportingHistoryId(viewingHistoryItem.id);
+                    void exportAnalysisPdfFromServer(viewingHistoryItem.id)
+                      .then(() => showTempToast('PDF exported from server.', 3500))
+                      .catch((err) => showTempToast(err?.message || 'PDF export unavailable.', 4500))
+                      .finally(() => setExportingHistoryId(null));
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono cursor-pointer min-h-[44px] disabled:opacity-60"
+                >
+                  {exportingHistoryId === viewingHistoryItem.id ? 'Exporting...' : 'Export PDF'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 16 Feedback / Report Issue Modal */}
+      {isFeedbackModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="max-w-lg w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 space-y-4 my-8">
+            <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-white tracking-tight">
+                  Feedback / Report Issue
+                </h3>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Send feedback privately to the Aqari team (max 5 submissions/day).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFeedbackModalOpen(false)}
+                className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
+                aria-label="Close feedback modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setFeedbackError(null);
+                setFeedbackSuccess(null);
+                const cleanMsg = feedbackMessage.trim();
+                if (!cleanMsg) {
+                  setFeedbackError('Please enter a brief description.');
+                  return;
+                }
+                if (cleanMsg.length > 500) {
+                  setFeedbackError('Message must be 500 characters or fewer.');
+                  return;
+                }
+                setFeedbackSubmitting(true);
+                try {
+                  const res = await fetch('/api/app?action=submitFeedback', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                      type: feedbackType,
+                      message: cleanMsg,
+                      analysisId: feedbackAnalysisId.trim() || undefined,
+                    }),
+                  });
+                  const json = await res.json().catch(() => null);
+                  if (!res.ok || !json?.success) {
+                    setFeedbackError(json?.error || `Unable to submit feedback (${res.status}).`);
+                  } else {
+                    setFeedbackSuccess('Thank you! Your feedback has been recorded for review.');
+                    setFeedbackMessage('');
+                    setFeedbackAnalysisId('');
+                  }
+                } catch {
+                  setFeedbackError('Network error submitting feedback. Please try again.');
+                } finally {
+                  setFeedbackSubmitting(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-mono text-zinc-300 mb-1.5">
+                  Type
+                </label>
+                <select
+                  value={feedbackType}
+                  onChange={(e) => setFeedbackType(e.target.value as FeedbackCategory)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/70 border border-white/15 text-base sm:text-sm text-white focus:outline-none focus:border-[#D4AF37] min-h-[44px]"
+                >
+                  <option value="Bug">Bug</option>
+                  <option value="Feature Request">Feature Request</option>
+                  <option value="Wrong Calculation">Wrong Calculation</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-mono text-zinc-300">
+                    Message
+                  </label>
+                  <span className="text-[11px] font-mono text-zinc-400">
+                    {feedbackMessage.length} / 500
+                  </span>
+                </div>
+                <textarea
+                  value={feedbackMessage}
+                  onChange={(e) => setFeedbackMessage(e.target.value.slice(0, 500))}
+                  maxLength={500}
+                  rows={4}
+                  required
+                  placeholder="Describe the issue, wrong figure, or feature idea..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/70 border border-white/15 text-base sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#D4AF37]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-mono text-zinc-300 mb-1.5">
+                  Related Analysis ID (optional)
+                </label>
+                <input
+                  type="text"
+                  value={feedbackAnalysisId}
+                  onChange={(e) => setFeedbackAnalysisId(e.target.value)}
+                  placeholder="e.g. ana_123456"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/70 border border-white/15 text-base sm:text-sm font-mono text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#D4AF37] min-h-[44px]"
+                />
+              </div>
+
+              {feedbackError && (
+                <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs font-mono text-rose-200">
+                  {feedbackError}
+                </div>
+              )}
+
+              {feedbackSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-xs font-mono text-emerald-200">
+                  {feedbackSuccess}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsFeedbackModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-zinc-200 cursor-pointer min-h-[44px]"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={feedbackSubmitting}
+                  className="px-5 py-2.5 rounded-xl bg-[#D4AF37] hover:brightness-110 disabled:opacity-60 text-black font-bold text-xs font-mono cursor-pointer min-h-[44px]"
+                >
+                  {feedbackSubmitting ? 'Sending...' : 'Submit Feedback'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 }

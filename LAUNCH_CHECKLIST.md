@@ -217,3 +217,23 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 4. **First 24h Post-Launch Loop (Every 2 Hours)**:
    - `getHealth` check → Vercel Logs (`500`s) → Paddle Webhooks → Admin `auditLog` (`error:*`).
    - Run encrypted Admin backup (`GET /api/app?action=exportBackup`) after first live customer activity and weekly thereafter.
+
+---
+
+## 14. POST-LAUNCH (Feedback, Retention & Growth)
+
+- **Private User Feedback Intake (`submitFeedback` / `adminGetFeedback`)**:
+  - Authenticated users can submit `"Feedback / Report Issue"` (`Bug | Feature Request | Wrong Calculation | Other`, max `500` chars, optional `analysisId`) from the Dashboard footer; inputs strip HTML/`<script>` XSS tags and enforce a **5 submissions / user / day** server rate limit (`HTTP 429`).
+  - Feedback entries are **strictly private** (stored in Upstash Redis list `aqari:feedback:list:v1` + metadata logged in `auditLog`) and readable **only** by verified admin session (`requireAdmin` → `GET /api/app?action=adminGetFeedback`, returning last 50 items); zero public feedback boards and zero auto-emails sent.
+- **Retention History (`My Analyses`) & Read-Only Snapshot Integrity**:
+  - `GET /api/app?action=me` returns `analyses_history` (up to last **20** user analyses, scoped strictly to session owner, filterable by `All` / `This Month`).
+  - **View** opens the stored analysis snapshot verbatim (never recalculates past reports against newer market defaults); **Export PDF** routes exclusively through server-side `/api/app?action=exportPDF`. Zero delete buttons are exposed on history items in Phase 16.
+- **Non-Blocking Plan Expiry & Free Limit Conversion Prompts**:
+  - Active paid accounts display `"<PLAN> - Expires in X days - Y analyses left"` in the Dashboard header strip; Free accounts display `"Free - X / 3 analyses left"`.
+  - Expired accounts auto-downgrade to `FREE` server-side (`enforceServerUserExpiry`), preserve all past analyses, and display `"Your plan expired. Your past analyses are still available."`
+  - When a Free user reaches `0` remaining analyses, a non-blocking inline Upgrade Card displays `"You used 3 free analyses. Upgrade to continue."` alongside live pricing (`STARTER / PROFESSIONAL / SOVEREIGN`) wired to existing Paddle Checkout without locking historical views.
+- **Privacy-Safe Admin Growth Metrics (`adminGetGrowth`)**:
+  - `GET /api/app?action=adminGetGrowth` requires `requireAdmin` (`401`/`403` otherwise) and returns aggregated counts only (`newUsers7d`, `newUsers30d`, `paidUsers`, `expiredUsers`, `analyses7d`, `analyses30d`, `topCities`) — **zero personal user emails, IDs, or PII**.
+- **Weekly Post-Launch Review Cadence**:
+  - Review **Admin → Feedback** inbox for calculation edge cases and UX bugs, **Admin → Growth** for 7d/30d activation and expiry churn, and continue **Weekly Encrypted Backup** exports (`exportBackup`).
+

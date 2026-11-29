@@ -63,6 +63,9 @@ import {
   getAdminAuditLogEntries,
   logAdminAction,
   logErrorAudit,
+  appendFeedbackToDb,
+  getFeedbackListFromDb,
+  FeedbackType,
 } from '../lib/serverStore';
 import {
   getServerPrices,
@@ -5451,6 +5454,9 @@ export default async function handler(req: any, res: any) {
             'adminActivatePlan',
             'adminDeactivatePlan',
             'adminGetAuditLog',
+            'submitFeedback',
+            'adminGetFeedback',
+            'adminGetGrowth',
           ],
         });
       }
@@ -5842,6 +5848,266 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'submitfeedback': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        if (!sessionEmail || !sessionEmail.includes('@')) {
+          return res.status(401).json({
+            success: false,
+            error: 'Authentication required',
+          });
+        }
+        const normEmail = normalizeEmail(sessionEmail);
+        const rl = await checkRateLimit(`feedback:${normEmail}`, 5, 24 * 60 * 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded: maximum 5 feedback submissions per day.',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
+
+        const rawType = String(parsedBody?.type || '').trim();
+        const typeLookup: Record<string, FeedbackType> = {
+          bug: 'Bug',
+          'feature request': 'Feature Request',
+          'wrong calculation': 'Wrong Calculation',
+          other: 'Other',
+        };
+        const validType = typeLookup[rawType.toLowerCase()];
+        if (!validType) {
+          return res.status(400).json({
+            success: false,
+            error: 'Valid feedback type is required (Bug, Feature Request, Wrong Calculation, or Other).',
+          });
+        }
+
+        const rawMessage = typeof parsedBody?.message === 'string' ? parsedBody.message : '';
+        if (rawMessage.trim().length > 500) {
+          return res.status(400).json({
+            success: false,
+            error: 'Feedback message must be 500 characters or fewer.',
+          });
+        }
+        const sanitizedMessage = rawMessage
+          .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/javascript\s*:/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 500);
+
+        if (!sanitizedMessage) {
+          return res.status(400).json({
+            success: false,
+            error: 'Please enter a valid feedback message (script tags are not allowed).',
+          });
+        }
+
+        let cleanAnalysisId: string | null = null;
+        if (parsedBody?.analysisId !== undefined && parsedBody?.analysisId !== null) {
+          const candidate = String(parsedBody.analysisId)
+            .replace(/<[^>]*>/g, '')
+            .trim();
+          if (candidate) {
+            if (!/^[a-zA-Z0-9_-]{1,80}$/.test(candidate)) {
+              return res.status(400).json({
+                success: false,
+                error: 'Invalid analysisId format.',
+              });
+            }
+            cleanAnalysisId = candidate;
+          }
+        }
+
+        const saved = await appendFeedbackToDb({
+          userEmail: normEmail,
+          type: validType,
+          message: sanitizedMessage,
+          analysisId: cleanAnalysisId,
+        });
+
+        await logAdminAction({
+          adminEmail: normEmail,
+          targetEmail: cleanAnalysisId || 'feedback',
+          action: 'submitFeedback',
+          details: {
+            feedbackId: saved.id,
+            type: validType,
+            hasAnalysisId: Boolean(cleanAnalysisId),
+          },
+          ip: getClientIp(req),
+        }).catch(() => {});
+
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          id: saved.id,
+          feedback: {
+            id: saved.id,
+            timestamp: saved.timestamp,
+            type: saved.type,
+            message: saved.message,
+            analysisId: saved.analysisId,
+          },
+        });
+      }
+
+      case 'admingetfeedback': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const limitVal = Math.min(
+          50,
+          Math.max(1, Number(getQueryParam(req, url, 'limit') ?? parsedBody?.limit ?? 50) || 50)
+        );
+        const list = await getFeedbackListFromDb(limitVal);
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          count: list.length,
+          feedback: list,
+          feedbacks: list,
+        });
+      }
+
+      case 'admingetgrowth': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+
+        const nowMs = Date.now();
+        const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+        const thirtyDaysAgoMs = nowMs - 30 * 24 * 60 * 60 * 1000;
+        const allUsers = await getAllServerUsersFromDb();
+
+        let newUsers7d = 0;
+        let newUsers30d = 0;
+        let paidUsers = 0;
+        let expiredUsers = 0;
+        let analyses7d = 0;
+        let analyses30d = 0;
+        const cityCounts = new Map<string, number>();
+
+        const bumpCity = (rawCity: unknown) => {
+          const clean = String(rawCity || '').trim();
+          if (!clean) return;
+          const normalizedKey = clean.toLowerCase();
+          const prev = cityCounts.get(normalizedKey);
+          cityCounts.set(normalizedKey, (prev || 0) + 1);
+        };
+
+        for (const u of allUsers) {
+          const createdRaw = u?.created_at ?? u?.license_start ?? u?.updated_at ?? 0;
+          const createdMs =
+            typeof createdRaw === 'number'
+              ? createdRaw
+              : typeof createdRaw === 'string'
+              ? Date.parse(createdRaw) || 0
+              : 0;
+          if (createdMs > 0) {
+            if (createdMs >= sevenDaysAgoMs) newUsers7d += 1;
+            if (createdMs >= thirtyDaysAgoMs) newUsers30d += 1;
+          }
+
+          const rawPlan = normalizePlanKey(u?.plan);
+          const hasExpiredTimestamp = Boolean(
+            u?.license_end && Number(u.license_end) > 0 && Number(u.license_end) < nowMs
+          );
+          const isExpiredUser = Boolean(
+            u?.expired_from_plan || u?.status === 'expired' || hasExpiredTimestamp
+          );
+          const isPaidActive =
+            rawPlan !== 'free' &&
+            !isExpiredUser &&
+            u?.cancel_status !== 'refunded' &&
+            String(u?.status || '') !== 'cancelled';
+
+          if (isPaidActive) paidUsers += 1;
+          if (isExpiredUser) expiredUsers += 1;
+
+          const uid = u.userId || getUserIdForEmail(u.email);
+          const stored = await getAnalyses(uid);
+          const seenIds = new Set<string>();
+
+          for (const item of stored) {
+            const idKey = String(item?.id || '').trim();
+            if (idKey) seenIds.add(idKey);
+            const p = item?.payload || {};
+            const ts = Number(
+              typeof item?.createdAt === 'number'
+                ? item.createdAt
+                : Date.parse(String(item?.createdAt || p?.createdAt || p?.timestamp || '')) || 0
+            );
+            if (ts > 0) {
+              if (ts >= sevenDaysAgoMs) analyses7d += 1;
+              if (ts >= thirtyDaysAgoMs) analyses30d += 1;
+            }
+            bumpCity(p?.city || p?.inputs?.city);
+          }
+
+          for (const logEntry of Array.isArray(u?.analyses_log) ? u.analyses_log : []) {
+            const idKey = String(logEntry?.id || '').trim();
+            if (idKey && seenIds.has(idKey)) continue;
+            if (idKey) seenIds.add(idKey);
+            const ts = Number(Date.parse(String(logEntry?.timestamp || '')) || 0);
+            if (ts > 0) {
+              if (ts >= sevenDaysAgoMs) analyses7d += 1;
+              if (ts >= thirtyDaysAgoMs) analyses30d += 1;
+            }
+            bumpCity(logEntry?.city);
+          }
+
+          for (const savedEntry of Array.isArray(u?.saved_analyses) ? u.saved_analyses : []) {
+            const idKey = String(savedEntry?.id || '').trim();
+            if (idKey && seenIds.has(idKey)) continue;
+            if (idKey) seenIds.add(idKey);
+            const ts = Number(savedEntry?.date || 0);
+            if (ts > 0) {
+              if (ts >= sevenDaysAgoMs) analyses7d += 1;
+              if (ts >= thirtyDaysAgoMs) analyses30d += 1;
+            }
+            bumpCity(savedEntry?.city);
+          }
+        }
+
+        const topCities = Array.from(cityCounts.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 10)
+          .map(([cityKey, count]) => ({
+            city: cityKey.replace(/\b\w/g, (c) => c.toUpperCase()),
+            count,
+          }));
+
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          newUsers7d,
+          newUsers30d,
+          paidUsers,
+          expiredUsers,
+          analyses7d,
+          analyses30d,
+          topCities,
+        });
+      }
+
       case 'me': {
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         const sessionEmail = await getSessionEmailFromReq(req);
@@ -5966,6 +6232,93 @@ export default async function handler(req: any, res: any) {
           ? quotas.contractEndMs
           : dbUser.license_end;
         const resolvedUserId = dbUser.userId || getUserIdForEmail(dbUser.email);
+        const storedUserAnalyses = await getAnalyses(resolvedUserId).catch(() => []);
+        const historyMap = new Map<string, any>();
+
+        for (const rec of storedUserAnalyses) {
+          const recId = String(rec?.id || '').trim();
+          if (!recId) continue;
+          const p = rec?.payload || {};
+          const uwRes = p?.underwriting || p?.results || null;
+          const createdIso = String(rec?.createdAt || p?.createdAt || p?.timestamp || new Date().toISOString());
+          historyMap.set(recId, {
+            id: recId,
+            propertyTitle: String(p?.propertyTitle || p?.property || p?.inputs?.propertyTitle || 'Property Analysis'),
+            city: String(p?.city || p?.inputs?.city || 'Unknown'),
+            country: String(p?.country || p?.inputs?.country || ''),
+            priceUSD: Number(p?.inputs?.priceUSD ?? p?.priceUSD ?? 0),
+            rentUSD: Number(p?.inputs?.rentUSD ?? p?.rentUSD ?? 0),
+            capRate: uwRes?.capRate ?? (typeof p?.capRate === 'number' ? p.capRate : null),
+            noi: uwRes?.netOperatingIncomeUSD ?? null,
+            cashOnCash: uwRes?.cashOnCash ?? (typeof p?.cashOnCash === 'number' ? p.cashOnCash : null),
+            irr5Yr: uwRes?.irr5Yr ?? null,
+            dscr: uwRes?.dscr ?? null,
+            monthlyCashflowUSD: uwRes?.monthlyCashflowUSD ?? null,
+            createdAt: createdIso,
+            inputs: p?.inputs || null,
+            results: uwRes,
+            aiAnalysis: p?.aiAnalysis || null,
+            marketData: p?.marketData || null,
+            disclaimer: p?.disclaimer || { en: AI_DISCLAIMER_EN, ar: AI_DISCLAIMER_AR },
+          });
+        }
+
+        for (const logItem of Array.isArray(dbUser.analyses_log) ? dbUser.analyses_log : []) {
+          const logId = String(logItem?.id || '').trim();
+          if (!logId || historyMap.has(logId)) continue;
+          historyMap.set(logId, {
+            id: logId,
+            propertyTitle: String(logItem?.property || 'Property Analysis'),
+            city: String(logItem?.city || 'Unknown'),
+            country: '',
+            priceUSD: Number(logItem?.priceUSD ?? 0),
+            rentUSD: 0,
+            capRate: typeof logItem?.capRate === 'number' ? logItem.capRate : null,
+            noi: null,
+            cashOnCash: typeof logItem?.cashOnCash === 'number' ? logItem.cashOnCash : null,
+            irr5Yr: null,
+            dscr: null,
+            monthlyCashflowUSD: null,
+            createdAt: String(logItem?.timestamp || new Date().toISOString()),
+            inputs: null,
+            results: null,
+            aiAnalysis: null,
+            marketData: null,
+            disclaimer: { en: AI_DISCLAIMER_EN, ar: AI_DISCLAIMER_AR },
+          });
+        }
+
+        for (const savedItem of Array.isArray(dbUser.saved_analyses) ? dbUser.saved_analyses : []) {
+          const savedId = String(savedItem?.id || '').trim();
+          if (!savedId || historyMap.has(savedId)) continue;
+          const createdIso = savedItem?.date
+            ? new Date(Number(savedItem.date)).toISOString()
+            : new Date().toISOString();
+          historyMap.set(savedId, {
+            id: savedId,
+            propertyTitle: String(savedItem?.property || 'Saved Property'),
+            city: String(savedItem?.city || 'Unknown'),
+            country: String(savedItem?.country || ''),
+            priceUSD: Number(savedItem?.price ?? 0),
+            rentUSD: Number(savedItem?.rent ?? 0),
+            capRate: typeof savedItem?.capRate === 'number' ? savedItem.capRate : null,
+            noi: typeof savedItem?.noi === 'number' ? savedItem.noi : null,
+            cashOnCash: typeof savedItem?.cashOnCash === 'number' ? savedItem.cashOnCash : null,
+            irr5Yr: typeof savedItem?.irr === 'number' ? savedItem.irr : null,
+            dscr: savedItem?.dscr ?? null,
+            monthlyCashflowUSD: typeof savedItem?.monthlyCashflow === 'number' ? savedItem.monthlyCashflow : null,
+            createdAt: createdIso,
+            inputs: savedItem?.inputs || null,
+            results: null,
+            aiAnalysis: null,
+            marketData: null,
+            disclaimer: { en: AI_DISCLAIMER_EN, ar: AI_DISCLAIMER_AR },
+          });
+        }
+
+        const analysesHistory = Array.from(historyMap.values())
+          .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
+          .slice(0, 20);
 
         const quotaEnvelope = {
           extra_credits: lockState.creditsBalance,
@@ -5973,6 +6326,7 @@ export default async function handler(req: any, res: any) {
           plan_analyses_left: lockState.planAnalysesLeft,
           plan_status: lockState.status,
           package_expired: lockState.packageExpired,
+          expired_from_plan: dbUser.expired_from_plan || null,
           credits_only_mode: lockState.creditsOnlyMode,
           purchase_date: isFreePlan ? null : dbUser.license_start,
           expiry_date: effectiveExpiryMs,
@@ -6050,6 +6404,7 @@ export default async function handler(req: any, res: any) {
           saved_limit: maxSaved,
           saved_count: savedCount,
           saved_analyses: dbUser.saved_analyses,
+          analyses_history: analysesHistory,
           portfolio_assets: dbUser.portfolio_assets || [],
           last_results: lastResults,
           api_key: maskedApiKey,
@@ -14724,6 +15079,9 @@ Return JSON with:
             'adminActivatePlan',
             'adminDeactivatePlan',
             'adminGetAuditLog',
+            'submitFeedback',
+            'adminGetFeedback',
+            'adminGetGrowth',
           ],
         });
     }
