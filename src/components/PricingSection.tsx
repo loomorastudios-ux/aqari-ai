@@ -14,11 +14,8 @@ import {
 import { formatPrice } from '../utils/formatters';
 import {
   getPaddleEnvironment,
-  getCreditPackDisabledTooltip,
   formatPaddleDateMMDDYYYY,
   openPaddleCheckout,
-  openPaddleCreditPackCheckout,
-  CreditPackId,
   PADDLE_PRO_SUCCESS_MESSAGE,
 } from '../utils/paddleClient';
 import {
@@ -68,7 +65,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
 }) => {
   const [livePricing, setLivePricing] = useState<PricingPublicPayload | null>(externalPricing || null);
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
-  const [buyingPackId, setBuyingPackId] = useState<string | null>(null);
+  const [lastFailedPlan, setLastFailedPlan] = useState<'starter' | 'pro' | 'enterprise' | 'institutional' | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [refundAccepted, setRefundAccepted] = useState<boolean>(false);
@@ -126,9 +123,11 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     };
   }, []);
 
-  const showError = (msg: string) => {
+  const showError = (msg: string, keepOpen = false) => {
     setErrorToast(msg);
-    setTimeout(() => setErrorToast(null), 6500);
+    if (!keepOpen) {
+      setTimeout(() => setErrorToast(null), 6500);
+    }
   };
 
   const showSuccess = (msg: string) => {
@@ -153,6 +152,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     }
 
     if (hasActivePaidPlan && currentPlanKey === planId) {
+      setLastFailedPlan(null);
       showError(
         `You already own ${getShortPlanLabel(planId)} until ${activeUntilMMDD || 'expiry'}. You can buy a different plan to switch, or wait until expiry.`
       );
@@ -160,6 +160,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     }
 
     if (!refundAccepted) {
+      setLastFailedPlan(null);
       setHighlightPolicy(true);
       showError('Please agree to the "7-Day Refund & Issue Policy" checkbox below before checkout.');
       setTimeout(() => setHighlightPolicy(false), 3000);
@@ -168,6 +169,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
 
     const acceptedAt = new Date().toISOString();
     setLoadingPlan(planId);
+    setLastFailedPlan(null);
     setErrorToast(null);
     setSuccessToast(null);
 
@@ -179,12 +181,18 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         refundAcceptedAt: acceptedAt,
         onVerified: (verifyData) => {
           setLoadingPlan(null);
+          setLastFailedPlan(null);
           showSuccess(verifyData?.message || PADDLE_PRO_SUCCESS_MESSAGE);
         },
         onError: (msg) => {
           console.error('[Paddle] Checkout failed in PricingSection:', msg);
           setLoadingPlan(null);
-          showError(msg);
+          setLastFailedPlan(planId);
+          const safeMsg =
+            !msg || /http\s*\d{3}/i.test(msg)
+              ? 'Checkout unavailable, please try again in 1 minute'
+              : msg;
+          showError(safeMsg, true);
         },
         onClose: () => {
           setLoadingPlan(null);
@@ -192,8 +200,14 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       });
     } catch (err: any) {
       console.error('[Paddle] Checkout exception in PricingSection:', err);
-      showError(err?.message || 'Checkout is temporarily unavailable. Please try again.');
       setLoadingPlan(null);
+      setLastFailedPlan(planId);
+      const rawMsg = String(err?.message || '');
+      const safeMsg =
+        !rawMsg || /http\s*\d{3}/i.test(rawMsg)
+          ? 'Checkout unavailable, please try again in 1 minute'
+          : rawMsg;
+      showError(safeMsg, true);
     }
   };
 
@@ -215,42 +229,6 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     }
 
     await handlePayPaddle(planId);
-  };
-
-  const handleBuyCreditPack = async (packId: CreditPackId) => {
-    if (!user) {
-      onOpenAuth();
-      return;
-    }
-    setBuyingPackId(packId);
-    setErrorToast(null);
-    setSuccessToast(null);
-    try {
-      await openPaddleCreditPackCheckout({
-        packId,
-        email: user.email,
-        userId: user.id || user.googleId,
-        refundAcceptedAt: new Date().toISOString(),
-        onVerified: (data) => {
-          setBuyingPackId(null);
-          showSuccess(
-            data?.message || `Added extra AI credits. Current balance: ${data?.analyses_left ?? ''} credits.`
-          );
-        },
-        onError: (msg) => {
-          console.error('[Paddle] Credit pack checkout failed in PricingSection:', msg);
-          setBuyingPackId(null);
-          showError(msg);
-        },
-        onClose: () => {
-          setBuyingPackId(null);
-        },
-      });
-    } catch (err: any) {
-      console.error('[Paddle] Credit pack checkout exception in PricingSection:', err);
-      setBuyingPackId(null);
-      showError(err?.message || 'Unable to launch Paddle Checkout for credit pack.');
-    }
   };
 
   const handleSubmitEnterpriseInquiry = async (e: React.FormEvent) => {
@@ -472,12 +450,33 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       )}
 
       {errorToast && (
-        <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 p-4 rounded-xl bg-rose-950/95 border border-rose-500 text-white text-xs font-mono flex items-center gap-3 shadow-2xl animate-in slide-in-from-bottom-4 duration-200 sm:max-w-md">
+        <div
+          role="alert"
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 p-4 rounded-xl bg-rose-950/95 border border-rose-500 text-white text-xs font-mono flex items-center gap-3 shadow-2xl animate-in slide-in-from-bottom-4 duration-200 sm:max-w-md"
+        >
           <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
           <span className="flex-1">{errorToast}</span>
+          {lastFailedPlan && (
+            <button
+              type="button"
+              onClick={() => {
+                const retryTarget = lastFailedPlan;
+                setErrorToast(null);
+                void handlePayPaddle(retryTarget);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs min-h-[44px] flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
           <button
-            onClick={() => setErrorToast(null)}
-            className="text-zinc-400 hover:text-white ml-2 text-sm font-bold min-h-[44px] min-w-[44px] flex items-center justify-center"
+            type="button"
+            onClick={() => {
+              setErrorToast(null);
+              setLastFailedPlan(null);
+            }}
+            aria-label="Dismiss error"
+            className="text-zinc-400 hover:text-white ml-1 text-sm font-bold min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
           >
             ×
           </button>
@@ -711,42 +710,26 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
-            {EXTRA_CREDIT_PACKS.map((pack) => {
-              const isBuying = buyingPackId === pack.id;
-              const isPackAvailable = Boolean(
-                livePricing?.availableCreditPacks?.[pack.id as CreditPackId] ?? false
-              );
-              const disabledTooltip = getCreditPackDisabledTooltip(pack.id as CreditPackId);
-              return (
-                <button
-                  key={pack.id}
-                  type="button"
-                  disabled={isBuying || !isPackAvailable}
-                  title={!isPackAvailable ? disabledTooltip : `One-time Paddle Checkout (${pack.label})`}
-                  onClick={() => handleBuyCreditPack(pack.id as CreditPackId)}
-                  className={`w-full min-h-[44px] p-3.5 rounded-xl border text-left transition group ${
-                    isPackAvailable
-                      ? 'bg-black/50 hover:bg-[#D4AF37]/15 border-white/10 hover:border-[#D4AF37]/60 cursor-pointer'
-                      : 'bg-black/30 border-white/5 opacity-60 cursor-not-allowed'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono font-black text-white">{pack.label}</span>
-                    <span className="text-sm font-mono font-black text-[#D4AF37]">
-                      {formatPrice(pack.priceUSD, currentCurrency)}
-                    </span>
-                  </div>
-                  <div className="text-[10px] font-mono text-zinc-400 mt-1 group-hover:text-zinc-200 flex items-center justify-between gap-2">
-                    <span>
-                      {isPackAvailable
-                        ? pack.badge || 'One-time Paddle checkout • Never expires'
-                        : disabledTooltip}
-                    </span>
-                    {isBuying ? <Loader2 className="w-3 h-3 animate-spin shrink-0" /> : <ArrowRight className="w-3 h-3 shrink-0" />}
-                  </div>
-                </button>
-              );
-            })}
+            {EXTRA_CREDIT_PACKS.map((pack) => (
+              <button
+                key={pack.id}
+                type="button"
+                disabled
+                aria-disabled="true"
+                title="Coming Soon"
+                className="w-full min-h-[44px] p-3.5 rounded-xl border border-zinc-700/70 bg-zinc-900/75 text-zinc-500 text-left opacity-70 cursor-not-allowed pointer-events-none select-none"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-black text-zinc-400">{pack.label}</span>
+                  <span className="text-sm font-mono font-black text-zinc-500">
+                    {formatPrice(pack.priceUSD, currentCurrency)}
+                  </span>
+                </div>
+                <div className="text-[11px] font-mono font-bold text-zinc-500 mt-1.5 flex items-center justify-between gap-2">
+                  <span>Coming Soon</span>
+                </div>
+              </button>
+            ))}
           </div>
         </div>
       </div>

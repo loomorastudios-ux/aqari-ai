@@ -7080,7 +7080,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               {license.planKey === 'free' && (
                 <div className="p-4 rounded-2xl bg-amber-950/30 border border-[#D4AF37]/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                   <div className="text-xs font-mono text-zinc-200">
-                    <strong className="text-[#D4AF37]">FREE Tier Preview:</strong> Deal Finder returns up to 2 sample ranked deals. Upgrade to STARTER ($75) or PROFESSIONAL ($199) for full 5-deal scans.
+                    <strong className="text-[#D4AF37]">FREE Tier Preview:</strong> Deal Finder returns up to 2 sample ranked deals. Upgrade to STARTER ($79) or PROFESSIONAL ($199) for full 5-deal scans.
                   </div>
                   <button
                     type="button"

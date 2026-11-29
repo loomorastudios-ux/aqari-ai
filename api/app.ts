@@ -108,7 +108,7 @@ import {
 // =========================================================================
 
 const PLANS = {
-  STARTER: { price: 75, analyses: 30, name: 'STARTER' },
+  STARTER: { price: 79, analyses: 30, name: 'STARTER' },
   PROFESSIONAL: { price: 199, analyses: 100, name: 'PROFESSIONAL' },
   SOVEREIGN: { price: 599, analyses: 300, name: 'SOVEREIGN' },
   ENTERPRISE: { price: 1499, analyses: 0, name: 'ENTERPRISE' },
@@ -301,7 +301,7 @@ const EXTRA_CREDIT_PACKS = [
   },
 ] as const;
 
-const PRICING_SCHEMA_VERSION = 5;
+const PRICING_SCHEMA_VERSION = 6;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_LAUNCH_END_DATE_MS = new Date('2026-11-28T23:59:59Z').getTime();
 const DEFAULT_LAUNCH_BADGE = 'LAUNCH OFFER - First 30 institutional seats';
@@ -2007,11 +2007,11 @@ async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
     plans: plansList,
     plansMap,
     availableCreditPacks: {
-      pack_25: Boolean(serverCatalog.packs.pack_25.priceId),
-      pack_100: Boolean(serverCatalog.packs.pack_100.priceId),
-      pack_500: Boolean(serverCatalog.packs.pack_500.priceId),
+      pack_25: false,
+      pack_100: false,
+      pack_500: false,
     },
-    institutionalCheckoutAvailable: Boolean(serverCatalog.plans.institutional.priceId),
+    institutionalCheckoutAvailable: false,
   };
 }
 
@@ -10401,15 +10401,6 @@ export default async function handler(req: any, res: any) {
             });
           }
 
-          const creds = validatePaddleServerCredentials();
-          if (!creds.ok) {
-            console.error('CHECKOUT_ERROR', creds.error);
-            return res.status(creds.status).json({
-              success: false,
-              error: publicError('Payment configuration error', creds.error),
-            });
-          }
-
           const rawPlanInput = body.plan !== undefined && body.plan !== null ? String(body.plan).trim() : '';
           const rawPackInput =
             body.packId !== undefined && body.packId !== null
@@ -10424,10 +10415,44 @@ export default async function handler(req: any, res: any) {
               ? String(body.price_id).trim()
               : '';
 
-          if (!rawPlanInput && !rawPackInput) {
+          // Extra Credit Packs are Coming Soon and disabled for checkout until Phase 17
+          if (rawPackInput) {
             return res.status(400).json({
               success: false,
-              error: 'Missing required plan or packId.',
+              error: 'Extra credit packs are coming soon.',
+              code: 'CREDIT_PACKS_DISABLED',
+            });
+          }
+
+          if (!rawPlanInput) {
+            return res.status(400).json({
+              success: false,
+              error: 'Missing required plan.',
+              code: 'INVALID_PLAN',
+            });
+          }
+
+          const allowlistedPlan = parseAllowlistedCheckoutPlan(rawPlanInput);
+          if (
+            !allowlistedPlan ||
+            (allowlistedPlan !== 'starter' &&
+              allowlistedPlan !== 'pro' &&
+              allowlistedPlan !== 'enterprise')
+          ) {
+            return res.status(400).json({
+              success: false,
+              error: `Invalid plan '${rawPlanInput}'. Allowed checkout plans: STARTER, PROFESSIONAL, SOVEREIGN.`,
+              code: 'INVALID_PLAN',
+            });
+          }
+
+          const creds = validatePaddleServerCredentials();
+          if (!creds.ok) {
+            console.error('[createCheckout] Paddle config error:', creds.error);
+            return res.status(400).json({
+              success: false,
+              error: creds.error,
+              code: 'CHECKOUT_FAILED',
             });
           }
 
@@ -10437,82 +10462,47 @@ export default async function handler(req: any, res: any) {
           const pricing = await getPricingPublicPayload();
           const isLaunchPrice = Boolean(pricing.launchDiscountActive);
 
-          let isCreditPack = false;
-          let resolvedPack: (typeof EXTRA_CREDIT_PACKS)[number] | undefined;
-          let validPlan: 'starter' | 'pro' | 'enterprise' | 'institutional' = 'pro';
-          let resolvedPriceId = '';
-          let activePriceUSD = 0;
-          let originalPrice = 0;
-          let launchPrice = 0;
-
-          if (rawPackInput) {
-            const allowlistedPack = parseAllowlistedCreditPack(rawPackInput);
-            if (!allowlistedPack) {
-              return res.status(400).json({
-                success: false,
-                error: 'Invalid Paddle config: Price ID (unknown credit pack)',
-              });
-            }
-            isCreditPack = true;
-            resolvedPack = EXTRA_CREDIT_PACKS.find((p) => p.id === allowlistedPack)!;
-            resolvedPriceId = serverCatalog.packs[allowlistedPack].priceId;
-            if (!resolvedPriceId || !resolvedPriceId.startsWith('pri_')) {
-              return res.status(400).json({
-                success: false,
-                error: publicError('Payment configuration error', `Missing Paddle config: Price ID (${allowlistedPack})`),
-              });
-            }
-            if (requestedPriceId && requestedPriceId !== resolvedPriceId) {
-              return res.status(400).json({
-                success: false,
-                error: 'Invalid Paddle config: Price ID not in allowed list',
-              });
-            }
-            activePriceUSD = resolvedPack.priceUSD;
-            originalPrice = resolvedPack.priceUSD;
-            launchPrice = resolvedPack.priceUSD;
-          } else {
-            const allowlistedPlan = parseAllowlistedCheckoutPlan(rawPlanInput);
-            if (!allowlistedPlan) {
-              return res.status(400).json({
-                success: false,
-                error: `Invalid plan '${rawPlanInput}'. Allowed checkout plans: starter, pro, sovereign, enterprise.`,
-              });
-            }
-            validPlan = allowlistedPlan;
-            resolvedPriceId = serverCatalog.plans[validPlan].priceId;
-            if (!resolvedPriceId || !resolvedPriceId.startsWith('pri_')) {
-              return res.status(400).json({
-                success: false,
-                error: publicError('Payment configuration error', `Missing Paddle config: Price ID (${validPlan})`),
-              });
-            }
-            if (requestedPriceId && requestedPriceId !== resolvedPriceId) {
-              return res.status(400).json({
-                success: false,
-                error: 'Invalid Paddle config: Price ID not in allowed list',
-              });
-            }
-            const planPricing = findPlanPricing(pricing, validPlan)!;
-            originalPrice = planPricing.originalPrice;
-            launchPrice = planPricing.launchPrice;
-            activePriceUSD = isLaunchPrice ? planPricing.launchPrice : planPricing.originalPrice;
+          const validPlan: 'starter' | 'pro' | 'enterprise' = allowlistedPlan;
+          const resolvedPriceId = serverCatalog.plans[validPlan].priceId;
+          if (!resolvedPriceId || !resolvedPriceId.startsWith('pri_')) {
+            console.error(`[createCheckout] Missing Paddle priceId for plan=${validPlan} sandbox=${creds.isSandbox}`);
+            return res.status(400).json({
+              success: false,
+              error: publicError('Checkout unavailable, please try again', `Missing Paddle config: Price ID (${validPlan})`),
+              code: 'CHECKOUT_FAILED',
+            });
+          }
+          if (requestedPriceId && requestedPriceId !== resolvedPriceId) {
+            return res.status(400).json({
+              success: false,
+              error: 'Invalid Paddle config: Price ID not in allowed list',
+              code: 'INVALID_PRICE_ID',
+            });
           }
 
-          if (!isCreditPack) {
-            const { user: hydratedDb } = await readUserFromDbStatus(email);
-            const existingUser = hydratedDb || (await getServerUserByEmail(email));
-            const ruleCheck = evaluatePlanPurchaseRule(existingUser, validPlan);
-            if (!ruleCheck.allowed) {
-              return res.status(400).json({
-                success: false,
-                blocked: true,
-                code: ruleCheck.code,
-                currentPlan: ruleCheck.previousPlan,
-                expiryDateFormatted: ruleCheck.untilDate || null,
-                error: ruleCheck.error,
-              });
-            }
+          const planPricing = findPlanPricing(pricing, validPlan) || {
+            originalPrice: PLAN_DEFINITIONS[validPlan].originalPrice,
+            launchPrice: PLAN_DEFINITIONS[validPlan].launchPrice,
+          };
+          const originalPrice = planPricing.originalPrice;
+          const launchPrice = planPricing.launchPrice;
+          const activePriceUSD = isLaunchPrice ? planPricing.launchPrice : planPricing.originalPrice;
+
+          const { user: hydratedDb } = await readUserFromDbStatus(email);
+          const existingUser = hydratedDb || (await getServerUserByEmail(email));
+          const ruleCheck = evaluatePlanPurchaseRule(existingUser, validPlan);
+          if (!ruleCheck.allowed) {
+            return res.status(400).json({
+              success: false,
+              blocked: true,
+              code: ruleCheck.code,
+              currentPlan: ruleCheck.previousPlan,
+              expiryDateFormatted: ruleCheck.untilDate || null,
+              error: ruleCheck.error,
+            });
+          }
+
+          try {
             await recordPendingCheckout({
               email,
               plan: validPlan,
@@ -10521,19 +10511,15 @@ export default async function handler(req: any, res: any) {
               testMode: creds.isSandbox,
               createdAt: Date.now(),
             });
+          } catch (pendingErr: any) {
+            console.error('[createCheckout] recordPendingCheckout warning:', pendingErr?.message || pendingErr);
           }
 
           // Server-bound custom data & quantity=1 (client price/amount/quantity strictly ignored)
-          const customData: Record<string, any> = isCreditPack
-            ? {
-                purchase_type: 'credit_pack',
-                packId: resolvedPack!.id,
-                credits: resolvedPack!.credits,
-              }
-            : {
-                purchase_type: 'plan',
-                plan: validPlan,
-              };
+          const customData: Record<string, any> = {
+            purchase_type: 'plan',
+            plan: validPlan,
+          };
 
           const txnRes = await createPaddleServerTransaction({
             priceId: resolvedPriceId,
@@ -10546,36 +10532,19 @@ export default async function handler(req: any, res: any) {
           });
 
           if (!txnRes.ok) {
-            if (txnRes.status === 401) {
-              return res.status(401).json({
-                success: false,
-                paddleStatus: 401,
-                paddleCode: txnRes.code || null,
-                ...(isProdRuntime() ? {} : { paddleError: txnRes.raw || null }),
-                error: publicError(
-                  'Payment provider authentication failed.',
-                  txnRes.detail || 'Paddle auth failed - check API key in Vercel'
-                ),
-              });
-            }
-            const friendlyError =
-              txnRes.code === 'transaction_default_checkout_url_not_set'
-                ? 'Checkout settings missing in Paddle, contact support loomorastudios@gmail.com'
-                : publicError(
-                    'Payment checkout unavailable. Please try again or contact support.',
-                    `Paddle checkout error (HTTP ${txnRes.status}): ${txnRes.detail}`
-                  );
-            return res.status(txnRes.status).json({
+            console.error(
+              `[createCheckout] Paddle API failed: status=${txnRes.status} code=${txnRes.code || 'none'} plan=${validPlan} detail=${txnRes.detail || ''}`
+            );
+            await logErrorAudit({
+              action: 'createCheckout',
+              userId,
+              error: `Paddle checkout failed (${txnRes.status}${txnRes.code ? `:${txnRes.code}` : ''})`,
+              ip: getClientIp(req),
+            }).catch(() => {});
+            return res.status(502).json({
               success: false,
-              paddleStatus: txnRes.status,
-              paddleCode: txnRes.code || null,
-              ...(isProdRuntime()
-                ? {}
-                : {
-                    paddleDetail: txnRes.detail,
-                    paddleError: txnRes.raw || null,
-                  }),
-              error: friendlyError,
+              error: 'Checkout unavailable, please try again',
+              code: 'CHECKOUT_FAILED',
             });
           }
 
@@ -10583,7 +10552,7 @@ export default async function handler(req: any, res: any) {
             success: true,
             provider: 'paddle',
             environment: creds.environment,
-            purchaseType: isCreditPack ? 'credit_pack' : 'plan',
+            purchaseType: 'plan',
             transactionId: txnRes.transactionId,
             checkoutUrl: txnRes.checkoutUrl,
             url: txnRes.checkoutUrl,
@@ -10592,7 +10561,7 @@ export default async function handler(req: any, res: any) {
             cancel_url: CANCEL_REDIRECT,
             testMode: creds.isSandbox,
             durationMs: Date.now() - startTime,
-            ...(isCreditPack ? { packId: resolvedPack!.id, credits: resolvedPack!.credits } : { plan: validPlan }),
+            plan: validPlan,
             activePriceUSD,
             originalPrice,
             launchPrice,
@@ -10600,23 +10569,19 @@ export default async function handler(req: any, res: any) {
             refundAcceptedAt,
           });
         } catch (error: any) {
-          if (error instanceof StorageUnavailableError || error?.name === 'StorageUnavailableError') {
-            return res.status(500).json({
-              success: false,
-              ok: false,
-              error: 'storage unavailable',
-            });
-          }
-          console.error('CHECKOUT_ERROR');
+          const isStorageErr =
+            error instanceof StorageUnavailableError || error?.name === 'StorageUnavailableError';
+          console.error('[createCheckout] error:', error?.name || 'Error', error?.message || '');
           await logErrorAudit({
             action: 'createCheckout',
             userId: null,
-            error: 'Checkout creation error',
+            error: isStorageErr ? 'Checkout storage unavailable' : 'Checkout creation error',
             ip: getClientIp(req),
-          });
-          return res.status(500).json({
+          }).catch(() => {});
+          return res.status(isStorageErr ? 503 : 502).json({
             success: false,
-            error: 'Something went wrong, please try again',
+            error: 'Checkout unavailable, please try again',
+            code: 'CHECKOUT_FAILED',
           });
         }
       }
@@ -14131,7 +14096,7 @@ Return JSON with:
           markets: isBasicMarket ? allMarkets.slice(0, 2) : allMarkets,
           generatedAt: new Date().toISOString(),
           disclaimer: isBasicMarket
-            ? 'FREE tier displays 2 basic market benchmarks. Upgrade to STARTER ($75 launch) for full Global Market Intelligence across all jurisdictions. Each indicator shows its authoritative source and date — not live exchange data.'
+            ? 'FREE tier displays 2 basic market benchmarks. Upgrade to STARTER ($79 launch) for full Global Market Intelligence across all jurisdictions. Each indicator shows its authoritative source and date — not live exchange data.'
             : 'Each indicator displays its authoritative source and verification date. Market data is indicative benchmark research, not live exchange telemetry; verify prior to capital allocation.',
         });
       }
@@ -14153,185 +14118,10 @@ Return JSON with:
             retryAfterSec: rl.retryAfterSec,
           });
         }
-        const packId = String(body.packId || body.pack_id || '').trim();
-        const pack = EXTRA_CREDIT_PACKS.find((p) => p.id === packId);
-        if (!pack) {
-          return res.status(400).json({
-            success: false,
-            error: 'Invalid credit pack. Choose pack_25 (+25 credits), pack_100 (+100 credits), or pack_500 (+500 credits).',
-            creditPacks: EXTRA_CREDIT_PACKS,
-          });
-        }
-
-        const rawOrderInput = String(body.transaction_id || body.transactionId || body.order_id || '').trim();
-        if (rawOrderInput) {
-          const orderCheck = validateSafeId(rawOrderInput, 'transaction_id');
-          if (!orderCheck.ok) {
-            return res.status(400).json({ success: false, error: orderCheck.error, code: 'INVALID_INPUTS' });
-          }
-        }
-        const rawOrderId = normalizeOrderId(rawOrderInput);
-        const paddleApiKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
-        const paddleEnv = resolvePaddleEnvironment();
-
-        if (!paddleApiKey) {
-          console.error('[Paddle BuyCredits] Missing required environment variable: PADDLE_API_KEY');
-          return res.status(500).json({
-            success: false,
-            error: publicError('Payment provider configuration error.', 'Missing required server environment variable: PADDLE_API_KEY.'),
-          });
-        }
-
-        if (!paddleEnv.configured || !paddleEnv.baseUrl) {
-          console.error(
-            '[Paddle BuyCredits] Missing or invalid environment variable: PADDLE_ENVIRONMENT (expected "live" or "sandbox").'
-          );
-          return res.status(500).json({
-            success: false,
-            error: publicError('Payment provider configuration error.', 'Missing required server environment variable: PADDLE_ENVIRONMENT.'),
-          });
-        }
-
-        if (!rawOrderId) {
-          return res.status(402).json({
-            success: false,
-            requiresPayment: true,
-            code: 'PAYMENT_REQUIRED_FOR_CREDITS',
-            pack,
-            error: `Extra credit pack (${pack.label}, $${pack.priceUSD}) must be purchased through one-time Paddle Checkout.`,
-          });
-        }
-
-        const used = await getUsedOrderFromDb(rawOrderId);
-        if (used) {
-          if (normalizeEmail(used.login_email) !== email) {
-            return res.status(403).json({
-              success: false,
-              error: 'This transaction ID has already been redeemed by another account.',
-            });
-          }
-          const existingUser =
-            (await getUserFromDb(email)) || (await getOrCreateServerUser(email));
-          const existingLic = await computeServerLicenseStatus(existingUser);
-          return res.status(200).json({
-            success: true,
-            alreadyApplied: true,
-            pack,
-            analyses_left: existingLic.analysesLeft,
-            analyses_total: existingLic.analysesLimit,
-            extra_credits: existingUser.extra_credits || 0,
-          });
-        }
-
-        if (!rawOrderId.startsWith('txn_')) {
-          return res.status(400).json({
-            success: false,
-            error: 'Valid Paddle transaction_id (txn_...) is required.',
-          });
-        }
-
-        try {
-          const pRes = await fetch(`${paddleEnv.baseUrl}/transactions/${encodeURIComponent(rawOrderId)}`, {
-            headers: {
-              Authorization: `Bearer ${paddleApiKey}`,
-              Accept: 'application/json',
-            },
-          });
-          const pJson: any = await pRes.json().catch(() => null);
-          const txnData = pJson?.data;
-          const pStatus = String(txnData?.status || '').toLowerCase();
-          if (!pRes.ok || (pStatus !== 'completed' && pStatus !== 'paid' && pStatus !== 'billed')) {
-            return res.status(400).json({
-              success: false,
-              error: `Paddle transaction ${rawOrderId} is not completed/paid (status: ${pStatus || pRes.status}).`,
-            });
-          }
-          const txnOwnerEmail = normalizeEmail(
-            txnData?.custom_data?.login_email || txnData?.custom_data?.email || ''
-          );
-          if (txnOwnerEmail && txnOwnerEmail !== email) {
-            return res.status(403).json({
-              success: false,
-              error: 'This transaction belongs to another account.',
-            });
-          }
-          const prices = resolvePaddleConfiguredPrices(paddleEnv.isSandbox);
-          const firstItem = Array.isArray(txnData?.items) ? txnData.items[0] : null;
-          const itemPriceId = String(firstItem?.price?.id || firstItem?.price_id || '').trim();
-          const itemProductName = String(
-            firstItem?.price?.name || firstItem?.product?.name || firstItem?.price?.description || ''
-          ).trim();
-          const rawTotalField =
-            txnData?.details?.totals?.grand_total ??
-            txnData?.details?.totals?.total ??
-            txnData?.details?.totals?.subtotal ??
-            0;
-          const verifiedAmt = parsePaddleAmountUSD(rawTotalField, 0);
-          const matchedPackFromTxn = resolveCreditPackMatch({
-            itemPriceId,
-            customPackId: String(txnData?.custom_data?.packId || txnData?.custom_data?.pack_id || '').trim(),
-            purchaseType: String(txnData?.custom_data?.purchase_type || '').trim(),
-            productName: itemProductName,
-            amountUSD: verifiedAmt,
-            prices,
-          });
-          if (!matchedPackFromTxn || matchedPackFromTxn.id !== pack.id) {
-            return res.status(400).json({
-              success: false,
-              error: `Paddle transaction ${rawOrderId} does not match credit pack ${pack.id}.`,
-            });
-          }
-        } catch {
-          return res.status(502).json({
-            success: false,
-            error: 'Unable to verify payment transaction. Please retry.',
-          });
-        }
-
-        let updatedUser: ServerUserRecord;
-        try {
-          updatedUser = await applyCreditPackToUser({
-            email,
-            pack,
-            orderId: rawOrderId,
-            isTestMode: paddleEnv.isSandbox,
-          });
-        } catch (packErr: any) {
-          if (packErr?.statusCode === 403) {
-            return res.status(403).json({ success: false, error: packErr.message });
-          }
-          throw packErr;
-        }
-        if (!(updatedUser as any)._duplicateOrder) {
-          await logAdminAction({
-            adminEmail: 'paddle-buy-credits',
-            targetEmail: email,
-            action: 'PAYMENT_COMPLETED',
-            details: {
-              transactionId: rawOrderId,
-              purchaseType: 'credit_pack',
-              packId: pack.id,
-              creditsAdded: pack.credits,
-              amount: pack.priceUSD,
-            },
-            ip: getClientIp(req),
-          }).catch(() => {});
-        }
-        const nextLicense = await computeServerLicenseStatus(updatedUser);
-
-        return res.status(200).json({
-          success: true,
-          alreadyApplied: Boolean((updatedUser as any)._duplicateOrder),
-          message: (updatedUser as any)._duplicateOrder
-            ? 'Credits already applied for this transaction.'
-            : `Added +${pack.credits} non-expiring AI credits (${pack.label}) to your balance.`,
-          pack,
-          transaction_id: rawOrderId,
-          analyses_left: nextLicense.analysesLeft,
-          analyses_used: nextLicense.analysesUsed,
-          analyses_total: nextLicense.analysesLimit,
-          extra_credits: updatedUser.extra_credits || pack.credits,
-          license: nextLicense,
+        return res.status(400).json({
+          success: false,
+          error: 'Extra credit packs are coming soon.',
+          code: 'CREDIT_PACKS_DISABLED',
         });
       }
 

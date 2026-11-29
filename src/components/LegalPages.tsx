@@ -199,7 +199,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   5. How to Cancel: Settings &gt; LICENSE &amp; CANCELLATION. If eligible, Cancel button enabled. If not eligible, automatically locked with reason.
                 </p>
                 <p>
-                  6. What Happens After Cancellation: 30-day paid plan is deactivated, non-expiring purchased Extra Credits remain intact if applicable, and refund ($75 / $199 / $599) is issued to original payment method via Paddle in 5-10 business days.
+                  6. What Happens After Cancellation: 30-day paid plan is deactivated, non-expiring purchased Extra Credits remain intact if applicable, and refund ($79 / $199 / $599) is issued to original payment method via Paddle in 5-10 business days.
                 </p>
                 <p>
                   7. No Partial Refunds for unused days or unused analyses. All plans are one-time 30-day purchases with no auto-renew. By purchasing, you agree to this policy.

@@ -90,7 +90,7 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 
 ## 3. Paddle Sandbox → Live Cutover Checklist
 
-1. Create Live Products & Prices in Paddle Live Dashboard matching exact server-enforced amounts (`STARTER`: `$75` launch / `$129` regular, `PROFESSIONAL`: `$199` launch / `$349` regular, `SOVEREIGN`: `$599` launch / `$999` regular, `ENTERPRISE`: `$1499` launch / `$2499` regular, plus Credit Packs `+25`: `$19`, `+100`: `$59`, `+500`: `$249`).
+1. Create Live Products & Prices in Paddle Live Dashboard matching exact server-enforced amounts (`STARTER`: `$79` launch / `$129` regular, `PROFESSIONAL`: `$199` launch / `$349` regular, `SOVEREIGN`: `$599` launch / `$999` regular, `ENTERPRISE`: `$1499` launch / `$2499` regular; Extra Credit Packs `+25`/`+100`/`+500` remain Coming Soon / disabled until Phase 17).
    - **CRITICAL:** Set ALL `PADDLE_PRICE_*` environment variables (`PADDLE_PRICE_STARTER`, `PADDLE_PRICE_PRO`, `PADDLE_PRICE_SOVEREIGN`, `PADDLE_PRICE_ENTERPRISE`, `PADDLE_PRICE_CREDIT_25`, `PADDLE_PRICE_CREDIT_100`, `PADDLE_PRICE_CREDIT_500`) in Vercel **Production** with Live `pri_...` IDs so `lib/paddle.ts` does NOT fall back to hardcoded `pri_01m7tg*` IDs (`lib/paddle.ts:113,124,135`).
 2. Configure Live Webhook destination in Paddle Live Dashboard:
    - URL: `https://aqari-ai-rho.vercel.app/api/app?action=paddleWebhook`
@@ -175,7 +175,7 @@ Set these in **Vercel Project Settings → Environment Variables** with exact sc
 - **5-Second Clarity + Sample Analysis (No Login Required)**: Landing hero area clearly explains Aqari underwriting + one-time 30-day pricing and exposes **"View Sample Analysis"** displaying static Muscat benchmark metrics (`$120,000` price, `$9,600/yr` rent) computed directly via `lib/underwriting.ts`, sample AI summary, read-only Sample PDF preview, and **"Sample - Not real investment advice"** label.
 - **3-Step Onboarding Strip (`Step 1 of 3`)**: Interactive progress guide (`1. Enter property` -> `2. Review calculated metrics` -> `3. AI summary + PDF`) with zero popups or tutorial videos.
 - **New-User Empty State (0 Analyses)**: Logged-in users with 0 analyses see **"Start your first analysis"** + editable example city quick-fill buttons (**Muscat**, **Dubai**, **Riyadh**) that never auto-run or deduct credits.
-- **Landing Trust & FAQ**: **"What you get"** section and **6-question FAQ** align accurately with real one-time 30-day pricing (`$75 / $199 / $599` launch), 7-day 0-analysis refund policy, private user scoping, and non-advice disclaimers; footer preserves PWA Install button and contact `loomorastudios@gmail.com`.
+- **Landing Trust & FAQ**: **"What you get"** section and **6-question FAQ** align accurately with real one-time 30-day pricing (`$79 / $199 / $599` launch), 7-day 0-analysis refund policy, private user scoping, and non-advice disclaimers; footer preserves PWA Install button and contact `loomorastudios@gmail.com`.
 
 ---
 

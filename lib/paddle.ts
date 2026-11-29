@@ -480,27 +480,41 @@ export async function createPaddleServerTransaction(params: {
   | { ok: true; transactionId: string; checkoutUrl: string }
   | { ok: false; status: number; code?: string | null; detail?: string; raw?: any }
 > {
-  const paddleTxnRes = await fetch(`${params.baseUrl}/transactions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${params.apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      // SECURITY: Quantity is hardcoded to 1 on server; customer & customData bound server-side
-      items: [{ price_id: params.priceId, quantity: 1 }],
-      custom_data: {
-        ...params.customData,
-        email: params.email,
-        login_email: params.email,
-        userId: params.userId,
-        quantity: 1,
+  let paddleTxnRes: Response;
+  let paddleRawText = '';
+  try {
+    paddleTxnRes = await fetch(`${params.baseUrl}/transactions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
       },
-    }),
-  });
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(15000)
+        : undefined,
+      body: JSON.stringify({
+        // SECURITY: Quantity is hardcoded to 1 on server; customer & customData bound server-side
+        items: [{ price_id: params.priceId, quantity: 1 }],
+        custom_data: {
+          ...params.customData,
+          email: params.email,
+          login_email: params.email,
+          userId: params.userId,
+          quantity: 1,
+        },
+      }),
+    });
+    paddleRawText = await paddleTxnRes.text();
+  } catch (networkErr: any) {
+    return {
+      ok: false,
+      status: 502,
+      code: 'PADDLE_NETWORK_ERROR',
+      detail: String(networkErr?.message || 'Unable to reach Paddle API'),
+    };
+  }
 
-  const paddleRawText = await paddleTxnRes.text();
   let paddleTxnJson: any = null;
   try {
     paddleTxnJson = paddleRawText ? JSON.parse(paddleRawText) : null;

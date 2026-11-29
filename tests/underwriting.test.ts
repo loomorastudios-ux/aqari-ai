@@ -1510,9 +1510,9 @@ test('Backend Paddle endpoints fail closed without test-key fallback when env va
     headers: { cookie: buyerCookie },
     body: { packId: 'pack_25' },
   });
-  assert.equal(buyCreditsRes.statusCode, 500);
+  assert.equal(buyCreditsRes.statusCode, 400);
   assert.equal(buyCreditsRes.data.success, false);
-  assert.match(String(buyCreditsRes.data.error), /PADDLE_API_KEY/);
+  assert.equal(buyCreditsRes.data.code, 'CREDIT_PACKS_DISABLED');
 });
 
 test('Frontend paddleClient reads VITE_ then NEXT_PUBLIC_ variables and defaults environment to live', async (t) => {
@@ -2097,17 +2097,13 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
     return prevFetch(url, opts);
   }) as typeof fetch;
 
-  const sevenItems: Array<{ body: Record<string, any>; expectedPriceId: string }> = [
+  const allowedPlans: Array<{ body: Record<string, any>; expectedPriceId: string }> = [
     { body: { plan: 'starter' }, expectedPriceId: 'pri_live_starter_75' },
     { body: { plan: 'pro' }, expectedPriceId: 'pri_live_pro_199' },
     { body: { plan: 'enterprise' }, expectedPriceId: 'pri_live_sov_599' },
-    { body: { plan: 'institutional' }, expectedPriceId: 'pri_live_ent_1499' },
-    { body: { packId: 'pack_25' }, expectedPriceId: 'pri_live_c25_19' },
-    { body: { packId: 'pack_100' }, expectedPriceId: 'pri_live_c100_59' },
-    { body: { packId: 'pack_500' }, expectedPriceId: 'pri_live_c500_249' },
   ];
 
-  for (const item of sevenItems) {
+  for (const item of allowedPlans) {
     const res = await invokeApi({
       action: 'checkout',
       method: 'POST',
@@ -2125,7 +2121,19 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
     assert.equal(res.data.url, res.data.checkoutUrl);
   }
 
-  // Paddle 401 returns clean 401 JSON message + exact paddleStatus & paddleError
+  // Disabled Extra Credit Packs and non-allowlisted plans return clean 400 (never 500)
+  for (const blockedBody of [{ packId: 'pack_25' }, { packId: 'pack_100' }, { packId: 'pack_500' }, { plan: 'institutional' }]) {
+    const blockedRes = await invokeApi({
+      action: 'checkout',
+      method: 'POST',
+      headers: { cookie: checkoutBuyerCookie },
+      body: blockedBody,
+    });
+    assert.equal(blockedRes.statusCode, 400);
+    assert.equal(blockedRes.data.success, false);
+  }
+
+  // Paddle API failure (401 / 500 / network throw) NEVER returns 500 or stack trace -> clean CHECKOUT_FAILED
   simulate401 = true;
   const authFailRes = await invokeApi({
     action: 'checkout',
@@ -2133,12 +2141,32 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
     headers: { cookie: checkoutBuyerCookie },
     body: { plan: 'pro' },
   });
-  assert.equal(authFailRes.statusCode, 401);
+  assert.notEqual(authFailRes.statusCode, 500);
+  assert.equal(authFailRes.statusCode, 502);
   assert.equal(authFailRes.data.success, false);
-  assert.equal(authFailRes.data.paddleStatus, 401);
-  assert.equal(authFailRes.data.paddleCode, 'authentication_malformed');
-  assert.ok(authFailRes.data.paddleError);
-  assert.equal(authFailRes.data.error, 'Paddle auth failed - check API key in Vercel');
+  assert.equal(authFailRes.data.code, 'CHECKOUT_FAILED');
+  assert.equal(authFailRes.data.error, 'Checkout unavailable, please try again');
+  simulate401 = false;
+
+  globalThis.fetch = (async (url: any, opts?: any) => {
+    if (String(url).includes('api.paddle.com/transactions')) {
+      throw new Error('ECONNREFUSED upstream simulated failure');
+    }
+    return prevFetch(url, opts);
+  }) as typeof fetch;
+
+  const netFailRes = await invokeApi({
+    action: 'checkout',
+    method: 'POST',
+    headers: { cookie: checkoutBuyerCookie },
+    body: { plan: 'starter' },
+  });
+  assert.notEqual(netFailRes.statusCode, 500);
+  assert.equal(netFailRes.statusCode, 502);
+  assert.equal(netFailRes.data.success, false);
+  assert.equal(netFailRes.data.code, 'CHECKOUT_FAILED');
+  assert.equal(netFailRes.data.error, 'Checkout unavailable, please try again');
+  assert.equal(JSON.stringify(netFailRes.data).includes('ECONNREFUSED'), false);
 });
 
 test('Local /assets JSON files replace raw.githubusercontent.com, SafeChartContainer guards 0x0, and index.html prevents default on beforeinstallprompt', async () => {
@@ -2149,7 +2177,7 @@ test('Local /assets JSON files replace raw.githubusercontent.com, SafeChartConta
   const marketRaw = fs.readFileSync(path.resolve('public/assets/market.json'), 'utf8');
   const configJson = JSON.parse(configRaw);
   const marketJson = JSON.parse(marketRaw);
-  assert.equal(configJson.prices?.starter, 75);
+  assert.equal(configJson.prices?.starter, 79);
   assert.equal(configJson.prices?.pro, 199);
   assert.equal(configJson.prices?.enterprise, 599);
   assert.equal(configJson.prices?.institutional, 1499);
@@ -2502,7 +2530,7 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   assert.equal(blockedWh.data.blocked, true);
   assert.equal(blockedWh.data.ignored, true);
 
-  // Rule D: Buying +25 Credits while PRO is active -> ALLOWED, plan & expiry unchanged, credits added
+  // Rule D: Credit pack checkout is Coming Soon / disabled on createCheckout, while signed webhook credits still work independently
   const credCheckout = await invokeApi({
     action: 'createCheckout',
     method: 'POST',
@@ -2511,7 +2539,8 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
       packId: 'pack_25',
     },
   });
-  assert.equal(credCheckout.statusCode, 200);
+  assert.equal(credCheckout.statusCode, 400);
+  assert.equal(credCheckout.data.code, 'CREDIT_PACKS_DISABLED');
 
   const credBody = JSON.stringify({
     event_type: 'transaction.completed',
@@ -2646,10 +2675,13 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   });
   assert.equal(expiredRebuyRes.statusCode, 200);
 
-  // /api/app?action=pricing exposes availability booleans only (never leaks pri_ Price IDs to client)
+  // /api/app?action=pricing exposes availability booleans only (never leaks pri_ Price IDs to client), and credit packs remain Coming Soon
   const pricingRes = await invokeApi({ method: 'GET', action: 'pricing' });
   assert.equal(pricingRes.statusCode, 200);
-  assert.equal(pricingRes.data.availableCreditPacks?.pack_25, true);
+  assert.equal(pricingRes.data.availableCreditPacks?.pack_25, false);
+  assert.equal(pricingRes.data.availableCreditPacks?.pack_100, false);
+  assert.equal(pricingRes.data.availableCreditPacks?.pack_500, false);
+  assert.equal(pricingRes.data.plansMap?.starter?.activePrice, 79);
   assert.equal(JSON.stringify(pricingRes.data).includes('pri_'), false);
 
   const fs = await import('node:fs');

@@ -605,7 +605,7 @@ function normalizeIsoDateOrNull(value: any): string | null {
 export function createDefaultPricingConfig(): StoredPricingConfig {
   const now = Date.now();
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     launchDiscountActive: true,
     launchBadgeText: DEFAULT_LAUNCH_BADGE,
     launchEndsAt: now + 7 * 24 * 60 * 60 * 1000,
@@ -663,7 +663,7 @@ export function createDefaultPricingConfig(): StoredPricingConfig {
 
 export function hydratePricingConfig(raw: any): StoredPricingConfig {
   const def = createDefaultPricingConfig();
-  if (!raw || typeof raw !== 'object') return def;
+  if (!raw || typeof raw !== 'object' || Number(raw.schemaVersion || 0) < 6) return def;
   const plans = { ...def.plans };
   for (const k of ['free', 'starter', 'pro', 'enterprise', 'institutional'] as PlanKey[]) {
     const r = raw.plans?.[k];
@@ -698,7 +698,7 @@ export function hydratePricingConfig(raw: any): StoredPricingConfig {
     }
   }
   return {
-    schemaVersion: Number(raw.schemaVersion || 5),
+    schemaVersion: 6,
     launchDiscountActive:
       typeof raw.launchDiscountActive === 'boolean' ? raw.launchDiscountActive : def.launchDiscountActive,
     launchBadgeText:

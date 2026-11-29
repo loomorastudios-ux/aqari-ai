@@ -80,7 +80,7 @@ const PLANS: Record<
     key: 'starter',
     displayName: 'STARTER',
     originalPrice: 129,
-    launchPrice: 75,
+    launchPrice: 79,
     analysesLimit: 30,
     savedLimit: 30,
     features: [
@@ -1052,7 +1052,7 @@ export default async function handler(req: any, res: any) {
           }
         }
 
-        const starterPrice = findPlanPricing(pricing, 'starter')?.activePrice || 75;
+        const starterPrice = findPlanPricing(pricing, 'starter')?.activePrice || 79;
         const proPrice = findPlanPricing(pricing, 'pro')?.activePrice || 199;
         const entPrice = findPlanPricing(pricing, 'enterprise')?.activePrice || 599;
         const instPrice = findPlanPricing(pricing, 'institutional')?.activePrice || 1499;

@@ -49,10 +49,8 @@ let activeHandlers: PaddleCheckoutHandlers | null = null;
 let activeTransactionId: string | null = null;
 let isVerifyingTransaction = false;
 
-export function getCreditPackDisabledTooltip(packId: CreditPackId): string {
-  if (packId === 'pack_25') return 'Credits pack 25 coming soon - use +100 / +500';
-  if (packId === 'pack_100') return 'Credits pack 100 coming soon - use +25 / +500';
-  return 'Credits pack 500 coming soon - use +25 / +100';
+export function getCreditPackDisabledTooltip(_packId: CreditPackId): string {
+  return 'Coming Soon';
 }
 
 export function formatPaddleDateMMDDYYYY(ms?: number | null): string {
@@ -376,23 +374,45 @@ export async function createServerCheckoutSession(payload: {
   packId?: CreditPackId;
   refundAcceptedAt?: string;
 }): Promise<ServerCheckoutSession> {
-  const res = await fetch('/api/app?action=createCheckout', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify({
-      ...(payload.packId ? { packId: payload.packId } : { plan: payload.plan || 'pro' }),
-      refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
-    }),
-  });
+  if (payload.packId) {
+    throw new Error('Extra credit packs are coming soon.');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch('/api/app?action=createCheckout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        plan: payload.plan || 'pro',
+        refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
+      }),
+    });
+  } catch {
+    throw new Error('Checkout unavailable, please try again in 1 minute');
+  }
 
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success || !data?.transactionId) {
-    const errMsg = formatPaddleCheckoutErrorMessage(
-      data?.error || data,
-      `Unable to start checkout (HTTP ${res.status}).`
-    );
-    throw new Error(errMsg);
+    if (
+      res.status >= 500 ||
+      data?.code === 'CHECKOUT_FAILED' ||
+      res.status === 404 ||
+      res.status === 502 ||
+      res.status === 503
+    ) {
+      throw new Error('Checkout unavailable, please try again in 1 minute');
+    }
+    if (data?.blocked || res.status === 401 || data?.code === 'CREDIT_PACKS_DISABLED' || data?.code === 'INVALID_PLAN') {
+      throw new Error(
+        formatPaddleCheckoutErrorMessage(
+          data?.error || data,
+          'Checkout unavailable, please try again in 1 minute'
+        )
+      );
+    }
+    throw new Error('Checkout unavailable, please try again in 1 minute');
   }
 
   return {
@@ -463,21 +483,6 @@ export async function openPaddleCheckout(handlers: PaddleCheckoutHandlers): Prom
 export async function openPaddleCreditPackCheckout(
   handlers: PaddleCreditCheckoutHandlers
 ): Promise<void> {
-  activeHandlers = {
-    purchaseType: 'credit_pack',
-    packId: handlers.packId,
-    email: handlers.email,
-    userId: handlers.userId,
-    refundAcceptedAt: handlers.refundAcceptedAt,
-    onVerified: handlers.onVerified,
-    onError: handlers.onError,
-    onClose: handlers.onClose,
-  };
-
-  const session = await createServerCheckoutSession({
-    packId: handlers.packId,
-    refundAcceptedAt: handlers.refundAcceptedAt,
-  });
-
-  await openServerTransactionCheckout(session);
+  handlers.onError?.('Extra credit packs are coming soon.');
+  throw new Error('Extra credit packs are coming soon.');
 }

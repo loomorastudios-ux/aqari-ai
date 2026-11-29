@@ -290,7 +290,7 @@ const LANDING_FAQ_ITEMS = [
   {
     question: 'How does pricing work?',
     answer:
-      'Every new account starts on Free with 3 analyses (no expiration). One-time 30-day passes unlock higher quotas and full exports: Starter ($75 launch / $129 regular, 30 analyses), Professional ($199 launch / $349 regular, 100 analyses), and Sovereign ($599 launch / $999 regular, 300 analyses), plus optional non-expiring credit top-up packs.',
+      'Every new account starts on Free with 3 analyses (no expiration). One-time 30-day passes unlock higher quotas and full exports: Starter ($79 launch / $129 regular, 30 analyses), Professional ($199 launch / $349 regular, 100 analyses), and Sovereign ($599 launch / $999 regular, 300 analyses).',
   },
   {
     question: 'One-time or subscription?',
@@ -450,6 +450,7 @@ function AppContent() {
   const [inlineCheckoutLoading, setInlineCheckoutLoading] = useState<'starter' | 'pro' | 'enterprise' | null>(null);
   const [inlineRefundAccepted, setInlineRefundAccepted] = useState<boolean>(false);
   const [inlineCheckoutError, setInlineCheckoutError] = useState<string | null>(null);
+  const [lastInlineFailedPlan, setLastInlineFailedPlan] = useState<'starter' | 'pro' | 'enterprise' | null>(null);
   const [adminViewTab, setAdminViewTab] = useState<'console' | 'growth' | 'feedback'>('console');
   const [adminGrowthData, setAdminGrowthData] = useState<AdminGrowthSummary | null>(null);
   const [adminGrowthLoading, setAdminGrowthLoading] = useState<boolean>(false);
@@ -2537,10 +2538,12 @@ function AppContent() {
 
               const triggerInlineSubscribe = async (targetPlan: 'starter' | 'pro' | 'enterprise') => {
                 if (!inlineRefundAccepted) {
+                  setLastInlineFailedPlan(null);
                   setInlineCheckoutError('Please confirm the 7-day refund policy checkbox before subscribing.');
                   return;
                 }
                 setInlineCheckoutError(null);
+                setLastInlineFailedPlan(null);
                 setInlineCheckoutLoading(targetPlan);
                 try {
                   await openPaddleCheckout({
@@ -2550,10 +2553,16 @@ function AppContent() {
                     refundAcceptedAt: new Date().toISOString(),
                     onVerified: () => {
                       setInlineCheckoutLoading(null);
+                      setLastInlineFailedPlan(null);
                     },
                     onError: (msg) => {
                       setInlineCheckoutLoading(null);
-                      setInlineCheckoutError(msg);
+                      setLastInlineFailedPlan(targetPlan);
+                      const safeMsg =
+                        !msg || /http\s*\d{3}/i.test(msg)
+                          ? 'Checkout unavailable, please try again in 1 minute'
+                          : msg;
+                      setInlineCheckoutError(safeMsg);
                     },
                     onClose: () => {
                       setInlineCheckoutLoading(null);
@@ -2561,7 +2570,13 @@ function AppContent() {
                   });
                 } catch (err: any) {
                   setInlineCheckoutLoading(null);
-                  setInlineCheckoutError(err?.message || 'Unable to start checkout. Please try again.');
+                  setLastInlineFailedPlan(targetPlan);
+                  const rawMsg = String(err?.message || '');
+                  const safeMsg =
+                    !rawMsg || /http\s*\d{3}/i.test(rawMsg)
+                      ? 'Checkout unavailable, please try again in 1 minute'
+                      : rawMsg;
+                  setInlineCheckoutError(safeMsg);
                 }
               };
 
@@ -2648,8 +2663,23 @@ function AppContent() {
                         </label>
 
                         {inlineCheckoutError && (
-                          <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs font-mono text-rose-200">
-                            {inlineCheckoutError}
+                          <div
+                            role="alert"
+                            className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs font-mono text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          >
+                            <span>{inlineCheckoutError}</span>
+                            {lastInlineFailedPlan && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const target = lastInlineFailedPlan;
+                                  void triggerInlineSubscribe(target);
+                                }}
+                                className="px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs min-h-[44px] sm:min-h-[36px] shrink-0 cursor-pointer"
+                              >
+                                Retry
+                              </button>
+                            )}
                           </div>
                         )}
 

@@ -147,7 +147,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [countdownDaysInput, setCountdownDaysInput] = useState('7');
   const [planDrafts, setPlanDrafts] = useState<Record<PlanKey, EditablePlanDraft>>({
     free: { originalPrice: '0', launchPrice: '0', analysesLimit: '3', featuresText: '' },
-    starter: { originalPrice: '129', launchPrice: '75', analysesLimit: '30', featuresText: '' },
+    starter: { originalPrice: '129', launchPrice: '79', analysesLimit: '30', featuresText: '' },
     pro: { originalPrice: '349', launchPrice: '199', analysesLimit: '150', featuresText: '' },
     enterprise: { originalPrice: '999', launchPrice: '599', analysesLimit: '500', featuresText: '' },
     institutional: { originalPrice: '2499', launchPrice: '1499', analysesLimit: '1000', featuresText: '' },
@@ -173,7 +173,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       },
       starter: {
         originalPrice: String(starterP?.originalPrice ?? 129),
-        launchPrice: String(starterP?.launchPrice ?? 75),
+        launchPrice: String(starterP?.launchPrice ?? 79),
         analysesLimit: String(starterP?.analysesLimit ?? 30),
         featuresText: (starterP?.features || []).join('\n'),
       },
