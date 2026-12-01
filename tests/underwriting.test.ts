@@ -1957,10 +1957,12 @@ test('Server lib/paddle resolves all 7 Price IDs via PADDLE_PRICE_ID_* single so
 test('/api/app?action=checkout validates config with 400, blocks sandbox/live mismatch cleanly, and returns 200 checkoutUrl', async (t) => {
   const envKeys = [
     'PADDLE_ENVIRONMENT',
+    'VITE_PADDLE_ENVIRONMENT',
     'PADDLE_ENV',
     'NEXT_PUBLIC_PADDLE_ENVIRONMENT',
     'PADDLE_API_KEY',
     'PADDLE_CLIENT_SIDE_TOKEN',
+    'VITE_PADDLE_CLIENT_TOKEN',
     'NEXT_PUBLIC_PADDLE_CLIENT_TOKEN',
     'PADDLE_PRICE_ID_STARTER',
     'PADDLE_PRICE_ID_PRO',
@@ -1983,28 +1985,30 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
     }
   });
 
-  // 1. Default PADDLE_ENVIRONMENT to live; missing client token -> 400
+  // 1. Missing PADDLE_API_KEY -> 400 (never 500)
   delete process.env.PADDLE_ENVIRONMENT;
+  delete process.env.VITE_PADDLE_ENVIRONMENT;
   delete process.env.PADDLE_ENV;
   delete process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT;
   delete process.env.PADDLE_CLIENT_SIDE_TOKEN;
+  delete process.env.VITE_PADDLE_CLIENT_TOKEN;
   delete process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN;
-  process.env.PADDLE_API_KEY = 'pdl_live_apikey_check';
+  delete process.env.PADDLE_API_KEY;
 
   const checkoutBuyerCookie = await createTestSessionCookie('buyer@aqari.test');
 
-  const missingTokenRes = await invokeApi({
+  const missingKeyRes = await invokeApi({
     action: 'checkout',
     method: 'POST',
     headers: { cookie: checkoutBuyerCookie },
     body: { plan: 'pro' },
   });
-  assert.equal(missingTokenRes.statusCode, 400);
-  assert.match(String(missingTokenRes.data.error), /Missing Paddle config: PADDLE_CLIENT_SIDE_TOKEN/);
+  assert.equal(missingKeyRes.statusCode, 400);
+  assert.match(String(missingKeyRes.data.error), /Missing Paddle config: PADDLE_API_KEY/);
 
-  // 2. Block sandbox key and sandbox token in live mode -> 400 'Paddle environment mismatch'
+  // 2. Block sandbox key / sandbox token in live mode AND conflicting PADDLE_ENVIRONMENT vs VITE_PADDLE_ENVIRONMENT -> 400 'Paddle environment mismatch'
   process.env.PADDLE_API_KEY = 'pdl_sdbx_key_should_fail_in_live';
-  process.env.PADDLE_CLIENT_SIDE_TOKEN = 'live_client_tok_123';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'live';
   const sdbxKeyRes = await invokeApi({
     action: 'checkout',
     method: 'POST',
@@ -2016,6 +2020,19 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
   assert.equal(sdbxKeyRes.data.code, 'PADDLE_ENV_MISMATCH');
 
   process.env.PADDLE_API_KEY = 'pdl_live_apikey_check';
+  process.env.PADDLE_ENVIRONMENT = 'live';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'sandbox';
+  const envConflictRes = await invokeApi({
+    action: 'checkout',
+    method: 'POST',
+    headers: { cookie: checkoutBuyerCookie },
+    body: { plan: 'pro' },
+  });
+  assert.equal(envConflictRes.statusCode, 400);
+  assert.equal(envConflictRes.data.error, 'Paddle environment mismatch');
+  assert.equal(envConflictRes.data.code, 'PADDLE_ENV_MISMATCH');
+
+  process.env.VITE_PADDLE_ENVIRONMENT = 'live';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'test_sandbox_client_token';
   const sdbxTokRes = await invokeApi({
     action: 'checkout',
@@ -2027,8 +2044,9 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
   assert.equal(sdbxTokRes.data.error, 'Paddle environment mismatch');
   assert.equal(sdbxTokRes.data.code, 'PADDLE_ENV_MISMATCH');
 
-  // 3. Configure all 7 live prices + live credentials -> reject disallowed price, succeed for allowed plans
-  process.env.PADDLE_CLIENT_SIDE_TOKEN = 'live_valid_client_token';
+  // 3. Backend succeeds with ONLY PADDLE_API_KEY (no client token required on server!) + configured PADDLE_PRICE_ID_*
+  delete process.env.PADDLE_CLIENT_SIDE_TOKEN;
+  delete process.env.VITE_PADDLE_CLIENT_TOKEN;
   process.env.PADDLE_PRICE_ID_STARTER = 'pri_live_starter_75';
   process.env.PADDLE_PRICE_ID_PRO = 'pri_live_pro_199';
   process.env.PADDLE_PRICE_ID_SOVEREIGN = 'pri_live_sov_599';
@@ -2063,8 +2081,10 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
     body: { plan: 'pro' },
   });
   assert.equal(badEnvRes.statusCode, 400);
+  assert.equal(badEnvRes.data.error, 'Paddle environment mismatch');
 
   process.env.PADDLE_ENVIRONMENT = 'sandbox';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'sandbox';
   const liveInSandboxRes = await invokeApi({
     action: 'checkout',
     method: 'POST',
@@ -2072,7 +2092,9 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
     body: { plan: 'pro' },
   });
   assert.equal(liveInSandboxRes.statusCode, 400);
+  assert.equal(liveInSandboxRes.data.error, 'Paddle environment mismatch');
   process.env.PADDLE_ENVIRONMENT = 'live';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'live';
 
   // Even if PADDLE_API_KEY was pasted with accidental "Bearer " prefix / whitespace, backend normalizes to exact "Bearer <key>"
   process.env.PADDLE_API_KEY = '  Bearer   pdl_live_apikey_check\n ';
@@ -2131,6 +2153,7 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
     assert.equal(res.statusCode, 200);
     assert.equal(res.data.success, true);
     assert.equal(res.data.environment, 'production');
+    assert.equal(res.data.clientToken, undefined);
     assert.equal(capturedCreatedPriceId, item.expectedPriceId);
     assert.equal(capturedCreatedQuantity, 1);
     assert.equal(capturedAuthHeader, 'Bearer pdl_live_apikey_check');

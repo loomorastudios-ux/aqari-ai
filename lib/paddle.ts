@@ -61,18 +61,54 @@ export function resolvePaddleEnv(): {
   baseUrl: string;
   isSandbox: boolean;
   invalidEnv?: string;
+  mismatch?: boolean;
 } {
-  const raw = cleanEnvStr(getEnv('PADDLE_ENVIRONMENT')).toLowerCase();
-  if (!raw || raw === 'live' || raw === 'production') {
+  const serverRaw = cleanEnvStr(getEnv('PADDLE_ENVIRONMENT')).toLowerCase();
+  const viteRaw = cleanEnvStr(getEnv('VITE_PADDLE_ENVIRONMENT')).toLowerCase();
+
+  const parseMode = (v: string): { valid: boolean; mode?: 'live' | 'sandbox' } => {
+    if (!v) return { valid: true };
+    if (v === 'live' || v === 'production') return { valid: true, mode: 'live' };
+    if (v === 'sandbox') return { valid: true, mode: 'sandbox' };
+    return { valid: false };
+  };
+
+  const sParsed = parseMode(serverRaw);
+  if (!sParsed.valid) {
     return {
-      configured: raw === 'live' || raw === 'production',
-      raw: raw || 'live',
+      configured: false,
+      raw: serverRaw,
       normalized: 'live',
       baseUrl: 'https://api.paddle.com',
       isSandbox: false,
+      invalidEnv: serverRaw,
     };
   }
-  if (raw === 'sandbox') {
+  const vParsed = parseMode(viteRaw);
+  if (!vParsed.valid) {
+    return {
+      configured: false,
+      raw: viteRaw,
+      normalized: 'live',
+      baseUrl: 'https://api.paddle.com',
+      isSandbox: false,
+      invalidEnv: viteRaw,
+    };
+  }
+
+  if (sParsed.mode && vParsed.mode && sParsed.mode !== vParsed.mode) {
+    return {
+      configured: true,
+      raw: serverRaw,
+      normalized: sParsed.mode,
+      baseUrl: sParsed.mode === 'sandbox' ? 'https://sandbox-api.paddle.com' : 'https://api.paddle.com',
+      isSandbox: sParsed.mode === 'sandbox',
+      mismatch: true,
+    };
+  }
+
+  const effectiveMode = sParsed.mode || vParsed.mode;
+  if (effectiveMode === 'sandbox') {
     return {
       configured: true,
       raw: 'sandbox',
@@ -82,12 +118,11 @@ export function resolvePaddleEnv(): {
     };
   }
   return {
-    configured: false,
-    raw,
+    configured: Boolean(effectiveMode),
+    raw: effectiveMode || 'live',
     normalized: 'live',
     baseUrl: 'https://api.paddle.com',
     isSandbox: false,
-    invalidEnv: raw,
   };
 }
 
@@ -349,13 +384,13 @@ export function validatePaddleServerCredentials():
       environment: 'production' | 'sandbox';
       baseUrl: string;
       apiKey: string;
-      clientToken: string;
+      clientToken?: string;
     }
   | {
       ok: false;
       status: 400;
       error: string;
-      code?: 'PADDLE_ENV_MISMATCH' | 'CHECKOUT_FAILED';
+      code: 'PADDLE_ENV_MISMATCH' | 'PADDLE_CONFIG_ERROR';
       missing?: string[];
     } {
   const envInfo = resolvePaddleEnv();
@@ -364,8 +399,17 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       code: 'PADDLE_ENV_MISMATCH',
-      error: `Missing Paddle config: PADDLE_ENVIRONMENT (invalid "${envInfo.invalidEnv}", expected "live" or "sandbox")`,
+      error: 'Paddle environment mismatch',
       missing: ['PADDLE_ENVIRONMENT'],
+    };
+  }
+  if (envInfo.mismatch) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'PADDLE_ENV_MISMATCH',
+      error: 'Paddle environment mismatch',
+      missing: ['PADDLE_ENVIRONMENT', 'VITE_PADDLE_ENVIRONMENT'],
     };
   }
 
@@ -385,7 +429,7 @@ export function validatePaddleServerCredentials():
     return {
       ok: false,
       status: 400,
-      code: 'CHECKOUT_FAILED',
+      code: 'PADDLE_CONFIG_ERROR',
       error: 'Missing Paddle config: PADDLE_API_KEY',
       missing: ['PADDLE_API_KEY'],
     };
@@ -415,31 +459,22 @@ export function validatePaddleServerCredentials():
       getEnv('PADDLE_CLIENT_TOKEN') ||
       getEnv('VITE_PADDLE_CLIENT_TOKEN')
   );
-  if (!clientToken) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'CHECKOUT_FAILED',
-      error: 'Missing Paddle config: PADDLE_CLIENT_SIDE_TOKEN',
-      missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
-    };
-  }
-  if (!envInfo.isSandbox && clientToken.startsWith('test_')) {
+  if (clientToken && !envInfo.isSandbox && clientToken.startsWith('test_')) {
     return {
       ok: false,
       status: 400,
       code: 'PADDLE_ENV_MISMATCH',
       error: 'Paddle environment mismatch',
-      missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
+      missing: ['VITE_PADDLE_CLIENT_TOKEN'],
     };
   }
-  if (envInfo.isSandbox && clientToken.startsWith('live_')) {
+  if (clientToken && envInfo.isSandbox && clientToken.startsWith('live_')) {
     return {
       ok: false,
       status: 400,
       code: 'PADDLE_ENV_MISMATCH',
       error: 'Paddle environment mismatch',
-      missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
+      missing: ['VITE_PADDLE_CLIENT_TOKEN'],
     };
   }
 
@@ -449,7 +484,7 @@ export function validatePaddleServerCredentials():
     environment: envInfo.isSandbox ? 'sandbox' : 'production',
     baseUrl: envInfo.baseUrl,
     apiKey,
-    clientToken,
+    ...(clientToken ? { clientToken } : {}),
   };
 }
 

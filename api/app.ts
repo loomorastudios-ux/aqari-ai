@@ -5380,12 +5380,6 @@ function getMissingCriticalEnvNames(action?: string): string[] {
   const act = String(action || '').toLowerCase();
   if (act === 'createcheckout' || act === 'create-checkout' || act === 'checkout') {
     if (!cleanPaddleApiKey(getEnv('PADDLE_API_KEY'))) missing.push('PADDLE_API_KEY');
-    const tok = cleanEnvValue(
-      getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
-        getEnv('PADDLE_CLIENT_TOKEN') ||
-        getEnv('VITE_PADDLE_CLIENT_TOKEN')
-    );
-    if (!tok) missing.push('PADDLE_CLIENT_SIDE_TOKEN');
   }
   return Array.from(new Set(missing));
 }
@@ -5522,16 +5516,20 @@ export default async function handler(req: any, res: any) {
 
       case 'health': {
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
-        const paddleEnvInfo = resolvePaddleEnvironment();
+        const paddleEnvInfo = resolvePaddleEnv();
         const hasPaddleKey = Boolean(cleanPaddleApiKey(getEnv('PADDLE_API_KEY')));
         const hasClientToken = Boolean(
           cleanEnvValue(
-            getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
-              getEnv('PADDLE_CLIENT_TOKEN') ||
-              getEnv('VITE_PADDLE_CLIENT_TOKEN')
+            getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
+              getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
+              getEnv('PADDLE_CLIENT_TOKEN')
           )
         );
-        const paddleEnv = paddleEnvInfo.normalized || 'invalid';
+        const paddleEnv = paddleEnvInfo.mismatch
+          ? 'mismatch'
+          : paddleEnvInfo.invalidEnv
+          ? 'invalid'
+          : paddleEnvInfo.normalized;
         const hc = await healthCheckStorage();
         if (!hc.ok) {
           return res.status(500).json({
@@ -5542,6 +5540,7 @@ export default async function handler(req: any, res: any) {
             paddleEnv,
             hasPaddleKey,
             hasClientToken,
+            paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
           });
         }
         return res.status(200).json({
@@ -5553,27 +5552,34 @@ export default async function handler(req: any, res: any) {
           paddleEnv,
           hasPaddleKey,
           hasClientToken,
+          paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
         });
       }
 
       case 'gethealth': {
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
-        const paddleEnvInfo = resolvePaddleEnvironment();
+        const paddleEnvInfo = resolvePaddleEnv();
         const hasPaddleKey = Boolean(cleanPaddleApiKey(getEnv('PADDLE_API_KEY')));
         const hasClientToken = Boolean(
           cleanEnvValue(
-            getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
-              getEnv('PADDLE_CLIENT_TOKEN') ||
-              getEnv('VITE_PADDLE_CLIENT_TOKEN')
+            getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
+              getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
+              getEnv('PADDLE_CLIENT_TOKEN')
           )
         );
+        const paddleEnv = paddleEnvInfo.mismatch
+          ? 'mismatch'
+          : paddleEnvInfo.invalidEnv
+          ? 'invalid'
+          : paddleEnvInfo.normalized;
         return res.status(200).json({
           status: 'ok',
           timestamp: new Date().toISOString(),
           version: '1.0',
-          paddleEnv: paddleEnvInfo.normalized || 'invalid',
+          paddleEnv,
           hasPaddleKey,
           hasClientToken,
+          paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
         });
       }
 
@@ -10749,12 +10755,12 @@ export default async function handler(req: any, res: any) {
 
           const creds = validatePaddleServerCredentials();
           if (!creds.ok) {
-            console.log('CREATE_CHECKOUT_ERROR', creds.error, creds.code || 'CHECKOUT_CONFIG_MISSING', creds.missing || []);
+            console.log('CREATE_CHECKOUT_ERROR', creds.error, creds.code || 'PADDLE_CONFIG_ERROR', creds.missing || []);
             return res.status(400).json({
               success: false,
               error: creds.error,
               ...(creds.missing?.length ? { missing: creds.missing } : {}),
-              code: creds.code || 'CHECKOUT_FAILED',
+              code: creds.code || 'PADDLE_CONFIG_ERROR',
             });
           }
 
@@ -10771,7 +10777,7 @@ export default async function handler(req: any, res: any) {
             return res.status(400).json({
               success: false,
               error: publicError('Checkout unavailable, please try again', `Missing Paddle config: Price ID (${validPlan})`),
-              code: 'CHECKOUT_FAILED',
+              code: 'PADDLE_CONFIG_ERROR',
             });
           }
           if (requestedPriceId && requestedPriceId !== resolvedPriceId) {
@@ -10849,6 +10855,8 @@ export default async function handler(req: any, res: any) {
               success: false,
               error: 'Checkout unavailable, please try again',
               code: 'CHECKOUT_FAILED',
+              paddleErrorCode: txnRes.code || null,
+              paddleStatus: txnRes.status,
             });
           }
 
@@ -10860,7 +10868,7 @@ export default async function handler(req: any, res: any) {
             transactionId: txnRes.transactionId,
             checkoutUrl: txnRes.checkoutUrl,
             url: txnRes.checkoutUrl,
-            clientToken: creds.clientToken,
+            ...(creds.clientToken ? { clientToken: creds.clientToken } : {}),
             success_url: `${SUCCESS_REDIRECT}&transaction_id=${encodeURIComponent(txnRes.transactionId)}`,
             cancel_url: CANCEL_REDIRECT,
             testMode: creds.isSandbox,

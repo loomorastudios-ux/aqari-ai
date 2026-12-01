@@ -384,6 +384,9 @@ export async function createServerCheckoutSession(payload: {
 
   const data = await res.json().catch(() => null);
   if (!res.ok || !data?.success || !data?.transactionId) {
+    if (data?.paddleErrorCode === 'transaction_default_checkout_url_not_set') {
+      throw new Error(PADDLE_MISSING_SETTINGS_ERROR);
+    }
     if (
       res.status >= 500 ||
       data?.code === 'CHECKOUT_FAILED' ||
@@ -397,6 +400,7 @@ export async function createServerCheckoutSession(payload: {
       data?.blocked ||
       res.status === 401 ||
       data?.code === 'PADDLE_ENV_MISMATCH' ||
+      data?.code === 'PADDLE_CONFIG_ERROR' ||
       data?.code === 'CREDIT_PACKS_DISABLED' ||
       data?.code === 'INVALID_PLAN'
     ) {
