@@ -612,7 +612,7 @@ function normalizeIsoDateOrNull(value: any): string | null {
 export function createDefaultPricingConfig(): StoredPricingConfig {
   const now = Date.now();
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     launchDiscountActive: true,
     launchBadgeText: DEFAULT_LAUNCH_BADGE,
     launchEndsAt: now + 7 * 24 * 60 * 60 * 1000,
@@ -670,7 +670,7 @@ export function createDefaultPricingConfig(): StoredPricingConfig {
 
 export function hydratePricingConfig(raw: any): StoredPricingConfig {
   const def = createDefaultPricingConfig();
-  if (!raw || typeof raw !== 'object' || Number(raw.schemaVersion || 0) < 6) return def;
+  if (!raw || typeof raw !== 'object' || Number(raw.schemaVersion || 0) < 7) return def;
   const plans = { ...def.plans };
   for (const k of ['free', 'starter', 'pro', 'enterprise', 'institutional'] as PlanKey[]) {
     const r = raw.plans?.[k];
@@ -687,14 +687,17 @@ export function hydratePricingConfig(raw: any): StoredPricingConfig {
         Array.isArray(r.features) && r.features.length > 0
           ? r.features.map(String)
           : def.plans[k].features;
+      const rawLaunchPrice = Number.isFinite(Number(r.launchPrice))
+        ? Number(r.launchPrice)
+        : def.plans[k].launchPrice;
+      const normalizedLaunchPrice =
+        k === 'starter' && rawLaunchPrice === 75 ? PLANS.starter.launchPrice : rawLaunchPrice;
       plans[k] = {
         ...def.plans[k],
         originalPrice: Number.isFinite(Number(r.originalPrice))
           ? Number(r.originalPrice)
           : def.plans[k].originalPrice,
-        launchPrice: Number.isFinite(Number(r.launchPrice))
-          ? Number(r.launchPrice)
-          : def.plans[k].launchPrice,
+        launchPrice: normalizedLaunchPrice,
         analysesLimit,
         savedLimit:
           k === 'institutional'
@@ -705,7 +708,7 @@ export function hydratePricingConfig(raw: any): StoredPricingConfig {
     }
   }
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     launchDiscountActive:
       typeof raw.launchDiscountActive === 'boolean' ? raw.launchDiscountActive : def.launchDiscountActive,
     launchBadgeText:
@@ -2785,7 +2788,13 @@ export async function rateLimit(
 // =========================================================================
 
 export async function getPricingPublicPayloadFromDb(): Promise<PricingPublicPayload> {
-  const cfg = await getPricingConfigFromDb();
+  let cfg: StoredPricingConfig;
+  try {
+    cfg = await getPricingConfigFromDb();
+  } catch (err: any) {
+    console.warn('[pricing] Using default pricing config (storage unavailable):', err?.message || 'error');
+    cfg = createDefaultPricingConfig();
+  }
   const now = Date.now();
   const daysRemaining = Math.max(0, Math.ceil((cfg.launchEndsAt - now) / (24 * 60 * 60 * 1000)));
   const plansMap = {} as Record<PlanKey, DynamicPlanPublic>;

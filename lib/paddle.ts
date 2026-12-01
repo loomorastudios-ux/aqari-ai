@@ -387,13 +387,14 @@ export function validatePaddleServerCredentials():
       apiKey: string;
       clientToken: string;
     }
-  | { ok: false; status: 400; error: string } {
+  | { ok: false; status: 400; error: string; missing?: string[] } {
   const envInfo = resolvePaddleEnv();
   if (envInfo.invalidEnv) {
     return {
       ok: false,
       status: 400,
       error: `Missing Paddle config: PADDLE_ENVIRONMENT (invalid "${envInfo.invalidEnv}", expected "live" or "sandbox")`,
+      missing: ['PADDLE_ENVIRONMENT'],
     };
   }
 
@@ -403,6 +404,7 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       error: 'Missing Paddle config: PADDLE_ENVIRONMENT (must be "live" in production)',
+      missing: ['PADDLE_ENVIRONMENT'],
     };
   }
 
@@ -412,6 +414,7 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       error: 'Missing Paddle config: PADDLE_API_KEY',
+      missing: ['PADDLE_API_KEY'],
     };
   }
 
@@ -420,6 +423,7 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       error: 'Missing Paddle config: PADDLE_API_KEY (sandbox key not allowed in live mode)',
+      missing: ['PADDLE_API_KEY'],
     };
   }
   if (envInfo.isSandbox && apiKey.startsWith('pdl_live')) {
@@ -427,6 +431,7 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       error: 'Invalid Paddle config: PADDLE_ENVIRONMENT=sandbox cannot use live PADDLE_API_KEY',
+      missing: ['PADDLE_API_KEY'],
     };
   }
 
@@ -441,6 +446,7 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       error: 'Missing Paddle config: PADDLE_CLIENT_SIDE_TOKEN',
+      missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
     };
   }
   if (!envInfo.isSandbox && clientToken.startsWith('test_')) {
@@ -448,6 +454,7 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       error: 'Missing Paddle config: PADDLE_CLIENT_SIDE_TOKEN (sandbox token not allowed in live mode)',
+      missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
     };
   }
   if (envInfo.isSandbox && clientToken.startsWith('live_')) {
@@ -455,6 +462,7 @@ export function validatePaddleServerCredentials():
       ok: false,
       status: 400,
       error: 'Invalid Paddle config: PADDLE_ENVIRONMENT=sandbox cannot use live client token',
+      missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
     };
   }
 

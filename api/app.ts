@@ -311,7 +311,7 @@ const EXTRA_CREDIT_PACKS = [
   },
 ] as const;
 
-const PRICING_SCHEMA_VERSION = 6;
+const PRICING_SCHEMA_VERSION = 7;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_LAUNCH_END_DATE_MS = new Date('2026-11-28T23:59:59Z').getTime();
 const DEFAULT_LAUNCH_BADGE = 'LAUNCH OFFER - First 30 institutional seats';
@@ -1931,14 +1931,17 @@ function hydratePricingConfig(raw: any): StoredPricingConfig {
         Array.isArray(r.features) && r.features.length > 0
           ? r.features.map(String)
           : def.plans[k].features;
+      const rawLaunchPrice = Number.isFinite(Number(r.launchPrice))
+        ? Number(r.launchPrice)
+        : def.plans[k].launchPrice;
+      const normalizedLaunchPrice =
+        k === 'starter' && rawLaunchPrice === 75 ? PLANS.STARTER.price : rawLaunchPrice;
       plans[k] = {
         ...def.plans[k],
         originalPrice: Number.isFinite(Number(r.originalPrice))
           ? Number(r.originalPrice)
           : def.plans[k].originalPrice,
-        launchPrice: Number.isFinite(Number(r.launchPrice))
-          ? Number(r.launchPrice)
-          : def.plans[k].launchPrice,
+        launchPrice: normalizedLaunchPrice,
         analysesLimit,
         features: rawFeatures.length > 0 ? rawFeatures : def.plans[k].features,
       };
@@ -1963,10 +1966,16 @@ function hydratePricingConfig(raw: any): StoredPricingConfig {
 }
 
 async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
-  const rawCfg = await getPricingConfigFromDb();
+  let rawCfg: StoredPricingConfig | null = null;
+  try {
+    rawCfg = await getPricingConfigFromDb();
+  } catch (err: any) {
+    console.warn('[pricing] Using default pricing config (storage unavailable):', err?.message || 'error');
+    rawCfg = null;
+  }
   const cfg =
-    Number(rawCfg?.schemaVersion || 0) >= PRICING_SCHEMA_VERSION
-      ? rawCfg
+    rawCfg && Number(rawCfg?.schemaVersion || 0) >= PRICING_SCHEMA_VERSION
+      ? hydratePricingConfig(rawCfg)
       : createDefaultPricingConfig();
   const now = Date.now();
   const daysRemaining = Math.max(0, Math.ceil((cfg.launchEndsAt - now) / (24 * 60 * 60 * 1000)));
@@ -5350,29 +5359,67 @@ async function computeAdminStatsWithCache(): Promise<AdminStatsPayload> {
   return snapshot;
 }
 
+function getMissingStorageEnvNames(): string[] {
+  const missing: string[] = [];
+  const redisUrl = cleanEnvValue(getEnv('UPSTASH_REDIS_REST_URL') || getEnv('KV_REST_API_URL'));
+  const redisToken = cleanEnvValue(getEnv('UPSTASH_REDIS_REST_TOKEN') || getEnv('KV_REST_API_TOKEN'));
+  if (!redisUrl) missing.push('UPSTASH_REDIS_REST_URL');
+  if (!redisToken) missing.push('UPSTASH_REDIS_REST_TOKEN');
+  return missing;
+}
+
+function getMissingCriticalEnvNames(action?: string): string[] {
+  const missing: string[] = [...getMissingStorageEnvNames()];
+  const sessionSecret = cleanEnvValue(getEnv('SESSION_SECRET') || getEnv('NEXTAUTH_SECRET'));
+  if (!sessionSecret || sessionSecret.length < 16) missing.push('SESSION_SECRET');
+  const googleClientId = cleanEnvValue(
+    getEnv('GOOGLE_CLIENT_ID') || getEnv('VITE_GOOGLE_CLIENT_ID') || getEnv('NEXT_PUBLIC_GOOGLE_CLIENT_ID')
+  );
+  if (!googleClientId) missing.push('GOOGLE_CLIENT_ID');
+
+  const act = String(action || '').toLowerCase();
+  if (act === 'createcheckout' || act === 'create-checkout' || act === 'checkout') {
+    if (!cleanPaddleApiKey(getEnv('PADDLE_API_KEY'))) missing.push('PADDLE_API_KEY');
+    const tok = cleanEnvValue(
+      getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
+        getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
+        getEnv('NEXT_PUBLIC_PADDLE_CLIENT_TOKEN') ||
+        getEnv('PADDLE_CLIENT_TOKEN')
+    );
+    if (!tok) missing.push('PADDLE_CLIENT_SIDE_TOKEN');
+  }
+  return Array.from(new Set(missing));
+}
+
+function sanitizeServerErrorText(msg: unknown): string {
+  return String(msg || 'Unknown error')
+    .replace(/(bearer|token|secret|key|password|authorization|pdl_live|pdl_sdbx)\s*[:=]?\s*[^\s,;]+/gi, '[REDACTED]')
+    .slice(0, 200);
+}
+
 // =========================================================================
 // 6. MAIN SERVERLESS HANDLER (NEVER RETURNS 500 EXCEPT FATAL INTERNAL ERRORS)
 // =========================================================================
 
 export default async function handler(req: any, res: any) {
-  applyAdminOnlyCors(req, res);
-
+  let action = '';
   let url: URL;
   try {
-    url = new URL(req?.url || '/api/app', `http://${req?.headers?.host || 'localhost:3000'}`);
-  } catch {
-    url = new URL('/api/app', 'http://localhost:3000');
-  }
+    applyAdminOnlyCors(req, res);
 
-  if (req?.method === 'OPTIONS') {
-    if (typeof res?.end === 'function') {
-      return res.status(200).end();
+    try {
+      url = new URL(req?.url || '/api/app', `http://${req?.headers?.host || 'localhost:3000'}`);
+    } catch {
+      url = new URL('/api/app', 'http://localhost:3000');
     }
-    return res.status(200).json({ ok: true });
-  }
 
-  let action = '';
-  try {
+    if (req?.method === 'OPTIONS') {
+      if (typeof res?.end === 'function') {
+        return res.status(200).end();
+      }
+      return res.status(200).json({ ok: true });
+    }
+
     const parsedBody = safeParseBody(req);
     action = (getQueryParam(req, url, 'action') || parsedBody.action || '')
       .toString()
@@ -6358,10 +6405,10 @@ export default async function handler(req: any, res: any) {
         }
         const featurePlanKey = getEffectiveFeaturePlanKey(dbUser);
         const analystThread = canUseFeature(featurePlanKey, 'analystDesk')
-          ? await getAnalystThreadFromDb(dbUser.email)
+          ? await getAnalystThreadFromDb(dbUser.email).catch(() => null)
           : null;
         const allWhiteGlove = canUseFeature(featurePlanKey, 'customUnderwriting')
-          ? await getWhiteGloveRequestsFromDb()
+          ? await getWhiteGloveRequestsFromDb().catch(() => [])
           : [];
         const userWhiteGlove = Array.isArray(allWhiteGlove)
           ? allWhiteGlove.filter((r: any) => normalizeEmail(r?.email) === dbUser.email)
@@ -10664,10 +10711,11 @@ export default async function handler(req: any, res: any) {
 
           const creds = validatePaddleServerCredentials();
           if (!creds.ok) {
-            console.error('[createCheckout] Paddle config error:', creds.error);
+            console.log('CREATE_CHECKOUT_ERROR', creds.error, 'CHECKOUT_CONFIG_MISSING', creds.missing || []);
             return res.status(400).json({
               success: false,
               error: creds.error,
+              ...(creds.missing?.length ? { missing: creds.missing } : {}),
               code: 'CHECKOUT_FAILED',
             });
           }
@@ -10748,8 +10796,10 @@ export default async function handler(req: any, res: any) {
           });
 
           if (!txnRes.ok) {
+            const safeDetail = sanitizeServerErrorText(txnRes.detail || `HTTP ${txnRes.status}`);
+            console.log('CREATE_CHECKOUT_ERROR', safeDetail, txnRes.code || 'PADDLE_API_ERROR');
             console.error(
-              `[createCheckout] Paddle API failed: status=${txnRes.status} code=${txnRes.code || 'none'} plan=${validPlan} detail=${txnRes.detail || ''}`
+              `[createCheckout] Paddle API failed: status=${txnRes.status} code=${txnRes.code || 'none'} plan=${validPlan} detail=${safeDetail}`
             );
             await logErrorAudit({
               action: 'createCheckout',
@@ -10787,7 +10837,9 @@ export default async function handler(req: any, res: any) {
         } catch (error: any) {
           const isStorageErr =
             error instanceof StorageUnavailableError || error?.name === 'StorageUnavailableError';
-          console.error('[createCheckout] error:', error?.name || 'Error', error?.message || '');
+          const safeMsg = sanitizeServerErrorText(error?.message || error || 'Checkout exception');
+          const errCode = String(error?.code || error?.name || 'CHECKOUT_FAILED');
+          console.log('CREATE_CHECKOUT_ERROR', safeMsg, errCode);
           await logErrorAudit({
             action: 'createCheckout',
             userId: null,
@@ -15094,13 +15146,33 @@ Return JSON with:
         });
     }
   } catch (err: any) {
+    const missingStorage = getMissingStorageEnvNames();
     if (err instanceof StorageUnavailableError || err?.name === 'StorageUnavailableError') {
+      console.error(`/api/app?action=${action} storage unavailable`, missingStorage.length ? { missing: missingStorage } : {});
       return res.status(500).json({
         success: false,
         ok: false,
         error: 'storage unavailable',
+        ...(missingStorage.length > 0 ? { missing: missingStorage } : {}),
       });
     }
+
+    const errMsg = sanitizeServerErrorText(err?.message || '');
+    const missingEnv = getMissingCriticalEnvNames(action);
+    const isMissingConfigErr =
+      missingEnv.length > 0 &&
+      /(session_secret|google_client_id|paddle_|not configured|missing|storage)/i.test(errMsg);
+
+    console.error(`/api/app?action=${action} error`, err?.name || 'Error', errMsg);
+
+    if (isMissingConfigErr) {
+      return res.status(503).json({
+        success: false,
+        error: 'Server misconfigured',
+        missing: missingEnv,
+      });
+    }
+
     let resolvedUserId: string | null = null;
     try {
       const session = await getSessionFromRequest(req);
@@ -15117,8 +15189,7 @@ Return JSON with:
       userId: resolvedUserId,
       error: 'Unhandled action failure',
       ip: getClientIp(req),
-    });
-    console.error(`/api/app?action=${action} error`);
+    }).catch(() => {});
     return res.status(500).json({
       success: false,
       error: 'Something went wrong, please try again',

@@ -5527,3 +5527,77 @@ test('Phase 17 — Curated Market Benchmarks (Comparison, Missing Area Safety, P
     'Audit log must record adminUpdateBenchmark changes'
   );
 });
+
+test('API resilience & CSP: /api/app?action=pricing returns 200 during Redis outage, migrates $75->$79, and vercel.json allows Profitwell/Paddle without *', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  // 1. Simulate stale Redis pricing config from schemaVersion 6 with $75 STARTER price
+  mockRedisState.kv.set(
+    'aqari:pricing_config:v1',
+    JSON.stringify({
+      schemaVersion: 6,
+      launchDiscountActive: true,
+      launchBadgeText: 'OLD BADGE',
+      launchEndsAt: Date.now() + 86400000,
+      updatedAt: Date.now() - 86400000,
+      plans: {
+        starter: { key: 'starter', displayName: 'STARTER', originalPrice: 129, launchPrice: 75, analysesLimit: 30, savedLimit: 30, features: [] },
+      },
+    })
+  );
+
+  const migratedPricing = await invokeApi({ method: 'GET', action: 'pricing' });
+  assert.equal(migratedPricing.statusCode, 200);
+  assert.equal(migratedPricing.data.plansMap?.starter?.activePrice, 79);
+  assert.equal(migratedPricing.data.plansMap?.starter?.launchPrice, 79);
+  assert.equal(migratedPricing.data.plansMap?.pro?.activePrice, 199);
+  assert.equal(migratedPricing.data.plansMap?.enterprise?.activePrice, 599);
+  assert.equal(migratedPricing.data.availableCreditPacks?.pack_25, false);
+  assert.equal(migratedPricing.data.availableCreditPacks?.pack_100, false);
+  assert.equal(migratedPricing.data.availableCreditPacks?.pack_500, false);
+
+  // 2. Even if Redis env vars are missing/down, ?action=pricing returns 200 (NEVER 500)
+  const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const prevTok = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const prevKvUrl = process.env.KV_REST_API_URL;
+  const prevKvTok = process.env.KV_REST_API_TOKEN;
+  delete process.env.UPSTASH_REDIS_REST_URL;
+  delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  delete process.env.KV_REST_API_URL;
+  delete process.env.KV_REST_API_TOKEN;
+
+  try {
+    const fallbackPricing = await invokeApi({ method: 'GET', action: 'pricing' });
+    assert.equal(fallbackPricing.statusCode, 200);
+    assert.equal(fallbackPricing.data.success, true);
+    assert.equal(fallbackPricing.data.plansMap?.starter?.activePrice, 79);
+    assert.equal(JSON.stringify(fallbackPricing.data).includes('pri_'), false);
+
+    // 3. Unauthenticated ?action=me returns 401 cleanly (never 500)
+    const unauthMe = await invokeApi({ method: 'GET', action: 'me' });
+    assert.equal(unauthMe.statusCode, 401);
+
+    // 4. Unauthenticated ?action=createCheckout returns 401 cleanly (never 500)
+    const unauthCheckout = await invokeApi({ method: 'POST', action: 'createCheckout', body: { plan: 'starter' } });
+    assert.equal(unauthCheckout.statusCode, 401);
+  } finally {
+    if (prevUrl !== undefined) process.env.UPSTASH_REDIS_REST_URL = prevUrl;
+    if (prevTok !== undefined) process.env.UPSTASH_REDIS_REST_TOKEN = prevTok;
+    if (prevKvUrl !== undefined) process.env.KV_REST_API_URL = prevKvUrl;
+    if (prevKvTok !== undefined) process.env.KV_REST_API_TOKEN = prevKvTok;
+  }
+
+  // 5. Verify vercel.json CSP allows Profitwell/Paddle/Google without unsafe wildcard '*'
+  const vercelCfg = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
+  const cspHeader = vercelCfg.headers?.[0]?.headers?.find((h: any) => h.key === 'Content-Security-Policy');
+  assert.ok(cspHeader?.value, 'Content-Security-Policy header must exist');
+  assert.ok(cspHeader.value.includes('https://public.profitwell.js'));
+  assert.ok(cspHeader.value.includes('https://*.profitwell.com'));
+  assert.ok(cspHeader.value.includes('https://*.paddle.com'));
+  assert.ok(cspHeader.value.includes('https://cdn.paddle.com'));
+  assert.ok(cspHeader.value.includes('https://accounts.google.com'));
+  assert.ok(cspHeader.value.includes('https://open.er-api.com'));
+  assert.equal(/\s\*\s|\s\*;/.test(cspHeader.value), false, 'CSP must never use wildcard *');
+});
+
