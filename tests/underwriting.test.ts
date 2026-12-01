@@ -1521,7 +1521,7 @@ test('Backend Paddle endpoints fail closed without test-key fallback when env va
   assert.equal(buyCreditsRes.data.code, 'CREDIT_PACKS_DISABLED');
 });
 
-test('Frontend paddleClient reads VITE_ then NEXT_PUBLIC_ variables and defaults environment to live', async (t) => {
+test('Frontend paddleClient reads ONLY VITE_ variables (ignores NEXT_PUBLIC_) and defaults environment to live', async (t) => {
   const { getPaddleClientToken, getPaddleEnvironment } = await import('../src/utils/paddleClient.ts');
 
   const prevNextToken = process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN;
@@ -1540,7 +1540,7 @@ test('Frontend paddleClient reads VITE_ then NEXT_PUBLIC_ variables and defaults
     else process.env.VITE_PADDLE_ENVIRONMENT = prevViteEnv;
   });
 
-  // 1. Missing env defaults cleanly to 'live' -> 'production' (never null / never blocks checkout)
+  // 1. Missing env defaults cleanly to 'live' -> 'production'
   delete process.env.VITE_PADDLE_CLIENT_TOKEN;
   delete process.env.VITE_PADDLE_ENVIRONMENT;
   delete process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN;
@@ -1549,21 +1549,21 @@ test('Frontend paddleClient reads VITE_ then NEXT_PUBLIC_ variables and defaults
   assert.equal(getPaddleClientToken(), '');
   assert.equal(getPaddleEnvironment(), 'production');
 
-  // 2. VITE_ takes priority over NEXT_PUBLIC_
+  // 2. Reads VITE_PADDLE_CLIENT_TOKEN & VITE_PADDLE_ENVIRONMENT
   process.env.VITE_PADDLE_CLIENT_TOKEN = 'vite_client_tok_priority';
-  process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN = 'next_client_tok_fallback';
+  process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN = 'next_client_tok_ignored';
   process.env.VITE_PADDLE_ENVIRONMENT = ' LIVE ';
   assert.equal(getPaddleClientToken(), 'vite_client_tok_priority');
   assert.equal(getPaddleEnvironment(), 'production');
 
-  // 3. Falls back to NEXT_PUBLIC_ when VITE_ is absent
+  // 3. Ignores NEXT_PUBLIC_* completely when VITE_* is absent
   delete process.env.VITE_PADDLE_CLIENT_TOKEN;
   delete process.env.VITE_PADDLE_ENVIRONMENT;
-  process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT = ' LIVE ';
-  assert.equal(getPaddleClientToken(), 'next_client_tok_fallback');
+  process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT = 'sandbox';
+  assert.equal(getPaddleClientToken(), '');
   assert.equal(getPaddleEnvironment(), 'production');
 
-  // 4. Explicit sandbox sets sandbox
+  // 4. Explicit VITE_PADDLE_ENVIRONMENT=sandbox sets sandbox
   process.env.VITE_PADDLE_ENVIRONMENT = ' sandbox ';
   assert.equal(getPaddleEnvironment(), 'sandbox');
 });
@@ -1712,23 +1712,23 @@ test('One-time transaction.completed webhook sets purchase_date + 30d expiry_dat
 
   const prevSecret = process.env.PADDLE_WEBHOOK_SECRET;
   const prevEnv = process.env.PADDLE_ENVIRONMENT;
-  const prevCredit25 = process.env.PADDLE_CREDIT_25_PRICE;
-  const prevEnt = process.env.PADDLE_ENTERPRISE_PRICE;
+  const prevCredit25 = process.env.PADDLE_PRICE_ID_CREDIT_25;
+  const prevEnt = process.env.PADDLE_PRICE_ID_ENTERPRISE;
   const testSecret = 'pdl_ntfset_one_time_test';
   process.env.PADDLE_WEBHOOK_SECRET = testSecret;
   process.env.PADDLE_ENVIRONMENT = 'live';
-  process.env.PADDLE_CREDIT_25_PRICE = 'pri_test_credit25_live';
-  process.env.PADDLE_ENTERPRISE_PRICE = 'pri_test_ent1499_live';
+  process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_test_credit25_live';
+  process.env.PADDLE_PRICE_ID_ENTERPRISE = 'pri_test_ent1499_live';
 
   t.after(async () => {
     if (prevSecret === undefined) delete process.env.PADDLE_WEBHOOK_SECRET;
     else process.env.PADDLE_WEBHOOK_SECRET = prevSecret;
     if (prevEnv === undefined) delete process.env.PADDLE_ENVIRONMENT;
     else process.env.PADDLE_ENVIRONMENT = prevEnv;
-    if (prevCredit25 === undefined) delete process.env.PADDLE_CREDIT_25_PRICE;
-    else process.env.PADDLE_CREDIT_25_PRICE = prevCredit25;
-    if (prevEnt === undefined) delete process.env.PADDLE_ENTERPRISE_PRICE;
-    else process.env.PADDLE_ENTERPRISE_PRICE = prevEnt;
+    if (prevCredit25 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_25;
+    else process.env.PADDLE_PRICE_ID_CREDIT_25 = prevCredit25;
+    if (prevEnt === undefined) delete process.env.PADDLE_PRICE_ID_ENTERPRISE;
+    else process.env.PADDLE_PRICE_ID_ENTERPRISE = prevEnt;
     await deleteTestUsers(buyerEmail);
   });
 
@@ -1828,12 +1828,12 @@ test('verify-payment handles direct $19 Credit Pack transaction_id via Paddle AP
 
   const prevApiKey = process.env.PADDLE_API_KEY;
   const prevEnv = process.env.PADDLE_ENVIRONMENT;
-  const prevCredit25 = process.env.PADDLE_CREDIT_25_PRICE;
+  const prevCredit25 = process.env.PADDLE_PRICE_ID_CREDIT_25;
   const prevFetch = globalThis.fetch;
 
   process.env.PADDLE_API_KEY = 'pdl_live_test_key';
   process.env.PADDLE_ENVIRONMENT = 'live';
-  process.env.PADDLE_CREDIT_25_PRICE = 'pri_direct_pack25';
+  process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_direct_pack25';
 
   await seedTestStoreUser(buyerEmail, {
     email: buyerEmail,
@@ -1874,8 +1874,8 @@ test('verify-payment handles direct $19 Credit Pack transaction_id via Paddle AP
     else process.env.PADDLE_API_KEY = prevApiKey;
     if (prevEnv === undefined) delete process.env.PADDLE_ENVIRONMENT;
     else process.env.PADDLE_ENVIRONMENT = prevEnv;
-    if (prevCredit25 === undefined) delete process.env.PADDLE_CREDIT_25_PRICE;
-    else process.env.PADDLE_CREDIT_25_PRICE = prevCredit25;
+    if (prevCredit25 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_25;
+    else process.env.PADDLE_PRICE_ID_CREDIT_25 = prevCredit25;
     await deleteTestUsers(buyerEmail);
   });
 
@@ -1896,19 +1896,21 @@ test('verify-payment handles direct $19 Credit Pack transaction_id via Paddle AP
   assert.equal(verifyRes.data.analyses_left, 55);
 });
 
-test('Server lib/paddle resolves all 7 Price IDs via server env vars with zero PADDLE_PRICE leaks in src/ and formats /app?checkout=success', async (t) => {
+test('Server lib/paddle resolves all 7 Price IDs via PADDLE_PRICE_ID_* single source with zero PADDLE_PRICE leaks in src/ and ignores NEXT_PUBLIC_/VITE_ duplicates', async (t) => {
   const { getServerPrices, SERVER_PRICES } = await import('../lib/paddle.ts');
   const { getCheckoutSuccessUrl } = await import('../src/utils/paddleClient.ts');
 
   const keys = [
     'PADDLE_ENVIRONMENT',
-    'PADDLE_PRICE_STARTER',
-    'PADDLE_PRICE_PRO',
-    'PADDLE_PRICE_SOVEREIGN',
-    'PADDLE_PRICE_ENTERPRISE',
-    'PADDLE_PRICE_CREDIT_25',
-    'PADDLE_PRICE_CREDIT_100',
-    'PADDLE_PRICE_CREDIT_500',
+    'PADDLE_PRICE_ID_STARTER',
+    'PADDLE_PRICE_ID_PRO',
+    'PADDLE_PRICE_ID_SOVEREIGN',
+    'PADDLE_PRICE_ID_ENTERPRISE',
+    'PADDLE_PRICE_ID_CREDIT_25',
+    'PADDLE_PRICE_ID_CREDIT_100',
+    'PADDLE_PRICE_ID_CREDIT_500',
+    'NEXT_PUBLIC_PADDLE_STARTER_PRICE',
+    'VITE_PADDLE_PRICE_ID',
   ] as const;
   const saved: Record<string, string | undefined> = {};
   for (const k of keys) saved[k] = process.env[k];
@@ -1921,13 +1923,15 @@ test('Server lib/paddle resolves all 7 Price IDs via server env vars with zero P
   });
 
   process.env.PADDLE_ENVIRONMENT = 'live';
-  process.env.PADDLE_PRICE_STARTER = 'pri_starter_1';
-  process.env.PADDLE_PRICE_PRO = 'pri_pro_2';
-  process.env.PADDLE_PRICE_SOVEREIGN = 'pri_sov_3';
-  process.env.PADDLE_PRICE_ENTERPRISE = 'pri_ent_4';
-  process.env.PADDLE_PRICE_CREDIT_25 = 'pri_c25_5';
-  process.env.PADDLE_PRICE_CREDIT_100 = 'pri_c100_6';
-  process.env.PADDLE_PRICE_CREDIT_500 = 'pri_c500_7';
+  process.env.PADDLE_PRICE_ID_STARTER = 'pri_starter_1';
+  process.env.PADDLE_PRICE_ID_PRO = 'pri_pro_2';
+  process.env.PADDLE_PRICE_ID_SOVEREIGN = 'pri_sov_3';
+  process.env.PADDLE_PRICE_ID_ENTERPRISE = 'pri_ent_4';
+  process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_c25_5';
+  process.env.PADDLE_PRICE_ID_CREDIT_100 = 'pri_c100_6';
+  process.env.PADDLE_PRICE_ID_CREDIT_500 = 'pri_c500_7';
+  process.env.NEXT_PUBLIC_PADDLE_STARTER_PRICE = 'pri_ignored_next_dup';
+  process.env.VITE_PADDLE_PRICE_ID = 'pri_ignored_vite_dup';
 
   const catalog = getServerPrices();
   assert.equal(catalog.plans.starter.priceId, 'pri_starter_1');
@@ -1938,13 +1942,19 @@ test('Server lib/paddle resolves all 7 Price IDs via server env vars with zero P
   assert.equal(SERVER_PRICES.PACK_100.priceId, 'pri_c100_6');
   assert.equal(SERVER_PRICES.PACK_500.priceId, 'pri_c500_7');
 
+  delete process.env.PADDLE_PRICE_ID_STARTER;
+  delete process.env.PADDLE_PRICE_ID_PRO;
+  const fallbackCatalog = getServerPrices();
+  assert.notEqual(fallbackCatalog.plans.starter.priceId, 'pri_ignored_next_dup');
+  assert.notEqual(fallbackCatalog.plans.pro.priceId, 'pri_ignored_vite_dup');
+
   assert.equal(
     getCheckoutSuccessUrl('txn_01livecheck'),
     'https://aqari-ai-rho.vercel.app/app?checkout=success&transaction_id=txn_01livecheck'
   );
 });
 
-test('/api/app?action=checkout validates config with 400, blocks sandbox creds in live, and returns 200 checkoutUrl for all 7 items', async (t) => {
+test('/api/app?action=checkout validates config with 400, blocks sandbox/live mismatch cleanly, and returns 200 checkoutUrl', async (t) => {
   const envKeys = [
     'PADDLE_ENVIRONMENT',
     'PADDLE_ENV',
@@ -1952,13 +1962,13 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
     'PADDLE_API_KEY',
     'PADDLE_CLIENT_SIDE_TOKEN',
     'NEXT_PUBLIC_PADDLE_CLIENT_TOKEN',
-    'PADDLE_STARTER_PRICE',
-    'PADDLE_PRO_PRICE',
-    'PADDLE_SOVEREIGN_PRICE',
-    'PADDLE_ENTERPRISE_PRICE',
-    'PADDLE_CREDIT_25_PRICE',
-    'PADDLE_CREDIT_100_PRICE',
-    'PADDLE_CREDIT_500_PRICE',
+    'PADDLE_PRICE_ID_STARTER',
+    'PADDLE_PRICE_ID_PRO',
+    'PADDLE_PRICE_ID_SOVEREIGN',
+    'PADDLE_PRICE_ID_ENTERPRISE',
+    'PADDLE_PRICE_ID_CREDIT_25',
+    'PADDLE_PRICE_ID_CREDIT_100',
+    'PADDLE_PRICE_ID_CREDIT_500',
   ] as const;
 
   const saved: Record<string, string | undefined> = {};
@@ -1973,7 +1983,7 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
     }
   });
 
-  // 1. Default PADDLE_ENVIRONMENT to live; missing PADDLE_CLIENT_SIDE_TOKEN -> 400
+  // 1. Default PADDLE_ENVIRONMENT to live; missing client token -> 400
   delete process.env.PADDLE_ENVIRONMENT;
   delete process.env.PADDLE_ENV;
   delete process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT;
@@ -1992,7 +2002,7 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
   assert.equal(missingTokenRes.statusCode, 400);
   assert.match(String(missingTokenRes.data.error), /Missing Paddle config: PADDLE_CLIENT_SIDE_TOKEN/);
 
-  // 2. Block sandbox key and sandbox token in live mode -> 400
+  // 2. Block sandbox key and sandbox token in live mode -> 400 'Paddle environment mismatch'
   process.env.PADDLE_API_KEY = 'pdl_sdbx_key_should_fail_in_live';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'live_client_tok_123';
   const sdbxKeyRes = await invokeApi({
@@ -2002,7 +2012,8 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
     body: { plan: 'pro' },
   });
   assert.equal(sdbxKeyRes.statusCode, 400);
-  assert.match(String(sdbxKeyRes.data.error), /PADDLE_API_KEY/);
+  assert.equal(sdbxKeyRes.data.error, 'Paddle environment mismatch');
+  assert.equal(sdbxKeyRes.data.code, 'PADDLE_ENV_MISMATCH');
 
   process.env.PADDLE_API_KEY = 'pdl_live_apikey_check';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'test_sandbox_client_token';
@@ -2013,17 +2024,18 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox creds i
     body: { plan: 'pro' },
   });
   assert.equal(sdbxTokRes.statusCode, 400);
-  assert.match(String(sdbxTokRes.data.error), /PADDLE_CLIENT_SIDE_TOKEN/);
+  assert.equal(sdbxTokRes.data.error, 'Paddle environment mismatch');
+  assert.equal(sdbxTokRes.data.code, 'PADDLE_ENV_MISMATCH');
 
-  // 3. Configure all 7 live prices + live credentials -> reject disallowed price, succeed for all 7
+  // 3. Configure all 7 live prices + live credentials -> reject disallowed price, succeed for allowed plans
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'live_valid_client_token';
-  process.env.PADDLE_STARTER_PRICE = 'pri_live_starter_75';
-  process.env.PADDLE_PRO_PRICE = 'pri_live_pro_199';
-  process.env.PADDLE_SOVEREIGN_PRICE = 'pri_live_sov_599';
-  process.env.PADDLE_ENTERPRISE_PRICE = 'pri_live_ent_1499';
-  process.env.PADDLE_CREDIT_25_PRICE = 'pri_live_c25_19';
-  process.env.PADDLE_CREDIT_100_PRICE = 'pri_live_c100_59';
-  process.env.PADDLE_CREDIT_500_PRICE = 'pri_live_c500_249';
+  process.env.PADDLE_PRICE_ID_STARTER = 'pri_live_starter_75';
+  process.env.PADDLE_PRICE_ID_PRO = 'pri_live_pro_199';
+  process.env.PADDLE_PRICE_ID_SOVEREIGN = 'pri_live_sov_599';
+  process.env.PADDLE_PRICE_ID_ENTERPRISE = 'pri_live_ent_1499';
+  process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_live_c25_19';
+  process.env.PADDLE_PRICE_ID_CREDIT_100 = 'pri_live_c100_59';
+  process.env.PADDLE_PRICE_ID_CREDIT_500 = 'pri_live_c500_249';
 
   const disallowedPriceRes = await invokeApi({
     action: 'checkout',
@@ -2419,7 +2431,7 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   const prevEnv = process.env.PADDLE_ENVIRONMENT;
   const prevApiKey = process.env.PADDLE_API_KEY;
   const prevClientTok = process.env.PADDLE_CLIENT_SIDE_TOKEN;
-  const prevCredit25 = process.env.PADDLE_CREDIT_25_PRICE;
+  const prevCredit25 = process.env.PADDLE_PRICE_ID_CREDIT_25;
   const prevViteC25 = process.env.VITE_PADDLE_CREDIT_25;
   const prevNextC25 = process.env.NEXT_PUBLIC_PADDLE_CREDIT_25_PRICE;
   const prevFetch = globalThis.fetch;
@@ -2428,7 +2440,7 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   process.env.PADDLE_ENVIRONMENT = 'live';
   process.env.PADDLE_API_KEY = 'pdl_live_entitle_rules_key';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'live_entitle_rules_tok';
-  process.env.PADDLE_CREDIT_25_PRICE = 'pri_backend_c25_19';
+  process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_backend_c25_19';
 
   let mockTxnCounter = 0;
   globalThis.fetch = (async (url: any, opts?: any) => {
@@ -2460,8 +2472,8 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
     else process.env.PADDLE_API_KEY = prevApiKey;
     if (prevClientTok === undefined) delete process.env.PADDLE_CLIENT_SIDE_TOKEN;
     else process.env.PADDLE_CLIENT_SIDE_TOKEN = prevClientTok;
-    if (prevCredit25 === undefined) delete process.env.PADDLE_CREDIT_25_PRICE;
-    else process.env.PADDLE_CREDIT_25_PRICE = prevCredit25;
+    if (prevCredit25 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_25;
+    else process.env.PADDLE_PRICE_ID_CREDIT_25 = prevCredit25;
     if (prevViteC25 === undefined) delete process.env.VITE_PADDLE_CREDIT_25;
     else process.env.VITE_PADDLE_CREDIT_25 = prevViteC25;
     if (prevNextC25 === undefined) delete process.env.NEXT_PUBLIC_PADDLE_CREDIT_25_PRICE;
@@ -3642,8 +3654,8 @@ test('Phase 6 Paddle Security: rejects fake/expired webhook signatures (401), re
   const prevApiKey = process.env.PADDLE_API_KEY;
   const prevClientTok = process.env.PADDLE_CLIENT_SIDE_TOKEN;
   const prevSecret = process.env.PADDLE_WEBHOOK_SECRET;
-  const prevProPrice = process.env.PADDLE_PRICE_PRO;
-  const prevStarterPrice = process.env.PADDLE_PRICE_STARTER;
+  const prevProPrice = process.env.PADDLE_PRICE_ID_PRO;
+  const prevStarterPrice = process.env.PADDLE_PRICE_ID_STARTER;
   const prevAdminEmail = process.env.ADMIN_EMAIL;
   const prevFetch = globalThis.fetch;
 
@@ -3652,8 +3664,8 @@ test('Phase 6 Paddle Security: rejects fake/expired webhook signatures (401), re
   process.env.PADDLE_API_KEY = 'pdl_sdbx_phase6_apikey';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'test_phase6_client_token';
   process.env.PADDLE_WEBHOOK_SECRET = webhookSecret;
-  process.env.PADDLE_PRICE_STARTER = 'pri_p6_starter_75';
-  process.env.PADDLE_PRICE_PRO = 'pri_p6_pro_199';
+  process.env.PADDLE_PRICE_ID_STARTER = 'pri_p6_starter_75';
+  process.env.PADDLE_PRICE_ID_PRO = 'pri_p6_pro_199';
   process.env.ADMIN_EMAIL = adminEmail;
 
   const signAt = (body: string, tsSec: number) => {
@@ -3691,10 +3703,10 @@ test('Phase 6 Paddle Security: rejects fake/expired webhook signatures (401), re
     else process.env.PADDLE_CLIENT_SIDE_TOKEN = prevClientTok;
     if (prevSecret === undefined) delete process.env.PADDLE_WEBHOOK_SECRET;
     else process.env.PADDLE_WEBHOOK_SECRET = prevSecret;
-    if (prevProPrice === undefined) delete process.env.PADDLE_PRICE_PRO;
-    else process.env.PADDLE_PRICE_PRO = prevProPrice;
-    if (prevStarterPrice === undefined) delete process.env.PADDLE_PRICE_STARTER;
-    else process.env.PADDLE_PRICE_STARTER = prevStarterPrice;
+    if (prevProPrice === undefined) delete process.env.PADDLE_PRICE_ID_PRO;
+    else process.env.PADDLE_PRICE_ID_PRO = prevProPrice;
+    if (prevStarterPrice === undefined) delete process.env.PADDLE_PRICE_ID_STARTER;
+    else process.env.PADDLE_PRICE_ID_STARTER = prevStarterPrice;
     if (prevAdminEmail === undefined) delete process.env.ADMIN_EMAIL;
     else process.env.ADMIN_EMAIL = prevAdminEmail;
     await deleteTestUsers(buyerEmail, otherEmail);
@@ -4838,16 +4850,16 @@ test('Phase 13 — Admin Advanced Customer Management (Search/Pagination, Activa
     ADMIN_EMAIL: process.env.ADMIN_EMAIL,
     PADDLE_WEBHOOK_SECRET: process.env.PADDLE_WEBHOOK_SECRET,
     PADDLE_ENVIRONMENT: process.env.PADDLE_ENVIRONMENT,
-    PADDLE_PRICE_PRO: process.env.PADDLE_PRICE_PRO,
-    PADDLE_PRICE_STARTER: process.env.PADDLE_PRICE_STARTER,
+    PADDLE_PRICE_ID_PRO: process.env.PADDLE_PRICE_ID_PRO,
+    PADDLE_PRICE_ID_STARTER: process.env.PADDLE_PRICE_ID_STARTER,
   };
 
   const webhookSecret = 'p13_test_paddle_webhook_secret_2026';
   process.env.ADMIN_EMAIL = adminEmail;
   process.env.PADDLE_WEBHOOK_SECRET = webhookSecret;
   process.env.PADDLE_ENVIRONMENT = 'sandbox';
-  process.env.PADDLE_PRICE_PRO = 'pri_p13_pro_199';
-  process.env.PADDLE_PRICE_STARTER = 'pri_p13_starter_75';
+  process.env.PADDLE_PRICE_ID_PRO = 'pri_p13_pro_199';
+  process.env.PADDLE_PRICE_ID_STARTER = 'pri_p13_starter_75';
 
   const signPaddle = (rawBody: string, timestampSec: number) => {
     const h1 = cryptoMod
@@ -5599,5 +5611,36 @@ test('API resilience & CSP: /api/app?action=pricing returns 200 during Redis out
   assert.ok(cspHeader.value.includes('https://accounts.google.com'));
   assert.ok(cspHeader.value.includes('https://open.er-api.com'));
   assert.equal(/\s\*\s|\s\*;/.test(cspHeader.value), false, 'CSP must never use wildcard *');
+
+  // 6. Verify /health and /api/health rewrites + /api/app?action=health payload (booleans only, no secrets)
+  assert.ok(
+    vercelCfg.rewrites?.some(
+      (r: any) => r.source === '/health' && r.destination === '/api/app?action=health'
+    ),
+    'vercel.json must rewrite /health to /api/app?action=health'
+  );
+  const prevPaddleKey = process.env.PADDLE_API_KEY;
+  const prevPaddleClientTok = process.env.VITE_PADDLE_CLIENT_TOKEN;
+  const prevPaddleEnv = process.env.PADDLE_ENVIRONMENT;
+  process.env.PADDLE_ENVIRONMENT = 'live';
+  process.env.PADDLE_API_KEY = 'pdl_live_secret_must_not_leak';
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'live_token_must_not_leak';
+  try {
+    const healthRes = await invokeApi({ method: 'GET', action: 'health' });
+    assert.equal(healthRes.statusCode, 200);
+    assert.equal(healthRes.data.status, 'ok');
+    assert.equal(healthRes.data.paddleEnv, 'live');
+    assert.equal(healthRes.data.hasPaddleKey, true);
+    assert.equal(healthRes.data.hasClientToken, true);
+    assert.equal(JSON.stringify(healthRes.data).includes('pdl_live_secret_must_not_leak'), false);
+    assert.equal(JSON.stringify(healthRes.data).includes('live_token_must_not_leak'), false);
+  } finally {
+    if (prevPaddleKey === undefined) delete process.env.PADDLE_API_KEY;
+    else process.env.PADDLE_API_KEY = prevPaddleKey;
+    if (prevPaddleClientTok === undefined) delete process.env.VITE_PADDLE_CLIENT_TOKEN;
+    else process.env.VITE_PADDLE_CLIENT_TOKEN = prevPaddleClientTok;
+    if (prevPaddleEnv === undefined) delete process.env.PADDLE_ENVIRONMENT;
+    else process.env.PADDLE_ENVIRONMENT = prevPaddleEnv;
+  }
 });
 

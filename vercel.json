@@ -17,6 +17,14 @@
   ],
   "rewrites": [
     {
+      "source": "/health",
+      "destination": "/api/app?action=health"
+    },
+    {
+      "source": "/api/health",
+      "destination": "/api/app?action=health"
+    },
+    {
       "source": "/api/auth/callback/google",
       "destination": "/api/app?action=google-callback"
     },

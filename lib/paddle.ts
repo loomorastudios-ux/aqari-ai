@@ -103,46 +103,22 @@ export function getServerPrices(isSandboxOverride?: boolean): {
   const isSandbox = typeof isSandboxOverride === 'boolean' ? isSandboxOverride : envInfo.isSandbox;
 
   const starterId = pickPriceIdFromEnv(
-    [
-      'PADDLE_PRICE_STARTER',
-      'PADDLE_STARTER_PRICE',
-      'PADDLE_STARTER_PRICE_ID',
-      'VITE_PADDLE_STARTER_PRICE',
-      'NEXT_PUBLIC_PADDLE_STARTER_PRICE',
-    ],
+    ['PADDLE_PRICE_ID_STARTER'],
     'pri_01m7tgfvteegdih2mx4hgyz1c',
     isSandbox
   );
   const proId = pickPriceIdFromEnv(
-    [
-      'PADDLE_PRICE_PRO',
-      'PADDLE_PRO_PRICE',
-      'PADDLE_PRO_PRICE_ID',
-      'VITE_PADDLE_PRICE_ID',
-      'NEXT_PUBLIC_PADDLE_PRICE_ID',
-    ],
+    ['PADDLE_PRICE_ID_PRO'],
     'pri_01m7tggqhjtgk9fxmmg6mbp5wy',
     isSandbox
   );
   const sovereignId = pickPriceIdFromEnv(
-    [
-      'PADDLE_PRICE_SOVEREIGN',
-      'PADDLE_SOVEREIGN_PRICE',
-      'PADDLE_SOVEREIGN_PRICE_ID',
-      'VITE_PADDLE_SOVEREIGN_PRICE',
-      'NEXT_PUBLIC_PADDLE_SOVEREIGN_PRICE',
-    ],
+    ['PADDLE_PRICE_ID_SOVEREIGN'],
     'pri_01m7tgj4pp767gacchp49k2qev',
     isSandbox
   );
   const enterpriseId = pickPriceIdFromEnv(
-    [
-      'PADDLE_PRICE_ENTERPRISE',
-      'PADDLE_ENTERPRISE_PRICE',
-      'PADDLE_ENTERPRISE_PRICE_ID',
-      'VITE_PADDLE_ENTERPRISE_PRICE',
-      'NEXT_PUBLIC_PADDLE_ENTERPRISE_PRICE',
-    ],
+    ['PADDLE_PRICE_ID_ENTERPRISE'],
     '',
     isSandbox
   );
@@ -180,21 +156,9 @@ export function getServerPrices(isSandboxOverride?: boolean): {
     credits: PLANS.institutional.analysesLimit,
   };
 
-  const c25Id = pickPriceIdFromEnv(
-    ['PADDLE_PRICE_CREDIT_25', 'PADDLE_CREDIT_25_PRICE', 'PADDLE_CREDIT_25_PRICE_ID', 'PADDLE_CREDIT_25'],
-    '',
-    isSandbox
-  );
-  const c100Id = pickPriceIdFromEnv(
-    ['PADDLE_PRICE_CREDIT_100', 'PADDLE_CREDIT_100_PRICE', 'PADDLE_CREDIT_100_PRICE_ID', 'PADDLE_CREDIT_100'],
-    '',
-    isSandbox
-  );
-  const c500Id = pickPriceIdFromEnv(
-    ['PADDLE_PRICE_CREDIT_500', 'PADDLE_CREDIT_500_PRICE', 'PADDLE_CREDIT_500_PRICE_ID', 'PADDLE_CREDIT_500'],
-    '',
-    isSandbox
-  );
+  const c25Id = pickPriceIdFromEnv(['PADDLE_PRICE_ID_CREDIT_25'], '', isSandbox);
+  const c100Id = pickPriceIdFromEnv(['PADDLE_PRICE_ID_CREDIT_100'], '', isSandbox);
+  const c500Id = pickPriceIdFromEnv(['PADDLE_PRICE_ID_CREDIT_500'], '', isSandbox);
 
   return {
     STARTER: starterCfg,
@@ -387,12 +351,19 @@ export function validatePaddleServerCredentials():
       apiKey: string;
       clientToken: string;
     }
-  | { ok: false; status: 400; error: string; missing?: string[] } {
+  | {
+      ok: false;
+      status: 400;
+      error: string;
+      code?: 'PADDLE_ENV_MISMATCH' | 'CHECKOUT_FAILED';
+      missing?: string[];
+    } {
   const envInfo = resolvePaddleEnv();
   if (envInfo.invalidEnv) {
     return {
       ok: false,
       status: 400,
+      code: 'PADDLE_ENV_MISMATCH',
       error: `Missing Paddle config: PADDLE_ENVIRONMENT (invalid "${envInfo.invalidEnv}", expected "live" or "sandbox")`,
       missing: ['PADDLE_ENVIRONMENT'],
     };
@@ -403,7 +374,8 @@ export function validatePaddleServerCredentials():
     return {
       ok: false,
       status: 400,
-      error: 'Missing Paddle config: PADDLE_ENVIRONMENT (must be "live" in production)',
+      code: 'PADDLE_ENV_MISMATCH',
+      error: 'Paddle environment mismatch',
       missing: ['PADDLE_ENVIRONMENT'],
     };
   }
@@ -413,6 +385,7 @@ export function validatePaddleServerCredentials():
     return {
       ok: false,
       status: 400,
+      code: 'CHECKOUT_FAILED',
       error: 'Missing Paddle config: PADDLE_API_KEY',
       missing: ['PADDLE_API_KEY'],
     };
@@ -422,7 +395,8 @@ export function validatePaddleServerCredentials():
     return {
       ok: false,
       status: 400,
-      error: 'Missing Paddle config: PADDLE_API_KEY (sandbox key not allowed in live mode)',
+      code: 'PADDLE_ENV_MISMATCH',
+      error: 'Paddle environment mismatch',
       missing: ['PADDLE_API_KEY'],
     };
   }
@@ -430,21 +404,22 @@ export function validatePaddleServerCredentials():
     return {
       ok: false,
       status: 400,
-      error: 'Invalid Paddle config: PADDLE_ENVIRONMENT=sandbox cannot use live PADDLE_API_KEY',
+      code: 'PADDLE_ENV_MISMATCH',
+      error: 'Paddle environment mismatch',
       missing: ['PADDLE_API_KEY'],
     };
   }
 
   const clientToken = cleanEnvStr(
     getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
-      getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
-      getEnv('NEXT_PUBLIC_PADDLE_CLIENT_TOKEN') ||
-      getEnv('PADDLE_CLIENT_TOKEN')
+      getEnv('PADDLE_CLIENT_TOKEN') ||
+      getEnv('VITE_PADDLE_CLIENT_TOKEN')
   );
   if (!clientToken) {
     return {
       ok: false,
       status: 400,
+      code: 'CHECKOUT_FAILED',
       error: 'Missing Paddle config: PADDLE_CLIENT_SIDE_TOKEN',
       missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
     };
@@ -453,7 +428,8 @@ export function validatePaddleServerCredentials():
     return {
       ok: false,
       status: 400,
-      error: 'Missing Paddle config: PADDLE_CLIENT_SIDE_TOKEN (sandbox token not allowed in live mode)',
+      code: 'PADDLE_ENV_MISMATCH',
+      error: 'Paddle environment mismatch',
       missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
     };
   }
@@ -461,7 +437,8 @@ export function validatePaddleServerCredentials():
     return {
       ok: false,
       status: 400,
-      error: 'Invalid Paddle config: PADDLE_ENVIRONMENT=sandbox cannot use live client token',
+      code: 'PADDLE_ENV_MISMATCH',
+      error: 'Paddle environment mismatch',
       missing: ['PADDLE_CLIENT_SIDE_TOKEN'],
     };
   }

@@ -70,21 +70,15 @@ function cleanEnvStr(val: unknown): string {
 
 export function getPaddleEnvironment(): 'production' | 'sandbox' {
   const metaEnv = cleanEnvStr(
-    (import.meta.env &&
-      (import.meta.env.VITE_PADDLE_ENVIRONMENT || import.meta.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT)) ||
-      ''
+    (import.meta.env && import.meta.env.VITE_PADDLE_ENVIRONMENT) || ''
   );
   let procEnv = '';
   try {
-    procEnv = cleanEnvStr(
-      process.env.VITE_PADDLE_ENVIRONMENT || process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT
-    );
+    procEnv = cleanEnvStr(process.env.VITE_PADDLE_ENVIRONMENT);
   } catch {}
   const configured = metaEnv || procEnv;
   if (!configured) {
-    console.warn(
-      'Missing VITE_PADDLE_ENVIRONMENT / NEXT_PUBLIC_PADDLE_ENVIRONMENT, defaulting to "live"'
-    );
+    console.warn('Missing VITE_PADDLE_ENVIRONMENT, defaulting to "live"');
   }
   const normalized = (configured || 'live').trim().toLowerCase();
   return normalized === 'sandbox' ? 'sandbox' : 'production';
@@ -92,16 +86,11 @@ export function getPaddleEnvironment(): 'production' | 'sandbox' {
 
 export function getPaddleClientToken(): string {
   const metaToken = cleanEnvStr(
-    (import.meta.env &&
-      (import.meta.env.VITE_PADDLE_CLIENT_TOKEN ||
-        import.meta.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN)) ||
-      ''
+    (import.meta.env && import.meta.env.VITE_PADDLE_CLIENT_TOKEN) || ''
   );
   let procToken = '';
   try {
-    procToken = cleanEnvStr(
-      process.env.VITE_PADDLE_CLIENT_TOKEN || process.env.NEXT_PUBLIC_PADDLE_CLIENT_TOKEN
-    );
+    procToken = cleanEnvStr(process.env.VITE_PADDLE_CLIENT_TOKEN);
   } catch {}
   return metaToken || procToken;
 }
@@ -325,7 +314,7 @@ export async function getPaddleClient(override?: {
   }
 
   if (!token) {
-    console.warn('Missing VITE_PADDLE_CLIENT_TOKEN / NEXT_PUBLIC_PADDLE_CLIENT_TOKEN');
+    console.warn('Missing VITE_PADDLE_CLIENT_TOKEN');
     return undefined;
   }
 
@@ -404,7 +393,13 @@ export async function createServerCheckoutSession(payload: {
     ) {
       throw new Error('Checkout unavailable, please try again in 1 minute');
     }
-    if (data?.blocked || res.status === 401 || data?.code === 'CREDIT_PACKS_DISABLED' || data?.code === 'INVALID_PLAN') {
+    if (
+      data?.blocked ||
+      res.status === 401 ||
+      data?.code === 'PADDLE_ENV_MISMATCH' ||
+      data?.code === 'CREDIT_PACKS_DISABLED' ||
+      data?.code === 'INVALID_PLAN'
+    ) {
       throw new Error(
         formatPaddleCheckoutErrorMessage(
           data?.error || data,

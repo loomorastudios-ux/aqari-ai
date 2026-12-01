@@ -1088,7 +1088,7 @@ function AppContent() {
         console.warn('[Paddle] Startup init warning:', err);
       });
     } else {
-      console.warn('Missing VITE_PADDLE_CLIENT_TOKEN / NEXT_PUBLIC_PADDLE_CLIENT_TOKEN');
+      console.warn('Missing VITE_PADDLE_CLIENT_TOKEN');
     }
 
     const handlePaddleVerified = (ev: Event) => {
