@@ -188,11 +188,11 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           console.error('[Paddle] Checkout failed in PricingSection:', msg);
           setLoadingPlan(null);
           setLastFailedPlan(planId);
-          const safeMsg =
-            !msg || /http\s*\d{3}/i.test(msg)
-              ? 'Checkout unavailable, please try again in 1 minute'
-              : msg;
+          const safeMsg = msg || 'Checkout unavailable, please try again in 1 minute';
           showError(safeMsg, true);
+          if (/authentication required|sign in/i.test(safeMsg)) {
+            onOpenAuth();
+          }
         },
         onClose: () => {
           setLoadingPlan(null);
@@ -203,11 +203,11 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       setLoadingPlan(null);
       setLastFailedPlan(planId);
       const rawMsg = String(err?.message || '');
-      const safeMsg =
-        !rawMsg || /http\s*\d{3}/i.test(rawMsg)
-          ? 'Checkout unavailable, please try again in 1 minute'
-          : rawMsg;
+      const safeMsg = rawMsg || 'Checkout unavailable, please try again in 1 minute';
       showError(safeMsg, true);
+      if (/authentication required|sign in/i.test(safeMsg)) {
+        onOpenAuth();
+      }
     }
   };
 

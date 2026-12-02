@@ -5744,4 +5744,72 @@ test('CORS + adminGetStats + Crash Resilience: health/adminGetStats/error respon
   assert.equal(JSON.stringify(errRes.data).includes('test_secret_leak_value'), false);
 });
 
+test('Frontend createServerCheckoutSession calls /api/app?action=createCheckout without priceId and surfaces real error details', async (t) => {
+  const { createServerCheckoutSession } = await import('../src/utils/paddleClient.ts');
+  const origFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  // 1. Happy path: exact action URL, no priceId in body, returns transactionId & checkoutUrl
+  let capturedUrl = '';
+  let capturedBody: any = null;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    capturedUrl = String(input);
+    capturedBody = JSON.parse(String(init?.body || '{}'));
+    return new Response(
+      JSON.stringify({
+        success: true,
+        provider: 'paddle',
+        environment: 'production',
+        purchaseType: 'plan',
+        transactionId: 'txn_01livefrontcheck',
+        checkoutUrl: 'https://buy.paddle.com/checkout?_ptxn=txn_01livefrontcheck',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as any;
+
+  const session = await createServerCheckoutSession({ plan: 'starter' });
+  assert.equal(capturedUrl, '/api/app?action=createCheckout');
+  assert.equal(capturedBody.plan, 'starter');
+  assert.equal(capturedBody.priceId, undefined);
+  assert.equal(session.transactionId, 'txn_01livefrontcheck');
+  assert.equal(session.checkoutUrl, 'https://buy.paddle.com/checkout?_ptxn=txn_01livefrontcheck');
+  assert.equal(session.environment, 'production');
+
+  // 2. 502 with paddleErrorCode surfaces clear diagnostic instead of generic swallow
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        success: false,
+        error: 'Checkout unavailable, please try again',
+        code: 'CHECKOUT_FAILED',
+        paddleErrorCode: 'entity_not_found',
+        paddleStatus: 404,
+      }),
+      { status: 502, headers: { 'Content-Type': 'application/json' } }
+    )) as any;
+
+  await assert.rejects(
+    () => createServerCheckoutSession({ plan: 'starter' }),
+    /entity_not_found/i
+  );
+
+  // 3. 401 surfaces clear sign-in requirement
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        success: false,
+        error: 'Authentication required for checkout',
+      }),
+      { status: 401, headers: { 'Content-Type': 'application/json' } }
+    )) as any;
+
+  await assert.rejects(
+    () => createServerCheckoutSession({ plan: 'pro' }),
+    /Authentication required for checkout/i
+  );
+});
+
 

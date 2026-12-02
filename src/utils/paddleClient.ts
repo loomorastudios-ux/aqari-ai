@@ -64,7 +64,7 @@ export function formatPaddleDateMMDDYYYY(ms?: number | null): string {
 }
 
 function cleanEnvStr(val: unknown): string {
-  const s = typeof val === 'string' ? val.trim() : '';
+  const s = typeof val === 'string' ? val.replace(/^["']|["']$/g, '').trim() : '';
   return s && s !== 'undefined' && s !== 'null' ? s : '';
 }
 
@@ -158,7 +158,7 @@ async function handlePaddleEvent(event: PaddleEventData) {
   }
 
   if (event.name === 'checkout.error' || event.name === 'checkout.failed' || (event as any)?.error) {
-    console.error('[Paddle] Checkout error event:', String(event.name || 'error'));
+    console.error('[Paddle] Checkout error event:', String(event.name || 'error'), event);
     const rawError = (event as any)?.error || (event as any)?.detail || event;
     const detail = formatPaddleCheckoutErrorMessage(
       rawError,
@@ -341,6 +341,30 @@ export async function getPaddleClient(override?: {
           paddleInstancePromise = null;
           return undefined;
         }
+        if (!(paddle as any).Initialized) {
+          try {
+            paddle.Environment.set(environment);
+            paddle.Initialize({
+              token,
+              eventCallback: handlePaddleEvent,
+              checkout: {
+                settings: {
+                  successUrl: PADDLE_CHECKOUT_SUCCESS_URL,
+                  displayMode: 'overlay',
+                  theme: 'dark',
+                  locale: 'en',
+                },
+              },
+            });
+          } catch (reinitErr) {
+            console.error('[Paddle] Re-initialization error:', reinitErr);
+          }
+        }
+        if (!(paddle as any).Initialized) {
+          console.error('[Paddle] Paddle failed to reach Initialized state. Check VITE_PADDLE_CLIENT_TOKEN & Approved Domains.');
+          paddleInstancePromise = null;
+          return undefined;
+        }
         cachedPaddleInstance = paddle;
         return paddle;
       })
@@ -378,31 +402,46 @@ export async function createServerCheckoutSession(payload: {
         refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
       }),
     });
-  } catch {
-    throw new Error('Checkout unavailable, please try again in 1 minute');
+  } catch (netErr: any) {
+    console.error('[Paddle] createCheckout network error:', netErr?.message || netErr);
+    throw new Error('Network error contacting checkout service. Please try again.');
   }
 
-  const data = await res.json().catch(() => null);
+  const rawText = await res.text().catch(() => '');
+  let data: any = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    data = null;
+  }
+
   if (!res.ok || !data?.success || !data?.transactionId) {
+    console.error('[Paddle] createCheckout failed response:', {
+      status: res.status,
+      code: data?.code || null,
+      paddleErrorCode: data?.paddleErrorCode || null,
+      paddleStatus: data?.paddleStatus || null,
+      error: data?.error || null,
+      missing: data?.missing || null,
+    });
+
     if (data?.paddleErrorCode === 'transaction_default_checkout_url_not_set') {
       throw new Error(PADDLE_MISSING_SETTINGS_ERROR);
     }
-    if (
-      res.status >= 500 ||
-      data?.code === 'CHECKOUT_FAILED' ||
-      res.status === 404 ||
-      res.status === 502 ||
-      res.status === 503
-    ) {
-      throw new Error('Checkout unavailable, please try again in 1 minute');
+    if (res.status === 401) {
+      throw new Error(data?.error || 'Authentication required for checkout. Please sign in again.');
+    }
+    if (res.status === 429) {
+      throw new Error(data?.error || 'Too many checkout attempts. Please wait briefly.');
     }
     if (
       data?.blocked ||
-      res.status === 401 ||
       data?.code === 'PADDLE_ENV_MISMATCH' ||
       data?.code === 'PADDLE_CONFIG_ERROR' ||
       data?.code === 'CREDIT_PACKS_DISABLED' ||
-      data?.code === 'INVALID_PLAN'
+      data?.code === 'INVALID_PLAN' ||
+      data?.code === 'INVALID_PRICE_ID' ||
+      data?.code === 'SAME_PLAN_ACTIVE'
     ) {
       throw new Error(
         formatPaddleCheckoutErrorMessage(
@@ -410,6 +449,19 @@ export async function createServerCheckoutSession(payload: {
           'Checkout unavailable, please try again in 1 minute'
         )
       );
+    }
+    if (data?.paddleErrorCode || data?.paddleStatus) {
+      const detailCode = data?.paddleErrorCode || `Paddle ${data.paddleStatus}`;
+      if (data?.paddleStatus === 401 || data?.paddleStatus === 403) {
+        throw new Error(`Paddle live checkout rejected (${detailCode}). Check live API key / Price IDs.`);
+      }
+      if (data?.paddleStatus === 404 || String(data?.paddleErrorCode || '').includes('not_found')) {
+        throw new Error(`Paddle price or product not found (${detailCode}). Check live Price IDs.`);
+      }
+      throw new Error(`Checkout unavailable (${detailCode}). Please try again.`);
+    }
+    if (typeof data?.error === 'string' && data.error.trim() && data.error !== 'Checkout unavailable, please try again') {
+      throw new Error(data.error.trim());
     }
     throw new Error('Checkout unavailable, please try again in 1 minute');
   }
@@ -432,6 +484,7 @@ async function openServerTransactionCheckout(session: ServerCheckoutSession): Pr
       token: session.clientToken,
     });
   } catch (err) {
+    console.warn('[Paddle] getPaddleClient failed, using hosted checkoutUrl fallback if available:', err);
     if (typeof window !== 'undefined' && session.checkoutUrl) {
       window.location.assign(session.checkoutUrl);
       return;
@@ -439,7 +492,7 @@ async function openServerTransactionCheckout(session: ServerCheckoutSession): Pr
     throw err;
   }
 
-  if (!paddle) {
+  if (!paddle || !(paddle as any).Initialized) {
     if (typeof window !== 'undefined' && session.checkoutUrl) {
       window.location.assign(session.checkoutUrl);
       return;

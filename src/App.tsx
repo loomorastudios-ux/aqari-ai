@@ -2558,11 +2558,11 @@ function AppContent() {
                     onError: (msg) => {
                       setInlineCheckoutLoading(null);
                       setLastInlineFailedPlan(targetPlan);
-                      const safeMsg =
-                        !msg || /http\s*\d{3}/i.test(msg)
-                          ? 'Checkout unavailable, please try again in 1 minute'
-                          : msg;
+                      const safeMsg = msg || 'Checkout unavailable, please try again in 1 minute';
                       setInlineCheckoutError(safeMsg);
+                      if (/authentication required|sign in/i.test(safeMsg)) {
+                        setIsAuthOpen(true);
+                      }
                     },
                     onClose: () => {
                       setInlineCheckoutLoading(null);
@@ -2572,11 +2572,11 @@ function AppContent() {
                   setInlineCheckoutLoading(null);
                   setLastInlineFailedPlan(targetPlan);
                   const rawMsg = String(err?.message || '');
-                  const safeMsg =
-                    !rawMsg || /http\s*\d{3}/i.test(rawMsg)
-                      ? 'Checkout unavailable, please try again in 1 minute'
-                      : rawMsg;
+                  const safeMsg = rawMsg || 'Checkout unavailable, please try again in 1 minute';
                   setInlineCheckoutError(safeMsg);
+                  if (/authentication required|sign in/i.test(safeMsg)) {
+                    setIsAuthOpen(true);
+                  }
                 }
               };
 
