@@ -336,7 +336,7 @@ export async function getPaddleClient(override?: {
 
   if (tokenPrefixType === 'api_key_not_allowed') {
     throw new Error(
-      'Invalid VITE_PADDLE_CLIENT_TOKEN: secret API key prefix (pdl_) must not be used in frontend. Set your Live Client Token (live_...).'
+      'WRONG_CLIENT_TOKEN: VITE_PADDLE_CLIENT_TOKEN must be Client Token from Paddle > Client-side tokens, NOT API Key (secret API key prefix (pdl_) is rejected).'
     );
   }
 
@@ -466,8 +466,13 @@ export async function createServerCheckoutSession(payload: {
     if (res.status === 429) {
       throw new Error(data?.error || 'Too many checkout attempts. Please wait briefly.');
     }
+    if (typeof data?.fix === 'string' && data.fix.trim()) {
+      const errCode = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      throw new Error(errCode ? `${errCode}: ${data.fix.trim()}` : data.fix.trim());
+    }
     if (
       data?.blocked ||
+      data?.code === 'WRONG_CLIENT_TOKEN' ||
       data?.code === 'SANDBOX_PRICE_ID' ||
       data?.code === 'PADDLE_ENV_MISMATCH' ||
       data?.code === 'PADDLE_CONFIG_ERROR' ||
@@ -519,7 +524,11 @@ async function openServerTransactionCheckout(session: ServerCheckoutSession): Pr
     paddle = await getPaddleClient({
       environment: session.environment,
     });
-  } catch (err) {
+  } catch (err: any) {
+    const errText = String(err?.message || '');
+    if (/(WRONG_CLIENT_TOKEN|VITE_PADDLE_CLIENT_TOKEN|environment mismatch|api key prefix)/i.test(errText)) {
+      throw err;
+    }
     console.warn('[Paddle] getPaddleClient failed, using hosted checkoutUrl fallback if available:', err);
     if (typeof window !== 'undefined' && session.checkoutUrl) {
       window.location.assign(session.checkoutUrl);

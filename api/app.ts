@@ -87,6 +87,7 @@ import {
   parsePaddleAmountUSD as parsePaddleAmountUsdStrict,
   resolveServerItemFromPriceId,
   getPaddleKeyPrefixType,
+  classifyPaddleApiKeyHealthType,
   isSandboxPriceIdValue,
 } from '../lib/paddle.js';
 import {
@@ -5545,8 +5546,10 @@ export default async function handler(req: any, res: any) {
       case 'health': {
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         const paddleEnvInfo = resolvePaddleEnv();
-        const hasPaddleKey = Boolean(cleanPaddleApiKey(getEnv('PADDLE_API_KEY')));
-        const hasClientToken = Boolean(
+        const rawPaddleKey = getEnv('PADDLE_API_KEY');
+        const paddleApiKeyType = classifyPaddleApiKeyHealthType(rawPaddleKey);
+        const hasPaddleKey = Boolean(cleanPaddleApiKey(rawPaddleKey));
+        const clientTokenPresent = Boolean(
           cleanEnvValue(
             getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
               getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
@@ -5569,7 +5572,9 @@ export default async function handler(req: any, res: any) {
             ...(missingStorage.length > 0 ? { missing: missingStorage } : {}),
             paddleEnv,
             hasPaddleKey,
-            hasClientToken,
+            hasClientToken: clientTokenPresent,
+            paddleApiKeyType,
+            clientTokenPresent,
             paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
           });
         }
@@ -5581,7 +5586,9 @@ export default async function handler(req: any, res: any) {
           latencyMs: hc.latencyMs,
           paddleEnv,
           hasPaddleKey,
-          hasClientToken,
+          hasClientToken: clientTokenPresent,
+          paddleApiKeyType,
+          clientTokenPresent,
           paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
         });
       }
@@ -5589,8 +5596,10 @@ export default async function handler(req: any, res: any) {
       case 'gethealth': {
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         const paddleEnvInfo = resolvePaddleEnv();
-        const hasPaddleKey = Boolean(cleanPaddleApiKey(getEnv('PADDLE_API_KEY')));
-        const hasClientToken = Boolean(
+        const rawPaddleKey = getEnv('PADDLE_API_KEY');
+        const paddleApiKeyType = classifyPaddleApiKeyHealthType(rawPaddleKey);
+        const hasPaddleKey = Boolean(cleanPaddleApiKey(rawPaddleKey));
+        const clientTokenPresent = Boolean(
           cleanEnvValue(
             getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
               getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
@@ -5608,7 +5617,9 @@ export default async function handler(req: any, res: any) {
           version: '1.0',
           paddleEnv,
           hasPaddleKey,
-          hasClientToken,
+          hasClientToken: clientTokenPresent,
+          paddleApiKeyType,
+          clientTokenPresent,
           paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
         });
       }
@@ -10893,6 +10904,7 @@ export default async function handler(req: any, res: any) {
             return res.status(400).json({
               success: false,
               error: creds.error,
+              ...(creds.fix ? { fix: creds.fix } : {}),
               ...(creds.missing?.length ? { missing: creds.missing } : {}),
               code: creds.code || 'PADDLE_CONFIG_ERROR',
             });

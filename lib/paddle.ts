@@ -56,13 +56,24 @@ export function getPaddleKeyPrefixType(key: string): string {
   const k = cleanPaddleApiKey(key);
   if (!k) return 'missing';
   if (k.startsWith('pdl_live_apikey_')) return 'pdl_live_apikey';
+  if (k.startsWith('pdl_sandbox_apikey_')) return 'pdl_sandbox_apikey';
   if (k.startsWith('pdl_sdbx_apikey_')) return 'pdl_sdbx_apikey';
   if (k.startsWith('pdl_ntfset_')) return 'webhook_secret_not_api_key';
   if (k.startsWith('live_')) return 'client_token_not_api_key';
   if (k.startsWith('test_')) return 'sandbox_client_token_not_api_key';
   if (k.startsWith('pdl_live_')) return 'pdl_live';
-  if (k.startsWith('pdl_sdbx_')) return 'pdl_sdbx';
+  if (k.startsWith('pdl_sdbx_') || k.startsWith('pdl_sandbox_')) return 'pdl_sdbx';
   return 'invalid_prefix';
+}
+
+export function classifyPaddleApiKeyHealthType(
+  rawKey?: string | null
+): 'live' | 'sandbox' | 'client_token_wrong' | 'missing' {
+  const k = cleanPaddleApiKey(rawKey);
+  if (!k) return 'missing';
+  if (k.startsWith('pdl_live_apikey_')) return 'live';
+  if (k.startsWith('pdl_sandbox_apikey_') || k.startsWith('pdl_sdbx_apikey_')) return 'sandbox';
+  return 'client_token_wrong';
 }
 
 export function isSandboxPriceIdValue(priceId?: string | null): boolean {
@@ -417,9 +428,60 @@ export function validatePaddleServerCredentials():
       ok: false;
       status: 400;
       error: string;
-      code: 'PADDLE_ENV_MISMATCH' | 'PADDLE_CONFIG_ERROR';
+      code:
+        | 'MISSING_PADDLE_API_KEY'
+        | 'WRONG_PADDLE_API_KEY_TYPE'
+        | 'WRONG_CLIENT_TOKEN'
+        | 'PADDLE_ENV_MISMATCH'
+        | 'PADDLE_CONFIG_ERROR';
+      fix?: string;
       missing?: string[];
     } {
+  const apiKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
+  if (!apiKey) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'MISSING_PADDLE_API_KEY',
+      error: 'MISSING_PADDLE_API_KEY',
+      fix: 'Add PADDLE_API_KEY in Vercel Production',
+      missing: ['PADDLE_API_KEY'],
+    };
+  }
+
+  const isLiveApiKey = apiKey.startsWith('pdl_live_apikey_');
+  const isSandboxApiKey =
+    apiKey.startsWith('pdl_sandbox_apikey_') || apiKey.startsWith('pdl_sdbx_apikey_');
+  if (!isLiveApiKey && !isSandboxApiKey) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'WRONG_PADDLE_API_KEY_TYPE',
+      error: 'WRONG_PADDLE_API_KEY_TYPE',
+      fix: 'PADDLE_API_KEY in Vercel is a Client Token. Replace it with API Key from Paddle > Developer Tools > API keys, starting with pdl_live_apikey_',
+      missing: ['PADDLE_API_KEY'],
+    };
+  }
+
+  const viteClientToken = cleanEnvStr(getEnv('VITE_PADDLE_CLIENT_TOKEN'));
+  const serverClientToken = cleanEnvStr(
+    getEnv('PADDLE_CLIENT_SIDE_TOKEN') || getEnv('PADDLE_CLIENT_TOKEN')
+  );
+  const clientToken = viteClientToken || serverClientToken;
+  if (
+    (viteClientToken && viteClientToken.startsWith('pdl_')) ||
+    (clientToken && clientToken.startsWith('pdl_'))
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'WRONG_CLIENT_TOKEN',
+      error: 'WRONG_CLIENT_TOKEN',
+      fix: 'VITE_PADDLE_CLIENT_TOKEN must be Client Token from Paddle > Client-side tokens, NOT API Key',
+      missing: ['VITE_PADDLE_CLIENT_TOKEN'],
+    };
+  }
+
   const envInfo = resolvePaddleEnv();
   if (envInfo.invalidEnv) {
     return {
@@ -451,43 +513,19 @@ export function validatePaddleServerCredentials():
     };
   }
 
-  const apiKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
-  if (!apiKey) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'PADDLE_CONFIG_ERROR',
-      error: 'Missing Paddle config: PADDLE_API_KEY',
-      missing: ['PADDLE_API_KEY'],
-    };
-  }
-
   if (
-    apiKey.startsWith('live_') ||
-    apiKey.startsWith('test_') ||
-    apiKey.startsWith('pdl_ntfset_') ||
-    !apiKey.startsWith('pdl_')
+    !envInfo.isSandbox &&
+    (isSandboxApiKey || apiKey.startsWith('pdl_sdbx') || apiKey.startsWith('pdl_sandbox') || apiKey.toLowerCase().includes('sandbox'))
   ) {
     return {
       ok: false,
       status: 400,
-      code: 'PADDLE_CONFIG_ERROR',
-      error:
-        'Invalid Paddle config: PADDLE_API_KEY must be a server API key (pdl_live_apikey_...), not a client token or webhook secret.',
-      missing: ['PADDLE_API_KEY'],
-    };
-  }
-
-  if (!envInfo.isSandbox && (apiKey.startsWith('pdl_sdbx') || apiKey.toLowerCase().includes('sandbox'))) {
-    return {
-      ok: false,
-      status: 400,
       code: 'PADDLE_ENV_MISMATCH',
       error: 'Paddle environment mismatch',
       missing: ['PADDLE_API_KEY'],
     };
   }
-  if (envInfo.isSandbox && apiKey.startsWith('pdl_live')) {
+  if (envInfo.isSandbox && (isLiveApiKey || apiKey.startsWith('pdl_live'))) {
     return {
       ok: false,
       status: 400,
@@ -497,11 +535,6 @@ export function validatePaddleServerCredentials():
     };
   }
 
-  const clientToken = cleanEnvStr(
-    getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
-      getEnv('PADDLE_CLIENT_TOKEN') ||
-      getEnv('VITE_PADDLE_CLIENT_TOKEN')
-  );
   if (clientToken && !envInfo.isSandbox && clientToken.startsWith('test_')) {
     return {
       ok: false,

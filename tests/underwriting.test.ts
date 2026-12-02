@@ -1498,7 +1498,8 @@ test('Backend Paddle endpoints fail closed without test-key fallback when env va
   });
   assert.equal(checkoutRes.statusCode, 400);
   assert.equal(checkoutRes.data.success, false);
-  assert.match(String(checkoutRes.data.error), /Missing Paddle config: PADDLE_API_KEY/);
+  assert.equal(checkoutRes.data.error, 'MISSING_PADDLE_API_KEY');
+  assert.equal(checkoutRes.data.fix, 'Add PADDLE_API_KEY in Vercel Production');
 
   const verifyRes = await invokeApi({
     action: 'verify-payment',
@@ -2004,10 +2005,11 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
     body: { plan: 'pro' },
   });
   assert.equal(missingKeyRes.statusCode, 400);
-  assert.match(String(missingKeyRes.data.error), /Missing Paddle config: PADDLE_API_KEY/);
+  assert.equal(missingKeyRes.data.error, 'MISSING_PADDLE_API_KEY');
+  assert.equal(missingKeyRes.data.fix, 'Add PADDLE_API_KEY in Vercel Production');
 
   // 2. Block sandbox key / sandbox token in live mode AND conflicting PADDLE_ENVIRONMENT vs VITE_PADDLE_ENVIRONMENT -> 400 'Paddle environment mismatch'
-  process.env.PADDLE_API_KEY = 'pdl_sdbx_key_should_fail_in_live';
+  process.env.PADDLE_API_KEY = 'pdl_sdbx_apikey_should_fail_in_live';
   process.env.VITE_PADDLE_ENVIRONMENT = 'live';
   const sdbxKeyRes = await invokeApi({
     action: 'checkout',
@@ -2461,7 +2463,7 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   const testSecret = 'pdl_ntfset_entitle_rules_test';
   process.env.PADDLE_WEBHOOK_SECRET = testSecret;
   process.env.PADDLE_ENVIRONMENT = 'live';
-  process.env.PADDLE_API_KEY = 'pdl_live_entitle_rules_key';
+  process.env.PADDLE_API_KEY = 'pdl_live_apikey_entitle_rules_key';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'live_entitle_rules_tok';
   process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_backend_c25_19';
 
@@ -3693,7 +3695,7 @@ test('Phase 6 Paddle Security: rejects fake/expired webhook signatures (401), re
 
   const webhookSecret = 'pdl_ntfset_phase6_security_secret';
   process.env.PADDLE_ENVIRONMENT = 'sandbox';
-  process.env.PADDLE_API_KEY = 'pdl_sdbx_phase6_apikey';
+  process.env.PADDLE_API_KEY = 'pdl_sdbx_apikey_phase6';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'test_phase6_client_token';
   process.env.PADDLE_WEBHOOK_SECRET = webhookSecret;
   process.env.PADDLE_PRICE_ID_STARTER = 'pri_p6_starter_75';
@@ -5655,7 +5657,7 @@ test('API resilience & CSP: /api/app?action=pricing returns 200 during Redis out
   const prevPaddleClientTok = process.env.VITE_PADDLE_CLIENT_TOKEN;
   const prevPaddleEnv = process.env.PADDLE_ENVIRONMENT;
   process.env.PADDLE_ENVIRONMENT = 'live';
-  process.env.PADDLE_API_KEY = 'pdl_live_secret_must_not_leak';
+  process.env.PADDLE_API_KEY = 'pdl_live_apikey_secret_must_not_leak';
   process.env.VITE_PADDLE_CLIENT_TOKEN = 'live_token_must_not_leak';
   try {
     const healthRes = await invokeApi({ method: 'GET', action: 'health' });
@@ -5664,7 +5666,9 @@ test('API resilience & CSP: /api/app?action=pricing returns 200 during Redis out
     assert.equal(healthRes.data.paddleEnv, 'live');
     assert.equal(healthRes.data.hasPaddleKey, true);
     assert.equal(healthRes.data.hasClientToken, true);
-    assert.equal(JSON.stringify(healthRes.data).includes('pdl_live_secret_must_not_leak'), false);
+    assert.equal(healthRes.data.paddleApiKeyType, 'live');
+    assert.equal(healthRes.data.clientTokenPresent, true);
+    assert.equal(JSON.stringify(healthRes.data).includes('pdl_live_apikey_secret_must_not_leak'), false);
     assert.equal(JSON.stringify(healthRes.data).includes('live_token_must_not_leak'), false);
   } finally {
     if (prevPaddleKey === undefined) delete process.env.PADDLE_API_KEY;
@@ -5865,7 +5869,9 @@ test('Prompt 10 — Paddle key hygiene, sandbox Price ID rejection, authenticati
   const badKeyCreds = validatePaddleServerCredentials();
   assert.equal(badKeyCreds.ok, false);
   if (!badKeyCreds.ok) {
-    assert.equal(badKeyCreds.code, 'PADDLE_CONFIG_ERROR');
+    assert.equal(badKeyCreds.code, 'WRONG_PADDLE_API_KEY_TYPE');
+    assert.equal(badKeyCreds.error, 'WRONG_PADDLE_API_KEY_TYPE');
+    assert.match(String(badKeyCreds.fix), /Replace it with API Key/);
   }
 
   // 3. Reject Sandbox Price ID when PADDLE_ENVIRONMENT=live
@@ -6045,6 +6051,135 @@ test('Prompt 10 — en-GB dates, Arabic comma/decimal parsing, Cap Rate >25% gua
     assert.equal(res.data.success, true);
   }
 });
+
+test('Paddle config validation returns exact MISSING_PADDLE_API_KEY, WRONG_PADDLE_API_KEY_TYPE, WRONG_CLIENT_TOKEN + fix and health diagnostic types', async (t) => {
+  const { createServerCheckoutSession, getPaddleClient } = await import('../src/utils/paddleClient.ts');
+
+  const envKeys = [
+    'PADDLE_ENVIRONMENT',
+    'VITE_PADDLE_ENVIRONMENT',
+    'PADDLE_API_KEY',
+    'VITE_PADDLE_CLIENT_TOKEN',
+    'PADDLE_CLIENT_SIDE_TOKEN',
+    'PADDLE_CLIENT_TOKEN',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of envKeys) saved[k] = process.env[k];
+  const prevFetch = globalThis.fetch;
+
+  const buyerEmail = `p11_cfg_${Date.now()}@aqari.test`;
+  await seedTestStoreUser(buyerEmail, { email: buyerEmail, plan: 'free' });
+  const buyerCookie = await createTestSessionCookie(buyerEmail);
+
+  t.after(async () => {
+    globalThis.fetch = prevFetch;
+    for (const k of envKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    await deleteTestUsers(buyerEmail);
+  });
+
+  process.env.PADDLE_ENVIRONMENT = 'live';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'live';
+
+  // 1. Missing PADDLE_API_KEY -> createCheckout + health
+  delete process.env.PADDLE_API_KEY;
+  delete process.env.VITE_PADDLE_CLIENT_TOKEN;
+  delete process.env.PADDLE_CLIENT_SIDE_TOKEN;
+  delete process.env.PADDLE_CLIENT_TOKEN;
+
+  const hMissing = await invokeApi({ method: 'GET', action: 'health' });
+  assert.equal(hMissing.statusCode, 200);
+  assert.equal(hMissing.data.paddleApiKeyType, 'missing');
+  assert.equal(hMissing.data.clientTokenPresent, false);
+
+  const coMissing = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter' },
+  });
+  assert.equal(coMissing.statusCode, 400);
+  assert.equal(coMissing.data.error, 'MISSING_PADDLE_API_KEY');
+  assert.equal(coMissing.data.fix, 'Add PADDLE_API_KEY in Vercel Production');
+
+  // 2. Client token or wrong prefix placed in PADDLE_API_KEY -> health shows 'client_token_wrong', createCheckout shows exact fix, frontend surfaces exact fix
+  for (const badKey of ['live_client_token_in_api_key', 'test_sdbx_client', 'pdl_ntfset_webhook_sec', 'pdl_live_no_apikey_tag']) {
+    process.env.PADDLE_API_KEY = badKey;
+    const hBad = await invokeApi({ method: 'GET', action: 'health' });
+    assert.equal(hBad.data.paddleApiKeyType, 'client_token_wrong');
+    assert.equal(JSON.stringify(hBad.data).includes(badKey), false);
+
+    const coBad = await invokeApi({
+      action: 'createCheckout',
+      method: 'POST',
+      headers: { cookie: buyerCookie },
+      body: { plan: 'starter' },
+    });
+    assert.equal(coBad.statusCode, 400);
+    assert.equal(coBad.data.error, 'WRONG_PADDLE_API_KEY_TYPE');
+    assert.equal(
+      coBad.data.fix,
+      'PADDLE_API_KEY in Vercel is a Client Token. Replace it with API Key from Paddle > Developer Tools > API keys, starting with pdl_live_apikey_'
+    );
+  }
+
+  // Frontend createServerCheckoutSession must surface exact fix text verbatim (never generic "Checkout unavailable")
+  globalThis.fetch = (async (url: any, opts?: any) => {
+    if (String(url).includes('/api/app?action=createCheckout')) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'WRONG_PADDLE_API_KEY_TYPE',
+          code: 'WRONG_PADDLE_API_KEY_TYPE',
+          fix: 'PADDLE_API_KEY in Vercel is a Client Token. Replace it with API Key from Paddle > Developer Tools > API keys, starting with pdl_live_apikey_',
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return prevFetch(url, opts);
+  }) as any;
+
+  await assert.rejects(
+    () => createServerCheckoutSession({ plan: 'starter' }),
+    (err: any) =>
+      String(err?.message || '').includes('Replace it with API Key from Paddle > Developer Tools > API keys, starting with pdl_live_apikey_') &&
+      !String(err?.message || '').includes('Checkout unavailable')
+  );
+  globalThis.fetch = prevFetch;
+
+  // 3. Sandbox API key prefix health check ('pdl_sandbox_apikey_' and 'pdl_sdbx_apikey_')
+  process.env.PADDLE_API_KEY = 'pdl_sandbox_apikey_health_test';
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'live_ok_client_tok';
+  const hSdbx = await invokeApi({ method: 'GET', action: 'health' });
+  assert.equal(hSdbx.data.paddleApiKeyType, 'sandbox');
+  assert.equal(hSdbx.data.clientTokenPresent, true);
+  assert.equal(JSON.stringify(hSdbx.data).includes('pdl_sandbox_apikey_health_test'), false);
+  assert.equal(JSON.stringify(hSdbx.data).includes('live_ok_client_tok'), false);
+
+  // 4. API key placed in VITE_PADDLE_CLIENT_TOKEN -> WRONG_CLIENT_TOKEN + fix on both backend & frontend
+  process.env.PADDLE_API_KEY = 'pdl_live_apikey_valid_server_key';
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'pdl_live_apikey_wrongly_set_in_client_token';
+  const coWrongClient = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter' },
+  });
+  assert.equal(coWrongClient.statusCode, 400);
+  assert.equal(coWrongClient.data.error, 'WRONG_CLIENT_TOKEN');
+  assert.equal(
+    coWrongClient.data.fix,
+    'VITE_PADDLE_CLIENT_TOKEN must be Client Token from Paddle > Client-side tokens, NOT API Key'
+  );
+
+  await assert.rejects(
+    () => getPaddleClient({ environment: 'production' }),
+    /WRONG_CLIENT_TOKEN: VITE_PADDLE_CLIENT_TOKEN must be Client Token from Paddle > Client-side tokens, NOT API Key/
+  );
+});
+
 
 
 
