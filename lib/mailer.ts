@@ -1,5 +1,5 @@
-import { PlanKey, PLANS, PRODUCTION_URL } from './plans';
-import { appendEmailLog } from './serverStore';
+import { PlanKey, PLANS, PRODUCTION_URL } from './plans.js';
+import { appendEmailLog } from './serverStore.js';
 
 export const EMAIL_FROM = 'AQARI Terminal <onboarding@resend.dev>';
 export const EMAIL_FROM_ADDRESS = 'onboarding@resend.dev';

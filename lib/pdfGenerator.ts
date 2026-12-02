@@ -1,14 +1,14 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-import { calculateUnderwriting, type UnderwritingInputs, type UnderwritingResult } from './underwriting';
+import { calculateUnderwriting, type UnderwritingInputs, type UnderwritingResult } from './underwriting.js';
 import {
   AI_DISCLAIMER_AR,
   AI_DISCLAIMER_EN,
   buildAiFallbackAnalysis,
   validateAiAnalysisOutput,
   type AiAnalysisOutput,
-} from './ai';
-import type { MarketDataResult } from './marketData';
-import { NO_BENCHMARK_MESSAGE, type BenchmarkComparisonResult } from './marketBenchmarks';
+} from './ai.js';
+import type { MarketDataResult } from './marketData.js';
+import { NO_BENCHMARK_MESSAGE, type BenchmarkComparisonResult } from './marketBenchmarks.js';
 
 export const PDF_AI_DISCLAIMER_EN = AI_DISCLAIMER_EN;
 export const PDF_AI_DISCLAIMER_AR = AI_DISCLAIMER_AR;

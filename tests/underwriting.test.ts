@@ -2287,7 +2287,7 @@ test('OPTIONS preflight returns 200 with CORS headers and no auth check; mode=re
   assert.equal(optRes.headers['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS');
   assert.equal(
     optRes.headers['Access-Control-Allow-Headers'],
-    'Content-Type, Authorization'
+    'Content-Type, Authorization, x-admin-token'
   );
 
   const directCookie = await createTestSessionCookie('directcheckout@aqari.test');
@@ -3045,34 +3045,43 @@ test('Phase 4 Input Validation, Branding Logo Safety, Persistent Rate Limiting, 
   }
 });
 
-test('Admin CORS & Cross-Domain Session: strict https://admin-aqari2.vercel.app origin, OPTIONS 200, SameSite=None only for admin origin', async (t) => {
+test('Admin & App CORS + Cross-Domain Session: allowlisted origins echo Origin, OPTIONS 200 w/ x-admin-token, SameSite=None only for admin origins', async (t) => {
   const {
     ADMIN_ALLOWED_ORIGIN,
+    ADMIN_ALLOWED_ORIGINS,
+    ALLOWED_CORS_ORIGINS,
     createSession,
     destroySession,
     isAdminRequestOrigin,
   } = await import('../lib/auth');
 
   assert.equal(ADMIN_ALLOWED_ORIGIN, 'https://admin-aqari2.vercel.app');
+  assert.ok(ADMIN_ALLOWED_ORIGINS.includes('https://admin-jomg638m3-aqari2.vercel.app'));
+  assert.ok(ADMIN_ALLOWED_ORIGINS.includes('https://admin-eight-beige-99.vercel.app'));
+  assert.ok(ALLOWED_CORS_ORIGINS.includes('https://aqari-ai-rho.vercel.app'));
 
-  // 1. OPTIONS preflight returns 200 with admin CORS headers and NO auth check on both /api/app and /api/admin
+  // 1. OPTIONS preflight returns 200 with exact echoed origin + CORS headers and NO auth check on both /api/app and /api/admin
   for (const fn of [invokeApi, invokeAdminApi]) {
-    const optAllowed = await fn({
-      action: 'users',
-      method: 'OPTIONS',
-      headers: { origin: 'https://admin-aqari2.vercel.app' },
-    });
-    assert.equal(optAllowed.statusCode, 200);
-    assert.equal(optAllowed.headers['Access-Control-Allow-Origin'], 'https://admin-aqari2.vercel.app');
-    assert.equal(optAllowed.headers['Access-Control-Allow-Credentials'], 'true');
-    assert.equal(optAllowed.headers['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS');
-    assert.equal(optAllowed.headers['Access-Control-Allow-Headers'], 'Content-Type, Authorization');
+    for (const goodOrigin of ALLOWED_CORS_ORIGINS) {
+      const optAllowed = await fn({
+        action: 'users',
+        method: 'OPTIONS',
+        headers: { origin: goodOrigin },
+      });
+      assert.equal(optAllowed.statusCode, 200);
+      assert.equal(optAllowed.headers['Access-Control-Allow-Origin'], goodOrigin);
+      assert.equal(optAllowed.headers['Access-Control-Allow-Credentials'], 'true');
+      assert.equal(optAllowed.headers['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS');
+      assert.equal(
+        optAllowed.headers['Access-Control-Allow-Headers'],
+        'Content-Type, Authorization, x-admin-token'
+      );
+    }
 
     // Disallowed / arbitrary origins NEVER get * or reflected Access-Control-Allow-Origin
     for (const badOrigin of [
       'https://evil.com',
       'https://other-admin.vercel.app',
-      'https://aqari-ai-rho.vercel.app',
       'http://localhost:5173',
     ]) {
       const optBlocked = await fn({
@@ -5666,4 +5675,73 @@ test('API resilience & CSP: /api/app?action=pricing returns 200 during Redis out
     else process.env.PADDLE_ENVIRONMENT = prevPaddleEnv;
   }
 });
+
+test('CORS + adminGetStats + Crash Resilience: health/adminGetStats/error responses always include exact Origin CORS headers and JSON INTERNAL code', async (t) => {
+  const prevAdminEmail = process.env.ADMIN_EMAIL;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const adminEmail = 'cors_stats_admin@aqari.test';
+  process.env.ADMIN_EMAIL = adminEmail;
+  process.env.NODE_ENV = 'test';
+  t.after(() => {
+    if (prevAdminEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = prevAdminEmail;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  });
+
+  // 1. /api/app?action=health from main app origin returns 200 + CORS headers
+  const healthRes = await invokeApi({
+    method: 'GET',
+    action: 'health',
+    headers: { origin: 'https://aqari-ai-rho.vercel.app' },
+  });
+  assert.equal(healthRes.statusCode, 200);
+  assert.equal(healthRes.data.status, 'ok');
+  assert.equal(healthRes.headers['Access-Control-Allow-Origin'], 'https://aqari-ai-rho.vercel.app');
+  assert.equal(healthRes.headers['Access-Control-Allow-Credentials'], 'true');
+
+  // 2. /api/app?action=adminGetStats from new Vercel admin origins gets CORS + 200 when authenticated
+  const adminCookie = await createTestSessionCookie(adminEmail);
+  for (const adminOrigin of [
+    'https://admin-jomg638m3-aqari2.vercel.app',
+    'https://admin-eight-beige-99.vercel.app',
+  ]) {
+    const preflight = await invokeApi({
+      method: 'OPTIONS',
+      action: 'adminGetStats',
+      headers: { origin: adminOrigin },
+    });
+    assert.equal(preflight.statusCode, 200);
+    assert.equal(preflight.headers['Access-Control-Allow-Origin'], adminOrigin);
+    assert.equal(
+      preflight.headers['Access-Control-Allow-Headers'],
+      'Content-Type, Authorization, x-admin-token'
+    );
+
+    const statsRes = await invokeApi({
+      method: 'GET',
+      action: 'adminGetStats',
+      headers: { origin: adminOrigin, cookie: adminCookie },
+    });
+    assert.equal(statsRes.statusCode, 200);
+    assert.equal(statsRes.data.success, true);
+    assert.equal(typeof statsRes.data.totalUsers, 'number');
+    assert.equal(statsRes.headers['Access-Control-Allow-Origin'], adminOrigin);
+    assert.equal(statsRes.headers['Access-Control-Allow-Credentials'], 'true');
+  }
+
+  // 3. Unhandled internal error still returns CORS headers + clean JSON { error: "Server error", code: "INTERNAL" }
+  const errRes = await invokeApi({
+    method: 'GET',
+    action: '__test_unhandled_error',
+    headers: { origin: 'https://admin-jomg638m3-aqari2.vercel.app' },
+  });
+  assert.equal(errRes.statusCode, 500);
+  assert.equal(errRes.data.error, 'Server error');
+  assert.equal(errRes.data.code, 'INTERNAL');
+  assert.equal(errRes.headers['Access-Control-Allow-Origin'], 'https://admin-jomg638m3-aqari2.vercel.app');
+  assert.equal(errRes.headers['Access-Control-Allow-Credentials'], 'true');
+  assert.equal(JSON.stringify(errRes.data).includes('test_secret_leak_value'), false);
+});
+
 

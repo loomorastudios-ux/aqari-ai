@@ -1,12 +1,12 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-import { isAdminUser, AuthSessionUser } from './auth';
+import { isAdminUser, AuthSessionUser } from './auth.js';
 import {
   getAllServerUsersFromDb,
   getAllPaymentsFromDb,
   getAnalyses,
   getAuditLog,
   getUserIdForEmail,
-} from './serverStore';
+} from './serverStore.js';
 
 export interface ExportedBackupPayload {
   exportedAt: string;

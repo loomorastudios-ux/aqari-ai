@@ -1,6 +1,6 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import crypto from 'crypto';
-import { requireAdmin, applyAdminOnlyCors } from '../lib/auth';
+import { requireAdmin, applyAdminOnlyCors } from '../lib/auth.js';
 import {
   StorageUnavailableError,
   getUserFromDb,
@@ -30,9 +30,9 @@ import {
   getAuditLogsFromDb,
   normalizeEmail,
   hydratePricingConfig,
-} from '../lib/serverStore';
-import { exportAllData } from '../lib/backup';
-import { calculateUnderwriting, computePortfolioAggregation } from '../lib/underwriting';
+} from '../lib/serverStore.js';
+import { exportAllData } from '../lib/backup.js';
+import { calculateUnderwriting, computePortfolioAggregation } from '../lib/underwriting.js';
 
 // =========================================================================
 // 1. INLINED PLANS, SECURITY & ENV HELPERS (Zero external ../lib imports)
@@ -918,11 +918,18 @@ function getQueryParam(req: any, url: URL, key: string): string {
 
 export default async function handler(req: any, res: any) {
   applyAdminOnlyCors(req, res);
-  if (req?.method === 'OPTIONS') {
-    if (typeof res?.end === 'function') {
+  if (String(req?.method || '').toUpperCase() === 'OPTIONS') {
+    if (typeof res?.status === 'function' && typeof res?.end === 'function') {
       return res.status(200).end();
     }
-    return res.status(200).json({ ok: true });
+    if (typeof res?.status === 'function' && typeof res?.json === 'function') {
+      return res.status(200).json({ ok: true });
+    }
+    if (res) {
+      res.statusCode = 200;
+      res.end?.();
+    }
+    return;
   }
 
   let action = 'users';
@@ -2327,17 +2334,22 @@ export default async function handler(req: any, res: any) {
         });
     }
   } catch (err: any) {
-    console.error(`/api/admin?action=${action} error:`, err);
-    if (err instanceof StorageUnavailableError) {
-      return res.status(500).json({
-        success: false,
-        error: 'storage unavailable',
-      });
-    }
-    const isProd = getEnv('VERCEL_ENV') === 'production' || getEnv('NODE_ENV') === 'production';
-    return res.status(500).json({
-      success: false,
-      error: isProd ? 'internal error' : err?.message || 'Admin API error',
-    });
+    applyAdminOnlyCors(req, res);
+    console.error(`/api/admin?action=${action} error:`, err?.message || 'Error');
+    const payload =
+      err instanceof StorageUnavailableError
+        ? { success: false, error: 'storage unavailable' }
+        : { success: false, error: 'Server error', code: 'INTERNAL' };
+    try {
+      if (typeof res?.status === 'function' && typeof res?.json === 'function') {
+        return res.status(500).json(payload);
+      }
+      if (res) {
+        res.statusCode = 500;
+        res.setHeader?.('Content-Type', 'application/json');
+        res.end?.(JSON.stringify(payload));
+      }
+    } catch {}
+    return;
   }
 }

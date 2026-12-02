@@ -1,5 +1,5 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-import { getRedisClient, isRedisConfigured } from './serverStore';
+import { getRedisClient, isRedisConfigured } from './serverStore.js';
 
 export interface LiveMarketCity {
   city: string;

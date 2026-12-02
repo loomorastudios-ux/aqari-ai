@@ -1,10 +1,9 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import crypto from 'crypto';
-import { GoogleGenAI, Type } from '@google/genai';
-import type { UnderwritingInputs, UnderwritingResult } from './underwriting';
-import type { MarketDataResult } from './marketData';
-import { MARKET_CACHE_TTL_SECONDS, MARKET_CACHE_TTL_MS } from './marketData';
-import { getRedisClient, isRedisConfigured } from './serverStore';
+import type { UnderwritingInputs, UnderwritingResult } from './underwriting.js';
+import type { MarketDataResult } from './marketData.js';
+import { MARKET_CACHE_TTL_SECONDS, MARKET_CACHE_TTL_MS } from './marketData.js';
+import { getRedisClient, isRedisConfigured } from './serverStore.js';
 
 export const AI_MODEL = 'gemini-4-hydrogen';
 export const AI_TEMPERATURE = 0.2;
@@ -487,6 +486,7 @@ export async function generateValidatedPropertyAnalysis(params: {
     }
 
     try {
+      const { GoogleGenAI, Type } = await import('@google/genai');
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: {

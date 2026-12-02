@@ -1,6 +1,5 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import crypto from 'crypto';
-import { GoogleGenAI, Type } from '@google/genai';
 import {
   getSessionFromRequest,
   createSession,
@@ -8,7 +7,7 @@ import {
   verifyGoogleIdToken,
   requireAdmin,
   applyAdminOnlyCors,
-} from '../lib/auth';
+} from '../lib/auth.js';
 import {
   StorageUnavailableError,
   healthCheckStorage,
@@ -68,7 +67,7 @@ import {
   FeedbackType,
   getMarketBenchmarksFromDb,
   upsertMarketBenchmarkInDb,
-} from '../lib/serverStore';
+} from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
   findMarketBenchmark,
@@ -76,7 +75,7 @@ import {
   type BenchmarkConfidence,
   type MarketBenchmarkRecord,
   type BenchmarkComparisonResult,
-} from '../lib/marketBenchmarks';
+} from '../lib/marketBenchmarks.js';
 import {
   getServerPrices,
   resolvePaddleEnv,
@@ -87,7 +86,7 @@ import {
   createPaddleServerTransaction,
   parsePaddleAmountUSD as parsePaddleAmountUsdStrict,
   resolveServerItemFromPriceId,
-} from '../lib/paddle';
+} from '../lib/paddle.js';
 import {
   calculateUnderwriting,
   calculateMonthlyMortgage,
@@ -95,8 +94,8 @@ import {
   runMonteCarloSimulation,
   computePortfolioAggregation,
   type UnderwritingInputs,
-} from '../lib/underwriting';
-import { getMarketData } from '../lib/marketData';
+} from '../lib/underwriting.js';
+import { getMarketData } from '../lib/marketData.js';
 import {
   AI_MODEL,
   AI_TEMPERATURE,
@@ -104,14 +103,14 @@ import {
   AI_DISCLAIMER_EN,
   AI_DISCLAIMER_AR,
   generateValidatedPropertyAnalysis,
-} from '../lib/ai';
+} from '../lib/ai.js';
 import {
   buildServerAnalysisPdfBytes,
   buildInstitutionalMemorandumBytes,
   buildServerMemorandumPdfBytes,
   buildServerPropertyStudioPdfBytes,
   buildServerWhiteGlovePdfBytes,
-} from '../lib/pdfGenerator';
+} from '../lib/pdfGenerator.js';
 
 // =========================================================================
 // 1. INLINED PLANS & TIER MAPPING
@@ -4634,10 +4633,11 @@ function safeParseBody(req: any): Record<string, any> {
 // 5B. AI GEMINI CLIENT, PORTFOLIO INTELLIGENCE, WORKSPACE RBAC & GLOBAL INTEL
 // =========================================================================
 
-function getServerGeminiClient(): GoogleGenAI | null {
+async function getServerGeminiClient() {
   const key = String(process.env.GEMINI_API_KEY || '').trim();
   if (!key) return null;
-  return new GoogleGenAI({
+  const { GoogleGenAI, Type } = await import('@google/genai');
+  const ai = new GoogleGenAI({
     apiKey: key,
     httpOptions: {
       headers: {
@@ -4645,6 +4645,7 @@ function getServerGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+  return { ai, Type };
 }
 
 function stripBase64DataUrl(raw: string): { mimeType: string; data: string } {
@@ -5394,7 +5395,37 @@ function sanitizeServerErrorText(msg: unknown): string {
 // 6. MAIN SERVERLESS HANDLER (NEVER RETURNS 500 EXCEPT FATAL INTERNAL ERRORS)
 // =========================================================================
 
+function sendSafeJsonResponse(req: any, res: any, statusCode: number, payload: Record<string, any>) {
+  applyAdminOnlyCors(req, res);
+  try {
+    if (typeof res?.status === 'function' && typeof res?.json === 'function') {
+      return res.status(statusCode).json(payload);
+    }
+    if (res) {
+      res.statusCode = statusCode;
+      res.setHeader?.('Content-Type', 'application/json');
+      res.end?.(JSON.stringify(payload));
+    }
+  } catch {}
+  return;
+}
+
 export default async function handler(req: any, res: any) {
+  applyAdminOnlyCors(req, res);
+  if (String(req?.method || '').toUpperCase() === 'OPTIONS') {
+    if (typeof res?.status === 'function' && typeof res?.end === 'function') {
+      return res.status(200).end();
+    }
+    if (typeof res?.status === 'function' && typeof res?.json === 'function') {
+      return res.status(200).json({ ok: true });
+    }
+    if (res) {
+      res.statusCode = 200;
+      res.end?.();
+    }
+    return;
+  }
+
   let action = '';
   let url: URL;
   try {
@@ -5404,13 +5435,6 @@ export default async function handler(req: any, res: any) {
       url = new URL(req?.url || '/api/app', `http://${req?.headers?.host || 'localhost:3000'}`);
     } catch {
       url = new URL('/api/app', 'http://localhost:3000');
-    }
-
-    if (req?.method === 'OPTIONS') {
-      if (typeof res?.end === 'function') {
-        return res.status(200).end();
-      }
-      return res.status(200).json({ ok: true });
     }
 
     const parsedBody = safeParseBody(req);
@@ -5532,11 +5556,13 @@ export default async function handler(req: any, res: any) {
           : paddleEnvInfo.normalized;
         const hc = await healthCheckStorage();
         if (!hc.ok) {
+          const missingStorage = getMissingStorageEnvNames();
           return res.status(500).json({
             ok: false,
             success: false,
             status: 'degraded',
             error: 'storage unavailable',
+            ...(missingStorage.length > 0 ? { missing: missingStorage } : {}),
             paddleEnv,
             hasPaddleKey,
             hasClientToken,
@@ -5649,6 +5675,7 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'admingetstats':
       case 'getstats': {
         const adminAuth = await requireAdmin(req);
         if (!adminAuth.ok) {
@@ -12721,14 +12748,15 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const ai = getServerGeminiClient();
-        if (!ai) {
+        const sdk = await getServerGeminiClient();
+        if (!sdk) {
           return res.status(503).json({
             success: false,
             error: publicError('Document extraction AI service unavailable.', 'GEMINI_API_KEY is not configured in server Secrets (Settings > Secrets).'),
             code: 'MISSING_GEMINI_KEY',
           });
         }
+        const { ai, Type } = sdk;
 
         const fileNameCheck = validateSafeText(body.fileName || 'uploaded-property', 'fileName', { maxLen: 120 });
         const textHintCheck = validateSafeText(body.textExtract || '', 'textExtract', { maxLen: 12000 });
@@ -13334,8 +13362,8 @@ export default async function handler(req: any, res: any) {
           ? `Indicative Gross Yield (${impliedYield}%) derived strictly from user-supplied rent ($${expectedMonthlyRentUSD.toLocaleString('en-US')}/mo) & budget ($${budgetUSD.toLocaleString('en-US')}). Not guaranteed.`
           : 'Monthly rent or yield is unverified/out-of-bounds and excluded from formal projections.';
 
-        const studioAi = body.useAiEnhance !== false ? getServerGeminiClient() : null;
-        if (body.useAiEnhance !== false && !studioAi) {
+        const studioSdk = body.useAiEnhance !== false ? await getServerGeminiClient() : null;
+        if (body.useAiEnhance !== false && !studioSdk) {
           return res.status(503).json({
             success: false,
             error: publicError('Property studio AI service unavailable.', 'GEMINI_API_KEY is not configured in server Secrets (Settings > Secrets).'),
@@ -13357,7 +13385,8 @@ export default async function handler(req: any, res: any) {
           riskNotes: [] as string[],
         };
 
-        if (studioAi) {
+        if (studioSdk) {
+          const { ai: studioAi, Type } = studioSdk;
           const resp = await studioAi.models.generateContent({
             model: AI_MODEL,
             contents: `Write institutional real estate marketing & underwriting prose in English for:
@@ -13736,13 +13765,14 @@ STRICT GUARDRAILS:
           });
         }
 
-        const ai = getServerGeminiClient();
-        if (!ai) {
+        const sdk = await getServerGeminiClient();
+        if (!sdk) {
           return res.status(503).json({
             success: false,
             error: publicError('Document audit AI service unavailable.', 'GEMINI_API_KEY is not configured in server Secrets (Settings > Secrets).'),
           });
         }
+        const { ai, Type } = sdk;
 
         const finModel = body.financialModel || {};
         const modelPriceCheck = validateFiniteNumber(finModel.priceUSD ?? 0, 'priceUSD', { min: 0, max: 1e12, defaultValue: 0 });
@@ -15182,6 +15212,7 @@ Return JSON with:
             'adminGetUser',
             'adminActivatePlan',
             'adminDeactivatePlan',
+            'adminGetStats',
             'adminGetAuditLog',
             'submitFeedback',
             'adminGetFeedback',
@@ -15192,10 +15223,11 @@ Return JSON with:
         });
     }
   } catch (err: any) {
+    applyAdminOnlyCors(req, res);
     const missingStorage = getMissingStorageEnvNames();
     if (err instanceof StorageUnavailableError || err?.name === 'StorageUnavailableError') {
       console.error(`/api/app?action=${action} storage unavailable`, missingStorage.length ? { missing: missingStorage } : {});
-      return res.status(500).json({
+      return sendSafeJsonResponse(req, res, 500, {
         success: false,
         ok: false,
         error: 'storage unavailable',
@@ -15212,33 +15244,37 @@ Return JSON with:
     console.error(`/api/app?action=${action} error`, err?.name || 'Error', errMsg);
 
     if (isMissingConfigErr) {
-      return res.status(503).json({
+      return sendSafeJsonResponse(req, res, 503, {
         success: false,
         error: 'Server misconfigured',
         missing: missingEnv,
       });
     }
 
-    let resolvedUserId: string | null = null;
     try {
-      const session = await getSessionFromRequest(req);
-      if (session?.email) {
-        resolvedUserId = session.userId || getUserIdForEmail(session.email);
+      let resolvedUserId: string | null = null;
+      try {
+        const session = await getSessionFromRequest(req);
+        if (session?.email) {
+          resolvedUserId = session.userId || getUserIdForEmail(session.email);
+        }
+      } catch {
+        resolvedUserId = null;
       }
-    } catch {
-      resolvedUserId = null;
-    }
-    const timestamp = new Date().toISOString();
-    await logErrorAudit({
-      timestamp,
-      action: action || 'unknown',
-      userId: resolvedUserId,
-      error: 'Unhandled action failure',
-      ip: getClientIp(req),
-    }).catch(() => {});
-    return res.status(500).json({
+      const timestamp = new Date().toISOString();
+      await logErrorAudit({
+        timestamp,
+        action: action || 'unknown',
+        userId: resolvedUserId,
+        error: 'Unhandled action failure',
+        ip: getClientIp(req),
+      }).catch(() => {});
+    } catch {}
+
+    return sendSafeJsonResponse(req, res, 500, {
       success: false,
-      error: 'Something went wrong, please try again',
+      error: 'Server error',
+      code: 'INTERNAL',
     });
   }
 }

@@ -5,27 +5,49 @@ import {
   saveSessionToDb,
   getSessionFromDb,
   deleteSessionFromDb,
-} from './serverStore';
+} from './serverStore.js';
 
 export const SESSION_COOKIE_NAME = 'aqari_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const ADMIN_ALLOWED_ORIGIN = 'https://admin-aqari2.vercel.app';
+export const ADMIN_ALLOWED_ORIGINS: readonly string[] = [
+  'https://admin-aqari2.vercel.app',
+  'https://admin-jomg638m3-aqari2.vercel.app',
+  'https://admin-eight-beige-99.vercel.app',
+];
+export const ALLOWED_CORS_ORIGINS: readonly string[] = [
+  'https://aqari-ai-rho.vercel.app',
+  ...ADMIN_ALLOWED_ORIGINS,
+];
 
 export function isAdminRequestOrigin(req: any): boolean {
   const origin = String(req?.headers?.origin || req?.headers?.Origin || '').trim();
-  return origin === ADMIN_ALLOWED_ORIGIN;
+  return ADMIN_ALLOWED_ORIGINS.includes(origin);
 }
 
 export function applyAdminOnlyCors(req: any, res: any): void {
-  res?.setHeader?.('X-Content-Type-Options', 'nosniff');
-  res?.setHeader?.('Vary', 'Origin');
+  try {
+    res?.setHeader?.('X-Content-Type-Options', 'nosniff');
+    res?.setHeader?.('Vary', 'Origin');
 
-  const origin = String(req?.headers?.origin || req?.headers?.Origin || '').trim();
-  if (!origin || origin === ADMIN_ALLOWED_ORIGIN) {
-    res?.setHeader?.('Access-Control-Allow-Origin', ADMIN_ALLOWED_ORIGIN);
-    res?.setHeader?.('Access-Control-Allow-Credentials', 'true');
-    res?.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res?.setHeader?.('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    const origin = String(req?.headers?.origin || req?.headers?.Origin || '').trim();
+    const matchedOrigin = !origin
+      ? ADMIN_ALLOWED_ORIGIN
+      : ALLOWED_CORS_ORIGINS.includes(origin)
+      ? origin
+      : '';
+
+    if (matchedOrigin) {
+      res?.setHeader?.('Access-Control-Allow-Origin', matchedOrigin);
+      res?.setHeader?.('Access-Control-Allow-Credentials', 'true');
+      res?.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res?.setHeader?.(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, x-admin-token'
+      );
+    }
+  } catch {
+    // Never allow header setting to throw inside serverless entrypoints
   }
 }
 

@@ -1,6 +1,6 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - Server-Only Paddle Billing Engine
 import crypto from 'crypto';
-import { PlanKey, PLANS, EXTRA_CREDIT_PACKS, ExtraCreditPack } from './plans';
+import { PlanKey, PLANS, EXTRA_CREDIT_PACKS, ExtraCreditPack } from './plans.js';
 
 const LEGACY_SANDBOX_PRICE_ID = 'pri_01m7qwqceh520nd4we9pg90f8m';
 const WEBHOOK_TIMESTAMP_TOLERANCE_SEC = 300;

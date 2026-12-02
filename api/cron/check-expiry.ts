@@ -1,11 +1,11 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import crypto from 'crypto';
-import { requireAdmin } from '../../lib/auth';
+import { requireAdmin } from '../../lib/auth.js';
 import {
   getAllServerUsersFromDb,
   saveUserToDb,
   appendEmailLogToDb,
-} from '../../lib/serverStore';
+} from '../../lib/serverStore.js';
 
 // =========================================================================
 // 1. INLINED PLANS & EMAIL TEMPLATES

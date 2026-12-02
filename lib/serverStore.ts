@@ -11,13 +11,13 @@ import {
   ComputedLicenseStatus,
   computeLicenseStatus,
   normalizePlanKey,
-} from './plans';
+} from './plans.js';
 import {
   MarketBenchmarkRecord,
   CURATED_MARKET_BENCHMARKS,
   mergeMarketBenchmarks,
   benchmarkRecordKey,
-} from './marketBenchmarks';
+} from './marketBenchmarks.js';
 
 export class StorageUnavailableError extends Error {
   readonly statusCode = 500;
