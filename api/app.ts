@@ -10900,13 +10900,36 @@ export default async function handler(req: any, res: any) {
 
           const creds = validatePaddleServerCredentials();
           if (!creds.ok) {
-            console.log('CREATE_CHECKOUT_ERROR', creds.error, creds.code || 'PADDLE_CONFIG_ERROR', creds.missing || []);
+            const rawApiKeyType = classifyPaddleApiKeyHealthType(getEnv('PADDLE_API_KEY'));
+            const rawClientTok = cleanEnvValue(
+              getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
+                getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
+                getEnv('PADDLE_CLIENT_TOKEN')
+            );
+            const rawClientTokType = !rawClientTok
+              ? 'missing'
+              : rawClientTok.startsWith('pdl_')
+              ? 'api_key_not_allowed'
+              : rawClientTok.startsWith('live_')
+              ? 'live'
+              : rawClientTok.startsWith('test_')
+              ? 'sandbox'
+              : 'invalid';
+            console.log('CREATE_CHECKOUT_ERROR', creds.error, creds.code || 'PADDLE_CONFIG_ERROR', creds.missing || [], {
+              serverKeyType: rawApiKeyType,
+              clientTokenType: rawClientTokType,
+            });
             return res.status(400).json({
               success: false,
               error: creds.error,
               ...(creds.fix ? { fix: creds.fix } : {}),
               ...(creds.missing?.length ? { missing: creds.missing } : {}),
               code: creds.code || 'PADDLE_CONFIG_ERROR',
+              diagnostics: {
+                serverKeyOk: rawApiKeyType === 'live',
+                serverKeyType: rawApiKeyType,
+                clientTokenType: rawClientTokType,
+              },
             });
           }
 
@@ -10954,10 +10977,36 @@ export default async function handler(req: any, res: any) {
               code: 'INVALID_PRICE_ID',
             });
           }
+          const serverKeyType = classifyPaddleApiKeyHealthType(creds.apiKey);
+          const serverKeyStartsWithPdlLive = creds.apiKey.startsWith('pdl_live_apikey_');
+          const priceIdPrefix = resolvedPriceId.slice(0, 8);
+          const priceIdSource = rawPlanPriceEnv && rawPlanPriceEnv.startsWith('pri_') ? 'env' : 'fallback';
+          const clientTokForLog = cleanEnvValue(
+            getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
+              getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
+              getEnv('PADDLE_CLIENT_TOKEN')
+          );
+          const clientTokenType = !clientTokForLog
+            ? 'missing'
+            : clientTokForLog.startsWith('pdl_')
+            ? 'api_key_not_allowed'
+            : clientTokForLog.startsWith('live_')
+            ? 'live'
+            : clientTokForLog.startsWith('test_')
+            ? 'sandbox'
+            : 'invalid';
+
           console.info('[createCheckout] Paddle auth mode:', {
             env: creds.environment,
+            paddleBaseUrl: creds.baseUrl,
+            startsWithPdlLiveApiKey: serverKeyStartsWithPdlLive,
+            serverKeyType,
             keyPrefixType: getPaddleKeyPrefixType(creds.apiKey),
+            apiKeyLen: creds.apiKey.length,
+            clientTokenType,
             plan: validPlan,
+            priceIdPrefix,
+            priceIdSource,
           });
 
           const planPricing = findPlanPricing(pricing, validPlan) || {
@@ -11013,9 +11062,19 @@ export default async function handler(req: any, res: any) {
 
           if (!txnRes.ok) {
             const safeDetail = sanitizeServerErrorText(txnRes.detail || `HTTP ${txnRes.status}`);
-            console.log('CREATE_CHECKOUT_ERROR', safeDetail, txnRes.code || 'PADDLE_API_ERROR');
+            console.log('CREATE_CHECKOUT_ERROR', {
+              paddleStatus: txnRes.status,
+              paddleErrorCode: txnRes.code || 'PADDLE_API_ERROR',
+              detail: safeDetail,
+              startsWithPdlLiveApiKey: serverKeyStartsWithPdlLive,
+              serverKeyType,
+              clientTokenType,
+              priceIdPrefix,
+              priceIdSource,
+              env: creds.environment,
+            });
             console.error(
-              `[createCheckout] Paddle API failed: status=${txnRes.status} code=${txnRes.code || 'none'} plan=${validPlan} detail=${safeDetail}`
+              `[createCheckout] Paddle API failed: status=${txnRes.status} code=${txnRes.code || 'none'} plan=${validPlan} startsWithPdlLiveApiKey=${serverKeyStartsWithPdlLive} priceIdPrefix=${priceIdPrefix} priceIdSource=${priceIdSource} clientTokenType=${clientTokenType} detail=${safeDetail}`
             );
             await logErrorAudit({
               action: 'createCheckout',
@@ -11029,6 +11088,17 @@ export default async function handler(req: any, res: any) {
               code: 'CHECKOUT_FAILED',
               paddleErrorCode: txnRes.code || null,
               paddleStatus: txnRes.status,
+              diagnostics: {
+                serverKeyOk: false,
+                startsWithPdlLiveApiKey: serverKeyStartsWithPdlLive,
+                serverKeyType,
+                clientTokenType,
+                priceIdPrefix,
+                priceIdSource,
+                paddleEnv: creds.environment,
+                paddleStatus: txnRes.status,
+                paddleErrorCode: txnRes.code || null,
+              },
             });
           }
 

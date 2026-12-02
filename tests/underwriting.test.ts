@@ -6180,6 +6180,110 @@ test('Paddle config validation returns exact MISSING_PADDLE_API_KEY, WRONG_PADDL
   );
 });
 
+test('DIAGNOSE authentication_malformed: createCheckout logs prefix-only server/price/client diagnostics and surfaces Server vs Client status in UI', async (t) => {
+  const { createServerCheckoutSession, getPaddleClient } = await import('../src/utils/paddleClient.ts');
+
+  const envKeys = [
+    'PADDLE_ENVIRONMENT',
+    'VITE_PADDLE_ENVIRONMENT',
+    'PADDLE_API_KEY',
+    'VITE_PADDLE_CLIENT_TOKEN',
+    'PADDLE_PRICE_ID_STARTER',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of envKeys) saved[k] = process.env[k];
+  const prevFetch = globalThis.fetch;
+
+  const buyerEmail = `diag_auth_${Date.now()}@aqari.test`;
+  await seedTestStoreUser(buyerEmail, { email: buyerEmail, plan: 'free' });
+  const buyerCookie = await createTestSessionCookie(buyerEmail);
+
+  t.after(async () => {
+    globalThis.fetch = prevFetch;
+    for (const k of envKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    await deleteTestUsers(buyerEmail);
+  });
+
+  process.env.PADDLE_ENVIRONMENT = 'live';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'live';
+  process.env.PADDLE_API_KEY = 'pdl_live_apikey_diag_secret_never_logged';
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'live_diag_client_tok_never_logged';
+  process.env.PADDLE_PRICE_ID_STARTER = 'pri_01live_starter_diag_full_id';
+
+  globalThis.fetch = (async (url: any, opts?: any) => {
+    const s = String(url);
+    if (s === 'https://api.paddle.com/transactions' && opts?.method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          error: {
+            type: 'request_error',
+            code: 'authentication_malformed',
+            detail: 'Authentication header included, but incorrectly formatted.',
+          },
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return prevFetch(url, opts);
+  }) as typeof fetch;
+
+  const coRes = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter' },
+  });
+  assert.equal(coRes.statusCode, 502);
+  assert.equal(coRes.data.code, 'CHECKOUT_FAILED');
+  assert.equal(coRes.data.paddleErrorCode, 'authentication_malformed');
+  assert.equal(coRes.data.paddleStatus, 401);
+  assert.equal(coRes.data.diagnostics?.startsWithPdlLiveApiKey, true);
+  assert.equal(coRes.data.diagnostics?.serverKeyOk, false);
+  assert.equal(coRes.data.diagnostics?.serverKeyType, 'live');
+  assert.equal(coRes.data.diagnostics?.clientTokenType, 'live');
+  assert.equal(coRes.data.diagnostics?.priceIdPrefix, 'pri_01li');
+  assert.equal(coRes.data.diagnostics?.priceIdSource, 'env');
+  assert.equal(JSON.stringify(coRes.data).includes('pdl_live_apikey_diag_secret_never_logged'), false);
+  assert.equal(JSON.stringify(coRes.data).includes('live_diag_client_tok_never_logged'), false);
+  assert.equal(JSON.stringify(coRes.data).includes('pri_01live_starter_diag_full_id'), false);
+
+  // Frontend surfaces exact Server key WRONG + Client token OK + price prefix diagnostics
+  globalThis.fetch = (async (url: any, opts?: any) => {
+    if (String(url).includes('/api/app?action=createCheckout')) {
+      return new Response(JSON.stringify(coRes.data), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return prevFetch(url, opts);
+  }) as typeof fetch;
+
+  await assert.rejects(
+    () => createServerCheckoutSession({ plan: 'starter' }),
+    (err: any) => {
+      const msg = String(err?.message || '');
+      return (
+        msg.includes('authentication_malformed') &&
+        msg.includes('Server key WRONG') &&
+        msg.includes('Client token OK') &&
+        msg.includes('pri_01li')
+      );
+    }
+  );
+  globalThis.fetch = prevFetch;
+
+  // Frontend rejects invalid client token format cleanly before Paddle.Initialize
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'not_a_live_client_token';
+  await assert.rejects(
+    () => getPaddleClient({ environment: 'production' }),
+    /Server key OK \/ Client token WRONG/
+  );
+});
+
+
 
 
 

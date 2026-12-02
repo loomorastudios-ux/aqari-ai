@@ -620,7 +620,10 @@ export async function createPaddleServerTransaction(params: {
       ok: false,
       status: 401,
       code: paddleTxnJson?.error?.code || null,
-      detail: 'Paddle auth failed - check API key in Vercel',
+      detail:
+        paddleTxnJson?.error?.detail ||
+        paddleTxnJson?.error?.message ||
+        'Paddle auth failed - check API key in Vercel',
       raw: paddleTxnJson?.error || paddleTxnJson || paddleRawText || null,
     };
   }

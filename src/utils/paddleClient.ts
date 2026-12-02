@@ -174,6 +174,18 @@ async function handlePaddleEvent(event: PaddleEventData) {
   if (event.name === 'checkout.error' || event.name === 'checkout.failed' || (event as any)?.error) {
     console.error('[Paddle] Checkout error event:', String(event.name || 'error'), event);
     const rawError = (event as any)?.error || (event as any)?.detail || event;
+    const rawSerialized = JSON.stringify(rawError || '').toLowerCase();
+    if (
+      rawSerialized.includes('authentication_malformed') ||
+      rawSerialized.includes('client_token') ||
+      rawSerialized.includes('unauthorized') ||
+      rawSerialized.includes('forbidden')
+    ) {
+      activeHandlers?.onError?.(
+        'Server key OK / Client token WRONG — Paddle.js rejected VITE_PADDLE_CLIENT_TOKEN (check Live Client Token & Approved Domains in Paddle).'
+      );
+      return;
+    }
     const detail = formatPaddleCheckoutErrorMessage(
       rawError,
       'Paddle checkout encountered an error.'
@@ -336,13 +348,19 @@ export async function getPaddleClient(override?: {
 
   if (tokenPrefixType === 'api_key_not_allowed') {
     throw new Error(
-      'WRONG_CLIENT_TOKEN: VITE_PADDLE_CLIENT_TOKEN must be Client Token from Paddle > Client-side tokens, NOT API Key (secret API key prefix (pdl_) is rejected).'
+      'WRONG_CLIENT_TOKEN: VITE_PADDLE_CLIENT_TOKEN must be Client Token from Paddle > Client-side tokens, NOT API Key (Server key OK / Client token WRONG; secret API key prefix (pdl_) is rejected).'
     );
   }
 
   if (environment === 'production' && tokenPrefixType === 'sandbox') {
     throw new Error(
-      'Paddle environment mismatch: Sandbox client token (test_...) cannot be used in Live checkout.'
+      'Server key OK / Client token WRONG — Paddle environment mismatch: Sandbox client token (test_...) cannot be used in Live checkout.'
+    );
+  }
+
+  if (tokenPrefixType === 'invalid') {
+    throw new Error(
+      'WRONG_CLIENT_TOKEN: VITE_PADDLE_CLIENT_TOKEN must start with live_ (Server key OK / Client token WRONG).'
     );
   }
 
@@ -490,16 +508,33 @@ export async function createServerCheckoutSession(payload: {
     }
     if (data?.paddleErrorCode || data?.paddleStatus) {
       const detailCode = data?.paddleErrorCode || `Paddle ${data.paddleStatus}`;
+      const localClientType = classifyPaddleClientTokenPrefix(getPaddleClientToken());
+      const clientStatusLabel =
+        localClientType === 'live'
+          ? 'Client token OK (live_...)'
+          : localClientType === 'missing'
+          ? 'Client token MISSING'
+          : `Client token WRONG (${localClientType})`;
+      const diag = data?.diagnostics;
+      const serverFormatHint = diag?.startsWithPdlLiveApiKey
+        ? 'starts with pdl_live_apikey_ but rejected by Paddle'
+        : 'invalid or rejected';
+      const priceHint = diag?.priceIdPrefix ? `; price: ${diag.priceIdPrefix}...` : '';
+
       if (detailCode === 'authentication_malformed') {
         throw new Error(
-          'Paddle live checkout rejected (authentication_malformed). Check Live API key (pdl_live_apikey_...) format and Live Price IDs in server settings.'
+          `Paddle live checkout rejected (authentication_malformed): Server key WRONG (${serverFormatHint}) / ${clientStatusLabel}${priceHint}. Verify Live API key in Vercel Production, Live Price IDs, and redeploy.`
         );
       }
       if (data?.paddleStatus === 401 || data?.paddleStatus === 403) {
-        throw new Error(`Paddle live checkout rejected (${detailCode}). Check live API key / Price IDs.`);
+        throw new Error(
+          `Paddle live checkout rejected (${detailCode}): Server key WRONG (${serverFormatHint}) / ${clientStatusLabel}${priceHint}.`
+        );
       }
       if (data?.paddleStatus === 404 || String(data?.paddleErrorCode || '').includes('not_found')) {
-        throw new Error(`Paddle price or product not found (${detailCode}). Check live Price IDs.`);
+        throw new Error(
+          `Paddle price or product not found (${detailCode}): Server key OK / Price ID WRONG${priceHint}.`
+        );
       }
       throw new Error(`Checkout unavailable (${detailCode}). Please try again.`);
     }
