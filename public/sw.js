@@ -1,5 +1,5 @@
-// Minimal robust Service Worker for caching app shell and offline capabilities
-const CACHE_NAME = 'aqari-cache-v1';
+// Minimal robust Service Worker for caching static app shell (never intercepts /api/ or cross-origin)
+const CACHE_NAME = 'aqari-cache-v2';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -14,7 +14,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       return cache.addAll(ASSETS_TO_CACHE);
-    })
+    }).catch(() => undefined)
   );
   self.skipWaiting();
 });
@@ -27,6 +27,7 @@ self.addEventListener('activate', (event) => {
           if (name !== CACHE_NAME) {
             return caches.delete(name);
           }
+          return undefined;
         })
       );
     })
@@ -35,37 +36,46 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  // Let browser handle non-GET or cross-origin API / Google requests directly
+  // Let browser handle non-GET, API routes, and cross-origin requests (Paddle, Google) directly
   if (event.request.method !== 'GET') return;
-  const url = new URL(event.request.url);
 
-  // Network-first for dynamic content / html, fallback to cache
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch {
+    return;
+  }
+
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+    return;
+  }
+
+  // Network-first for HTML navigations, always resolving to a valid Response
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => {
-        return caches.match('/index.html') || caches.match('/');
+      fetch(event.request).catch(async () => {
+        const cachedHtml = (await caches.match('/index.html')) || (await caches.match('/'));
+        return cachedHtml || new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
       })
     );
     return;
   }
 
-  // Cache-first for static assets
+  // Cache-first for static same-origin assets only, always resolving to a valid Response
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) return cachedResponse;
-      return fetch(event.request).then((networkResponse) => {
-        // Cache successful same-origin responses
-        if (networkResponse && networkResponse.status === 200 && url.origin === location.origin) {
-          const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
-        }
-        return networkResponse;
-      }).catch(() => {
-        // Fallback for image requests if needed
-        return null;
-      });
+      return fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200 && url.origin === self.location.origin) {
+            const responseToCache = networkResponse.clone();
+            caches.open(CACHE_NAME)
+              .then((cache) => cache.put(event.request, responseToCache))
+              .catch(() => {});
+          }
+          return networkResponse;
+        })
+        .catch(() => new Response('', { status: 504, statusText: 'Offline' }));
     })
   );
 });

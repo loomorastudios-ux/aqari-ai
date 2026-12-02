@@ -9,14 +9,16 @@ const EASTERN_ARABIC_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
 export function toEnglishDigits(raw: string): string {
   return String(raw ?? '')
     .replace(/[٠-٩]/g, (d) => String(ARABIC_INDIC_DIGITS.indexOf(d)))
-    .replace(/[۰-۹]/g, (d) => String(EASTERN_ARABIC_DIGITS.indexOf(d)));
+    .replace(/[۰-۹]/g, (d) => String(EASTERN_ARABIC_DIGITS.indexOf(d)))
+    .replace(/٫/g, '.')
+    .replace(/٬/g, '');
 }
 
 /**
- * Strips non-[0-9.] characters after converting Arabic digits to English, keeping at most one decimal point.
+ * Strips non-[0-9.] characters (after converting Arabic digits/separators and stripping commas) keeping at most one decimal point.
  */
 export function sanitizeEnglishDecimal(raw: string, allowDecimal = true): string {
-  const en = toEnglishDigits(raw);
+  const en = toEnglishDigits(raw).replace(/,/g, '');
   const stripped = en.replace(allowDecimal ? /[^0-9.]/g : /[^0-9]/g, '');
   if (!allowDecimal) return stripped;
   const parts = stripped.split('.');
@@ -77,4 +79,19 @@ export function getDaysRemaining(expiryTimestamp: number | null): number {
   const diffMs = expiryTimestamp - Date.now();
   if (diffMs <= 0) return 0;
   return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * Formats timestamps consistently in Latin digits using en-GB ("22 Nov 2026") to prevent RTL/locale digit flips.
+ */
+export function formatAnalysisDateGB(input: string | number | Date | null | undefined): string {
+  if (input === null || input === undefined || input === '') return '—';
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 }

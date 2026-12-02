@@ -37,6 +37,7 @@ import {
   computePortfolioAggregation,
 } from '../../lib/underwriting';
 import {
+  formatAnalysisDateGB,
   formatPrice,
   formatUsdInputDisplay,
   parseEnglishNumber,
@@ -3392,6 +3393,35 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       return;
     }
 
+    const previewUw = calculateUnderwriting({
+      priceUSD,
+      rentUSD,
+      downPaymentPct,
+      interestRatePct,
+      operatingExpensePct,
+      loanTermYears,
+      amortizationYears,
+      vacancyRatePct,
+      managementPct,
+      propertyTaxUSD,
+      insuranceUSD,
+      maintenanceReserveUSD,
+      hoaUSD,
+      closingCostsPct,
+      rentGrowthPct,
+      expenseGrowthPct,
+      appreciationPct,
+      exitCapRatePct,
+      sellingCostsPct,
+      noExitValue,
+    });
+    if (previewUw.capRate !== null && (previewUw.capRate > 25 || previewUw.capRate < 0)) {
+      showToast(
+        `Check inputs: Cap Rate (${previewUw.capRate}%) exceeds 25%. Verify Purchase Price ($${priceUSD.toLocaleString('en-US')}) and Monthly Rent ($${rentUSD.toLocaleString('en-US')}/mo).`
+      );
+      return;
+    }
+
     setIsAnalyzingApi(true);
     try {
       const res = await fetch('/api/app?action=run-analysis', {
@@ -5990,9 +6020,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           <TooltipTrigger asChild>
                             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.06] cursor-help">
                               <div className="text-[10px] font-mono uppercase text-zinc-400">Unlevered Cap Rate</div>
-                              <div className={`font-black font-mono mt-1 ${runResult.capRate !== null ? 'text-2xl text-[#D4AF37]' : 'text-sm text-amber-300'}`}>
+                              <div
+                                className={`font-black font-mono mt-1 ${
+                                  runResult.capRate !== null && runResult.capRate <= 25 && runResult.capRate >= 0
+                                    ? 'text-2xl text-[#D4AF37]'
+                                    : 'text-sm text-amber-300'
+                                }`}
+                              >
                                 {runResult.capRate !== null ? (
-                                  <CountUpNumber value={runResult.capRate} decimals={2} suffix="%" />
+                                  runResult.capRate > 25 || runResult.capRate < 0 ? (
+                                    <span>Check inputs</span>
+                                  ) : (
+                                    <CountUpNumber value={runResult.capRate} decimals={2} suffix="%" />
+                                  )
                                 ) : (
                                   <span>Not available</span>
                                 )}
@@ -6000,6 +6040,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               <div className="text-[9px] text-zinc-500 font-mono mt-0.5">
                                 {runResult.capRate === null
                                   ? `Not available: ${runResult.capRateReason || 'Invalid inputs'}`
+                                  : runResult.capRate > 25 || runResult.capRate < 0
+                                  ? `Calculated ${runResult.capRate}% > 25% — verify Purchase Price vs Rent`
                                   : runResult.netOperatingIncomeUSD !== null
                                   ? `NOI: ${formatPrice(runResult.netOperatingIncomeUSD, currentCurrency)}/yr`
                                   : `NOI: Not available (${runResult.noiReason || 'Invalid inputs'})`}
@@ -9731,8 +9773,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                             <span className="px-2.5 py-0.5 rounded bg-black/60 border border-white/10 text-xs font-mono text-[#D4AF37] font-bold uppercase">
                               {item.city}
                             </span>
-                            <span className="text-xs font-mono text-zinc-500">
-                              {new Date(item.date).toLocaleDateString('en-US')}
+                            <span className="text-xs font-mono text-zinc-500" dir="ltr">
+                              {formatAnalysisDateGB(item.date)}
                             </span>
                           </div>
 
@@ -9745,7 +9787,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           <div className="grid grid-cols-3 gap-2 p-3 rounded-xl bg-white/[0.03] border border-white/[0.06] my-4 text-center font-mono">
                             <div>
                               <span className="text-xs text-zinc-400 block uppercase">Cap Rate</span>
-                              <span className="text-lg font-bold text-[#D4AF37]">{item.capRate}%</span>
+                              <span className="text-lg font-bold text-[#D4AF37]">
+                                {item.capRate > 25 || item.capRate < 0 ? 'Check inputs' : `${item.capRate}%`}
+                              </span>
                             </div>
                             <div>
                               <span className="text-xs text-zinc-400 block uppercase">5Y IRR</span>

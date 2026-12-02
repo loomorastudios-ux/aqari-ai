@@ -64,8 +64,22 @@ export function formatPaddleDateMMDDYYYY(ms?: number | null): string {
 }
 
 function cleanEnvStr(val: unknown): string {
-  const s = typeof val === 'string' ? val.replace(/^["']|["']$/g, '').trim() : '';
+  const s =
+    typeof val === 'string'
+      ? val.replace(/\\n|\\r|\\t/gi, '').replace(/^["']|["']$/g, '').trim()
+      : '';
   return s && s !== 'undefined' && s !== 'null' ? s : '';
+}
+
+export function classifyPaddleClientTokenPrefix(
+  token: string
+): 'live' | 'sandbox' | 'api_key_not_allowed' | 'invalid' | 'missing' {
+  const clean = cleanEnvStr(token);
+  if (!clean) return 'missing';
+  if (clean.startsWith('pdl_')) return 'api_key_not_allowed';
+  if (clean.startsWith('live_')) return 'live';
+  if (clean.startsWith('test_')) return 'sandbox';
+  return 'invalid';
 }
 
 export function getPaddleEnvironment(): 'production' | 'sandbox' {
@@ -304,18 +318,36 @@ async function handlePaddleEvent(event: PaddleEventData) {
 
 export async function getPaddleClient(override?: {
   environment?: 'production' | 'sandbox';
-  token?: string;
 }): Promise<Paddle | undefined> {
-  const token = cleanEnvStr(override?.token) || getPaddleClientToken();
+  // Always read client-side token exclusively from VITE_PADDLE_CLIENT_TOKEN (never server API key)
+  const token = getPaddleClientToken();
   const environment = override?.environment || getPaddleEnvironment();
+  const tokenPrefixType = classifyPaddleClientTokenPrefix(token);
+
+  console.info('[Paddle] Client init check:', {
+    env: environment,
+    tokenPrefix: tokenPrefixType,
+  });
+
+  if (tokenPrefixType === 'missing') {
+    console.warn('Missing VITE_PADDLE_CLIENT_TOKEN');
+    return undefined;
+  }
+
+  if (tokenPrefixType === 'api_key_not_allowed') {
+    throw new Error(
+      'Invalid VITE_PADDLE_CLIENT_TOKEN: secret API key prefix (pdl_) must not be used in frontend. Set your Live Client Token (live_...).'
+    );
+  }
+
+  if (environment === 'production' && tokenPrefixType === 'sandbox') {
+    throw new Error(
+      'Paddle environment mismatch: Sandbox client token (test_...) cannot be used in Live checkout.'
+    );
+  }
 
   if (cachedPaddleInstance && cachedEnvMode === environment && cachedTokenUsed === token) {
     return cachedPaddleInstance;
-  }
-
-  if (!token) {
-    console.warn('Missing VITE_PADDLE_CLIENT_TOKEN');
-    return undefined;
   }
 
   if (!paddleInstancePromise || cachedEnvMode !== environment || cachedTokenUsed !== token) {
@@ -436,6 +468,7 @@ export async function createServerCheckoutSession(payload: {
     }
     if (
       data?.blocked ||
+      data?.code === 'SANDBOX_PRICE_ID' ||
       data?.code === 'PADDLE_ENV_MISMATCH' ||
       data?.code === 'PADDLE_CONFIG_ERROR' ||
       data?.code === 'CREDIT_PACKS_DISABLED' ||
@@ -452,6 +485,11 @@ export async function createServerCheckoutSession(payload: {
     }
     if (data?.paddleErrorCode || data?.paddleStatus) {
       const detailCode = data?.paddleErrorCode || `Paddle ${data.paddleStatus}`;
+      if (detailCode === 'authentication_malformed') {
+        throw new Error(
+          'Paddle live checkout rejected (authentication_malformed). Check Live API key (pdl_live_apikey_...) format and Live Price IDs in server settings.'
+        );
+      }
       if (data?.paddleStatus === 401 || data?.paddleStatus === 403) {
         throw new Error(`Paddle live checkout rejected (${detailCode}). Check live API key / Price IDs.`);
       }
@@ -470,7 +508,6 @@ export async function createServerCheckoutSession(payload: {
     transactionId: String(data.transactionId),
     checkoutUrl: String(data.checkoutUrl || data.url || ''),
     environment: data.environment === 'sandbox' ? 'sandbox' : 'production',
-    clientToken: data.clientToken ? String(data.clientToken) : undefined,
     purchaseType: data.purchaseType === 'credit_pack' ? 'credit_pack' : 'plan',
   };
 }
@@ -481,7 +518,6 @@ async function openServerTransactionCheckout(session: ServerCheckoutSession): Pr
   try {
     paddle = await getPaddleClient({
       environment: session.environment,
-      token: session.clientToken,
     });
   } catch (err) {
     console.warn('[Paddle] getPaddleClient failed, using hosted checkoutUrl fallback if available:', err);

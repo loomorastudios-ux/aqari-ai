@@ -86,6 +86,8 @@ import {
   createPaddleServerTransaction,
   parsePaddleAmountUSD as parsePaddleAmountUsdStrict,
   resolveServerItemFromPriceId,
+  getPaddleKeyPrefixType,
+  isSandboxPriceIdValue,
 } from '../lib/paddle.js';
 import {
   calculateUnderwriting,
@@ -678,7 +680,9 @@ function normalizePlanKey(raw?: string | null): PlanKey {
 function toEnglishDigitsServer(raw: any): string {
   return String(raw ?? '')
     .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .replace(/٬/g, '');
 }
 
 function parseEnglishNumberServer(raw: any): number {
@@ -6502,6 +6506,60 @@ export default async function handler(req: any, res: any) {
           : dbUser.license_end;
         const resolvedUserId = dbUser.userId || getUserIdForEmail(dbUser.email);
         const storedUserAnalyses = await getAnalyses(resolvedUserId).catch(() => []);
+        const DEMO_HISTORY_CLEANUP_CUTOFF_MS = Date.parse('2026-12-01T00:00:00.000Z');
+        const savedIdSet = new Set(
+          (Array.isArray(dbUser.saved_analyses) ? dbUser.saved_analyses : [])
+            .map((s: any) => String(s?.id || '').trim())
+            .filter(Boolean)
+        );
+        const savedDedupeKeySet = new Set(
+          (Array.isArray(dbUser.saved_analyses) ? dbUser.saved_analyses : []).map((s: any) => {
+            const t = String(s?.property || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            const c = String(s?.city || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            const pr = Math.round(Number(s?.price || 0));
+            return `${t}|${c}|${pr}`;
+          })
+        );
+
+        const isPreCutoffUnsaved = (id: string, createdIso: string, title: string, city: string, price: number): boolean => {
+          if (savedIdSet.has(id)) return false;
+          const dk = `${String(title || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${String(city || '').trim().toLowerCase().replace(/\s+/g, ' ')}|${Math.round(Number(price || 0))}`;
+          if (savedDedupeKeySet.has(dk)) return false;
+          const ms = Date.parse(String(createdIso || ''));
+          return Number.isFinite(ms) && ms > 0 && ms < DEMO_HISTORY_CLEANUP_CUTOFF_MS;
+        };
+
+        // Clean stale pre-2026-12-01 unsaved test/demo entries from analyses_log persistently
+        if (Array.isArray(dbUser.analyses_log) && dbUser.analyses_log.length > 0) {
+          const cleanedLog = dbUser.analyses_log.filter(
+            (logItem: any) =>
+              !isPreCutoffUnsaved(
+                String(logItem?.id || '').trim(),
+                String(logItem?.timestamp || ''),
+                String(logItem?.property || ''),
+                String(logItem?.city || ''),
+                Number(logItem?.priceUSD ?? 0)
+              )
+          );
+          if (cleanedLog.length !== dbUser.analyses_log.length) {
+            dbUser = await updateServerUser(
+              dbUser.email,
+              { analyses_log: cleanedLog },
+              { syncCredits: false }
+            ).catch(() => dbUser);
+          }
+        }
+
+        const sanitizeCapRateForHistory = (rawCap: unknown): { capRate: number | null; capRateWarning: string | null } => {
+          if (typeof rawCap !== 'number' || !Number.isFinite(rawCap)) {
+            return { capRate: null, capRateWarning: null };
+          }
+          if (rawCap > 25 || rawCap < 0) {
+            return { capRate: null, capRateWarning: 'Check inputs' };
+          }
+          return { capRate: Number(rawCap.toFixed(2)), capRateWarning: null };
+        };
+
         const historyMap = new Map<string, any>();
 
         for (const rec of storedUserAnalyses) {
@@ -6510,20 +6568,28 @@ export default async function handler(req: any, res: any) {
           const p = rec?.payload || {};
           const uwRes = p?.underwriting || p?.results || null;
           const createdIso = String(rec?.createdAt || p?.createdAt || p?.timestamp || new Date().toISOString());
+          const propertyTitle = String(p?.propertyTitle || p?.property || p?.inputs?.propertyTitle || 'Property Analysis');
+          const city = String(p?.city || p?.inputs?.city || 'Unknown');
+          const priceUSD = Number(p?.inputs?.priceUSD ?? p?.priceUSD ?? 0);
+          if (isPreCutoffUnsaved(recId, createdIso, propertyTitle, city, priceUSD)) continue;
+          const rawCap = uwRes?.capRate ?? (typeof p?.capRate === 'number' ? p.capRate : null);
+          const { capRate, capRateWarning } = sanitizeCapRateForHistory(rawCap);
           historyMap.set(recId, {
             id: recId,
-            propertyTitle: String(p?.propertyTitle || p?.property || p?.inputs?.propertyTitle || 'Property Analysis'),
-            city: String(p?.city || p?.inputs?.city || 'Unknown'),
+            propertyTitle,
+            city,
             country: String(p?.country || p?.inputs?.country || ''),
-            priceUSD: Number(p?.inputs?.priceUSD ?? p?.priceUSD ?? 0),
+            priceUSD,
             rentUSD: Number(p?.inputs?.rentUSD ?? p?.rentUSD ?? 0),
-            capRate: uwRes?.capRate ?? (typeof p?.capRate === 'number' ? p.capRate : null),
+            capRate,
+            ...(capRateWarning ? { capRateWarning } : {}),
             noi: uwRes?.netOperatingIncomeUSD ?? null,
             cashOnCash: uwRes?.cashOnCash ?? (typeof p?.cashOnCash === 'number' ? p.cashOnCash : null),
             irr5Yr: uwRes?.irr5Yr ?? null,
             dscr: uwRes?.dscr ?? null,
             monthlyCashflowUSD: uwRes?.monthlyCashflowUSD ?? null,
             createdAt: createdIso,
+            isSaved: savedIdSet.has(recId),
             inputs: p?.inputs || null,
             results: uwRes,
             aiAnalysis: p?.aiAnalysis || null,
@@ -6535,20 +6601,28 @@ export default async function handler(req: any, res: any) {
         for (const logItem of Array.isArray(dbUser.analyses_log) ? dbUser.analyses_log : []) {
           const logId = String(logItem?.id || '').trim();
           if (!logId || historyMap.has(logId)) continue;
+          const createdIso = String(logItem?.timestamp || new Date().toISOString());
+          const propertyTitle = String(logItem?.property || 'Property Analysis');
+          const city = String(logItem?.city || 'Unknown');
+          const priceUSD = Number(logItem?.priceUSD ?? 0);
+          if (isPreCutoffUnsaved(logId, createdIso, propertyTitle, city, priceUSD)) continue;
+          const { capRate, capRateWarning } = sanitizeCapRateForHistory(logItem?.capRate);
           historyMap.set(logId, {
             id: logId,
-            propertyTitle: String(logItem?.property || 'Property Analysis'),
-            city: String(logItem?.city || 'Unknown'),
+            propertyTitle,
+            city,
             country: '',
-            priceUSD: Number(logItem?.priceUSD ?? 0),
+            priceUSD,
             rentUSD: 0,
-            capRate: typeof logItem?.capRate === 'number' ? logItem.capRate : null,
+            capRate,
+            ...(capRateWarning ? { capRateWarning } : {}),
             noi: null,
             cashOnCash: typeof logItem?.cashOnCash === 'number' ? logItem.cashOnCash : null,
             irr5Yr: null,
             dscr: null,
             monthlyCashflowUSD: null,
-            createdAt: String(logItem?.timestamp || new Date().toISOString()),
+            createdAt: createdIso,
+            isSaved: savedIdSet.has(logId),
             inputs: null,
             results: null,
             aiAnalysis: null,
@@ -6563,6 +6637,7 @@ export default async function handler(req: any, res: any) {
           const createdIso = savedItem?.date
             ? new Date(Number(savedItem.date)).toISOString()
             : new Date().toISOString();
+          const { capRate, capRateWarning } = sanitizeCapRateForHistory(savedItem?.capRate);
           historyMap.set(savedId, {
             id: savedId,
             propertyTitle: String(savedItem?.property || 'Saved Property'),
@@ -6570,13 +6645,15 @@ export default async function handler(req: any, res: any) {
             country: String(savedItem?.country || ''),
             priceUSD: Number(savedItem?.price ?? 0),
             rentUSD: Number(savedItem?.rent ?? 0),
-            capRate: typeof savedItem?.capRate === 'number' ? savedItem.capRate : null,
+            capRate,
+            ...(capRateWarning ? { capRateWarning } : {}),
             noi: typeof savedItem?.noi === 'number' ? savedItem.noi : null,
             cashOnCash: typeof savedItem?.cashOnCash === 'number' ? savedItem.cashOnCash : null,
             irr5Yr: typeof savedItem?.irr === 'number' ? savedItem.irr : null,
             dscr: savedItem?.dscr ?? null,
             monthlyCashflowUSD: typeof savedItem?.monthlyCashflow === 'number' ? savedItem.monthlyCashflow : null,
             createdAt: createdIso,
+            isSaved: true,
             inputs: savedItem?.inputs || null,
             results: null,
             aiAnalysis: null,
@@ -6585,9 +6662,26 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const analysesHistory = Array.from(historyMap.values())
-          .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
-          .slice(0, 20);
+        // Deduplicate by normalized propertyTitle + city + rounded price (keeping newest/richest entry)
+        const dedupedByAsset = new Map<string, any>();
+        const sortedCandidates = Array.from(historyMap.values()).sort(
+          (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
+        );
+        for (const item of sortedCandidates) {
+          const normTitle = String(item.propertyTitle || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          const normCity = String(item.city || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          const normPrice = Math.round(Number(item.priceUSD || 0));
+          const assetKey = `${normTitle}|${normCity}|${normPrice}`;
+          if (!dedupedByAsset.has(assetKey)) {
+            dedupedByAsset.set(assetKey, item);
+          } else {
+            const existing = dedupedByAsset.get(assetKey);
+            if (item.isSaved && !existing.isSaved) {
+              dedupedByAsset.set(assetKey, item);
+            }
+          }
+        }
+        const analysesHistory = Array.from(dedupedByAsset.values()).slice(0, 20);
 
         const quotaEnvelope = {
           extra_credits: lockState.creditsBalance,
@@ -7615,15 +7709,6 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const creditCharge = await chargeCreditsAtomically(userRecord, CREDIT_COSTS['run-analysis']);
-        if (!creditCharge.ok) {
-          return res.status(creditCharge.status).json({
-            ...creditCharge.payload,
-            plan: license.planKey,
-            displayName: license.displayName,
-          });
-        }
-
         const priceUSD = rawPriceCheck.ok ? rawPriceCheck.value : 0;
         const rentUSD = rawRentCheck.ok ? rawRentCheck.value : 0;
         const downPaymentPct = rawDownCheck.ok ? rawDownCheck.value : 30;
@@ -7674,6 +7759,23 @@ export default async function handler(req: any, res: any) {
         };
 
         const uw = calculateUnderwriting(uwInputs);
+        if (uw.capRate !== null && (uw.capRate > 25 || uw.capRate < 0)) {
+          return res.status(400).json({
+            success: false,
+            error: `Check inputs: Cap Rate (${uw.capRate}%) exceeds realistic 0%–25% range. Verify Purchase Price ($${priceUSD.toLocaleString('en-US')}) and Monthly Rent ($${rentUSD.toLocaleString('en-US')}/mo).`,
+            code: 'CAP_RATE_OUT_OF_RANGE',
+            capRate: uw.capRate,
+          });
+        }
+
+        const creditCharge = await chargeCreditsAtomically(userRecord, CREDIT_COSTS['run-analysis']);
+        if (!creditCharge.ok) {
+          return res.status(creditCharge.status).json({
+            ...creditCharge.payload,
+            plan: license.planKey,
+            displayName: license.displayName,
+          });
+        }
         const capRate = uw.capRate;
         const cashOnCash = uw.cashOnCash;
         const hasSensitivity = canUseFeature(featurePlanKey, 'yieldSensitivity');
@@ -9370,7 +9472,12 @@ export default async function handler(req: any, res: any) {
         const budgetFmt = `$${Math.round(budget).toLocaleString('en-US')}`;
         const estAnnualIncomeUSD = Math.round(budget * (cityAvgCapRate / 100));
         const estMonthlyIncomeUSD = Math.round(estAnnualIncomeUSD / 12);
-        const advisorMarket = await getMarketData(cityEntry.city, cityEntry.country);
+        const advisorMarket = await getMarketData(cityEntry.city, cityEntry.country).catch(() => ({
+          available: false,
+          source: 'Unavailable',
+          timestamp: '',
+          data: null,
+        }));
 
         const recommendation: 'Buy' | 'Hold' | 'Wait' =
           cityAvgCapRate >= 6.0 && cityEntry.taxRate <= 8
@@ -10798,7 +10905,28 @@ export default async function handler(req: any, res: any) {
           const isLaunchPrice = Boolean(pricing.launchDiscountActive);
 
           const validPlan: 'starter' | 'pro' | 'enterprise' = allowlistedPlan;
+          const planPriceEnvName =
+            validPlan === 'starter'
+              ? 'PADDLE_PRICE_ID_STARTER'
+              : validPlan === 'pro'
+              ? 'PADDLE_PRICE_ID_PRO'
+              : 'PADDLE_PRICE_ID_SOVEREIGN';
+          const rawPlanPriceEnv = String(process.env[planPriceEnvName] || '').trim();
           const resolvedPriceId = serverCatalog.plans[validPlan].priceId;
+
+          if (
+            !creds.isSandbox &&
+            (isSandboxPriceIdValue(rawPlanPriceEnv) ||
+              isSandboxPriceIdValue(requestedPriceId) ||
+              isSandboxPriceIdValue(resolvedPriceId))
+          ) {
+            return res.status(400).json({
+              success: false,
+              error: 'Price ID is Sandbox, need Live Price ID',
+              code: 'SANDBOX_PRICE_ID',
+            });
+          }
+
           if (!resolvedPriceId || !resolvedPriceId.startsWith('pri_')) {
             console.error(`[createCheckout] Missing Paddle priceId for plan=${validPlan} sandbox=${creds.isSandbox}`);
             return res.status(400).json({
@@ -10814,6 +10942,11 @@ export default async function handler(req: any, res: any) {
               code: 'INVALID_PRICE_ID',
             });
           }
+          console.info('[createCheckout] Paddle auth mode:', {
+            env: creds.environment,
+            keyPrefixType: getPaddleKeyPrefixType(creds.apiKey),
+            plan: validPlan,
+          });
 
           const planPricing = findPlanPricing(pricing, validPlan) || {
             originalPrice: PLAN_DEFINITIONS[validPlan].originalPrice,
@@ -10895,7 +11028,6 @@ export default async function handler(req: any, res: any) {
             transactionId: txnRes.transactionId,
             checkoutUrl: txnRes.checkoutUrl,
             url: txnRes.checkoutUrl,
-            ...(creds.clientToken ? { clientToken: creds.clientToken } : {}),
             success_url: `${SUCCESS_REDIRECT}&transaction_id=${encodeURIComponent(txnRes.transactionId)}`,
             cancel_url: CANCEL_REDIRECT,
             testMode: creds.isSandbox,
@@ -12811,46 +12943,54 @@ export default async function handler(req: any, res: any) {
 5. In extractedQuotesJson, return a JSON object string mapping field keys to brief verbatim quotes or visual evidence.`,
         });
 
-        const response = await ai.models.generateContent({
-          model: AI_MODEL,
-          contents: { parts },
-          config: {
-            systemInstruction:
-              'You are an institutional real estate underwriting extraction analyst. Never hallucinate numbers. Distinguish strictly between explicitly extracted figures vs AI visual estimates vs missing fields.',
-            temperature: AI_TEMPERATURE,
-            maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                propertyTitle: { type: Type.STRING },
-                locationText: { type: Type.STRING },
-                city: { type: Type.STRING },
-                country: { type: Type.STRING },
-                propertyType: { type: Type.STRING },
-                areaSqM: { type: Type.NUMBER, nullable: true },
-                bedrooms: { type: Type.NUMBER, nullable: true },
-                bathrooms: { type: Type.NUMBER, nullable: true },
-                priceUSD: { type: Type.NUMBER, nullable: true },
-                monthlyRentUSD: { type: Type.NUMBER, nullable: true },
-                annualOpexUSD: { type: Type.NUMBER, nullable: true },
-                hoaUSD: { type: Type.NUMBER, nullable: true },
-                propertyTaxUSD: { type: Type.NUMBER, nullable: true },
-                vacancyRatePct: { type: Type.NUMBER, nullable: true },
-                aiEstimatedFields: { type: Type.ARRAY, items: { type: Type.STRING } },
-                missingFields: { type: Type.ARRAY, items: { type: Type.STRING } },
-                extractedQuotesJson: { type: Type.STRING },
-                aiSummary: { type: Type.STRING },
-              },
-            },
-          },
-        });
-
         let extracted: any = {};
         try {
-          extracted = JSON.parse((response.text ?? '{}').trim());
-        } catch {
-          extracted = {};
+          const response = await ai.models.generateContent({
+            model: AI_MODEL,
+            contents: { parts },
+            config: {
+              systemInstruction:
+                'You are an institutional real estate underwriting extraction analyst. Never hallucinate numbers. Distinguish strictly between explicitly extracted figures vs AI visual estimates vs missing fields.',
+              temperature: AI_TEMPERATURE,
+              maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  propertyTitle: { type: Type.STRING },
+                  locationText: { type: Type.STRING },
+                  city: { type: Type.STRING },
+                  country: { type: Type.STRING },
+                  propertyType: { type: Type.STRING },
+                  areaSqM: { type: Type.NUMBER, nullable: true },
+                  bedrooms: { type: Type.NUMBER, nullable: true },
+                  bathrooms: { type: Type.NUMBER, nullable: true },
+                  priceUSD: { type: Type.NUMBER, nullable: true },
+                  monthlyRentUSD: { type: Type.NUMBER, nullable: true },
+                  annualOpexUSD: { type: Type.NUMBER, nullable: true },
+                  hoaUSD: { type: Type.NUMBER, nullable: true },
+                  propertyTaxUSD: { type: Type.NUMBER, nullable: true },
+                  vacancyRatePct: { type: Type.NUMBER, nullable: true },
+                  aiEstimatedFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  missingFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  extractedQuotesJson: { type: Type.STRING },
+                  aiSummary: { type: Type.STRING },
+                },
+              },
+            },
+          });
+          try {
+            extracted = JSON.parse((response.text ?? '{}').trim());
+          } catch {
+            extracted = {};
+          }
+        } catch (extractAiErr: any) {
+          console.error('[extract-from-file] Gemini error:', sanitizeServerErrorText(extractAiErr?.message));
+          return res.status(503).json({
+            success: false,
+            error: 'AI document extraction temporarily unavailable. Please enter figures manually or retry.',
+            code: 'AI_SERVICE_UNAVAILABLE',
+          });
         }
 
         let quotesMap: Record<string, string> = {};
@@ -13386,10 +13526,11 @@ export default async function handler(req: any, res: any) {
         };
 
         if (studioSdk) {
-          const { ai: studioAi, Type } = studioSdk;
-          const resp = await studioAi.models.generateContent({
-            model: AI_MODEL,
-            contents: `Write institutional real estate marketing & underwriting prose in English for:
+          try {
+            const { ai: studioAi, Type } = studioSdk;
+            const resp = await studioAi.models.generateContent({
+              model: AI_MODEL,
+              contents: `Write institutional real estate marketing & underwriting prose in English for:
 - Title: ${title}
 - Location: ${areaDistrict}, ${city}, ${country}
 - Mode: ${isVirtual ? 'VIRTUAL CONCEPT (MUST state "Virtual Concept - Not a real listing")' : 'Verified Offering'}
@@ -13404,32 +13545,35 @@ STRICT GUARDRAILS:
 2. NEVER invent or reference real photos.
 3. NEVER claim or promise guaranteed returns.
 4. If Mode is VIRTUAL CONCEPT, state clearly inside the description: "Virtual Concept - Not a real listing."`,
-            config: {
-              temperature: AI_TEMPERATURE,
-              maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  description: { type: Type.STRING },
-                  locationNarrative: { type: Type.STRING },
-                  investmentHighlights: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  riskNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
+              config: {
+                temperature: AI_TEMPERATURE,
+                maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    description: { type: Type.STRING },
+                    locationNarrative: { type: Type.STRING },
+                    investmentHighlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    riskNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
                 },
               },
-            },
-          });
-          try {
-            const parsed = JSON.parse((resp.text ?? '{}').trim());
-            aiCopy = {
-              description: String(parsed.description || ''),
-              locationNarrative: String(parsed.locationNarrative || ''),
-              investmentHighlights: Array.isArray(parsed.investmentHighlights)
-                ? parsed.investmentHighlights.map(String)
-                : [],
-              riskNotes: Array.isArray(parsed.riskNotes) ? parsed.riskNotes.map(String) : [],
-            };
-          } catch {}
+            });
+            try {
+              const parsed = JSON.parse((resp.text ?? '{}').trim());
+              aiCopy = {
+                description: String(parsed.description || ''),
+                locationNarrative: String(parsed.locationNarrative || ''),
+                investmentHighlights: Array.isArray(parsed.investmentHighlights)
+                  ? parsed.investmentHighlights.map(String)
+                  : [],
+                riskNotes: Array.isArray(parsed.riskNotes) ? parsed.riskNotes.map(String) : [],
+              };
+            } catch {}
+          } catch (studioAiErr: any) {
+            console.warn('[studio-generate] Gemini fallback used:', sanitizeServerErrorText(studioAiErr?.message));
+          }
         }
 
         const draft = {
@@ -13833,47 +13977,58 @@ Return JSON with:
 3. overallComplianceScore (0-100) and verdict.`,
         });
 
-        const resp = await ai.models.generateContent({
-          model: AI_MODEL,
-          contents: { parts },
-          config: {
-            systemInstruction:
-              'You are a sovereign real estate legal & financial auditor. Flag every discrepancy and missing document strictly with exact source citations.',
-            temperature: AI_TEMPERATURE,
-            maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                overallComplianceScore: { type: Type.NUMBER },
-                verdict: { type: Type.STRING },
-                items: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      field: { type: Type.STRING },
-                      docType: { type: Type.STRING },
-                      extractedValue: { type: Type.STRING },
-                      modelValue: { type: Type.STRING },
-                      status: { type: Type.STRING },
-                      sourceCitation: { type: Type.STRING },
-                      severity: { type: Type.STRING },
-                      note: { type: Type.STRING },
-                    },
-                  },
-                },
-                missingDocumentsOrClauses: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-            },
-          },
-        });
-
         let parsed: any = {};
         try {
-          parsed = JSON.parse((resp.text ?? '{}').trim());
-        } catch {
-          parsed = {};
+          const resp = await ai.models.generateContent({
+            model: AI_MODEL,
+            contents: { parts },
+            config: {
+              systemInstruction:
+                'You are a sovereign real estate legal & financial auditor. Flag every discrepancy and missing document strictly with exact source citations.',
+              temperature: AI_TEMPERATURE,
+              maxOutputTokens: AI_MAX_OUTPUT_TOKENS,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  overallComplianceScore: { type: Type.NUMBER },
+                  verdict: { type: Type.STRING },
+                  items: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        field: { type: Type.STRING },
+                        docType: { type: Type.STRING },
+                        extractedValue: { type: Type.STRING },
+                        modelValue: { type: Type.STRING },
+                        status: { type: Type.STRING },
+                        sourceCitation: { type: Type.STRING },
+                        severity: { type: Type.STRING },
+                        note: { type: Type.STRING },
+                      },
+                    },
+                  },
+                  missingDocumentsOrClauses: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+              },
+            },
+          });
+          try {
+            parsed = JSON.parse((resp.text ?? '{}').trim());
+          } catch {
+            parsed = {};
+          }
+        } catch (ddAiErr: any) {
+          console.warn('[due-diligence-docs] Gemini fallback used:', sanitizeServerErrorText(ddAiErr?.message));
+          parsed = {
+            overallComplianceScore: 65,
+            verdict: 'AI clause scan temporarily unavailable — baseline check completed',
+            items: [],
+            missingDocumentsOrClauses: [
+              'Full automated clause audit temporarily unavailable — verify original title deed and HOA schedules directly.',
+            ],
+          };
         }
 
         const items = Array.isArray(parsed.items) ? parsed.items : [];

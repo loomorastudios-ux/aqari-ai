@@ -5812,4 +5812,239 @@ test('Frontend createServerCheckoutSession calls /api/app?action=createCheckout 
   );
 });
 
+test('Prompt 10 — sw.js bypasses /api/ and cross-origin and never returns null inside respondWith', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const swSrc = fs.readFileSync(path.resolve('public/sw.js'), 'utf8');
+
+  assert.match(swSrc, /aqari-cache-v2/);
+  assert.match(swSrc, /url\.origin !== self\.location\.origin \|\| url\.pathname\.startsWith\('\/api\/'\)/);
+  assert.equal(swSrc.includes('return null;'), false);
+  assert.match(swSrc, /new Response\(/);
+});
+
+test('Prompt 10 — Paddle key hygiene, sandbox Price ID rejection, authentication_malformed UI surfacing, and client token guard', async (t) => {
+  const { cleanPaddleApiKey, validatePaddleServerCredentials, getPaddleKeyPrefixType } = await import('../lib/paddle');
+  const {
+    createServerCheckoutSession,
+    getPaddleClient,
+    classifyPaddleClientTokenPrefix,
+  } = await import('../src/utils/paddleClient.ts');
+
+  // 1. Escaped \n / Bearer / whitespace cleaned properly
+  assert.equal(cleanPaddleApiKey('  "Bearer pdl_live_apikey_abc123\\n"  '), 'pdl_live_apikey_abc123');
+  assert.equal(getPaddleKeyPrefixType('pdl_live_apikey_abc123'), 'pdl_live_apikey');
+  assert.equal(getPaddleKeyPrefixType('live_client_123'), 'client_token_not_api_key');
+  assert.equal(classifyPaddleClientTokenPrefix('pdl_live_apikey_abc'), 'api_key_not_allowed');
+  assert.equal(classifyPaddleClientTokenPrefix('live_client_xyz'), 'live');
+
+  const envKeys = [
+    'PADDLE_ENVIRONMENT',
+    'VITE_PADDLE_ENVIRONMENT',
+    'PADDLE_API_KEY',
+    'VITE_PADDLE_CLIENT_TOKEN',
+    'PADDLE_CLIENT_SIDE_TOKEN',
+    'PADDLE_PRICE_ID_STARTER',
+  ] as const;
+  const savedEnv: Record<string, string | undefined> = {};
+  for (const k of envKeys) savedEnv[k] = process.env[k];
+  const prevFetch = globalThis.fetch;
+
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  });
+
+  // 2. Reject client token or webhook secret mistakenly placed in PADDLE_API_KEY
+  process.env.PADDLE_ENVIRONMENT = 'live';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'live';
+  process.env.PADDLE_API_KEY = 'live_accidentally_pasted_client_token';
+  const badKeyCreds = validatePaddleServerCredentials();
+  assert.equal(badKeyCreds.ok, false);
+  if (!badKeyCreds.ok) {
+    assert.equal(badKeyCreds.code, 'PADDLE_CONFIG_ERROR');
+  }
+
+  // 3. Reject Sandbox Price ID when PADDLE_ENVIRONMENT=live
+  process.env.PADDLE_API_KEY = 'pdl_live_apikey_valid_for_test';
+  process.env.PADDLE_PRICE_ID_STARTER = 'pri_01m7qwqceh520nd4we9pg90f8m';
+  const buyerEmail = `p10_checkout_${Date.now()}@aqari.test`;
+  await seedTestStoreUser(buyerEmail, { email: buyerEmail, plan: 'free' });
+  const buyerCookie = await createTestSessionCookie(buyerEmail);
+  t.after(async () => {
+    await deleteTestUsers(buyerEmail);
+  });
+
+  const sdbxPriceRes = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter' },
+  });
+  assert.equal(sdbxPriceRes.statusCode, 400);
+  assert.equal(sdbxPriceRes.data.code, 'SANDBOX_PRICE_ID');
+  assert.equal(sdbxPriceRes.data.error, 'Price ID is Sandbox, need Live Price ID');
+
+  // 4. Frontend createServerCheckoutSession surfaces authentication_malformed explicitly
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        success: false,
+        error: 'Checkout unavailable, please try again',
+        code: 'CHECKOUT_FAILED',
+        paddleErrorCode: 'authentication_malformed',
+        paddleStatus: 401,
+      }),
+      { status: 502, headers: { 'Content-Type': 'application/json' } }
+    )) as any;
+
+  await assert.rejects(
+    () => createServerCheckoutSession({ plan: 'starter' }),
+    /authentication_malformed/i
+  );
+
+  // 5. Frontend getPaddleClient rejects pdl_ API key in VITE_PADDLE_CLIENT_TOKEN & rejects test_ in Live mode
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'pdl_live_apikey_secret_never_allowed';
+  await assert.rejects(
+    () => getPaddleClient({ environment: 'production' }),
+    /secret API key prefix \(pdl_\)/i
+  );
+
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'test_sandbox_token_in_live';
+  await assert.rejects(
+    () => getPaddleClient({ environment: 'production' }),
+    /Sandbox client token/i
+  );
+});
+
+test('Prompt 10 — en-GB dates, Arabic comma/decimal parsing, Cap Rate >25% guard, My Analyses dedup & pre-2026-12-01 cleanup, and sidebar endpoints', async (t) => {
+  const { formatAnalysisDateGB, parseEnglishNumber } = await import('../src/utils/formatters');
+
+  // 1. Dates always format cleanly as DD MMM YYYY ("22 Nov 2026"), never flipped digits
+  assert.equal(formatAnalysisDateGB('2026-11-22T12:00:00.000Z'), '22 Nov 2026');
+  assert.equal(formatAnalysisDateGB('2026-11-20T08:30:00.000Z'), '20 Nov 2026');
+
+  // 2. Price parser handles Latin commas & Arabic thousands/digits cleanly
+  assert.equal(parseEnglishNumber('4,200,000'), 4_200_000);
+  assert.equal(parseEnglishNumber('٤٬٢٠٠٬٠٠٠'), 4_200_000);
+
+  // 3. Seed user with 7x duplicate Tribeca Loft, pre-2026-12-01 unsaved demo entries, saved pre-cutoff item, and Pro credits
+  const proEmail = `p10_pro_${Date.now()}@aqari.test`;
+  const preCutoffIso = '2026-11-22T12:00:00.000Z';
+  const postCutoffIso = '2026-12-02T01:00:00.000Z';
+  const duplicateLogs = Array.from({ length: 7 }, (_, idx) => ({
+    id: `ana_dup_${idx}`,
+    timestamp: postCutoffIso,
+    property: 'Tribeca Cast-Iron Architectural Loft',
+    city: 'New York',
+    priceUSD: 4_200_000,
+    capRate: 4.2,
+    cashOnCash: 2.1,
+    resultSummary: 'Cap 4.2% | CoC 2.1%',
+  }));
+  duplicateLogs.push({
+    id: 'ana_old_unsaved_corrupt',
+    timestamp: preCutoffIso,
+    property: 'Tribeca Cast-Iron Architectural Loft',
+    city: 'New York',
+    priceUSD: 42_000,
+    capRate: 371.45,
+    cashOnCash: 900,
+    resultSummary: 'Cap 371.45%',
+  });
+
+  await seedTestStoreUser(proEmail, {
+    email: proEmail,
+    name: 'Prompt 10 Tester',
+    plan: 'pro',
+    analyses_total: 100,
+    analyses_left: 50,
+    analyses_used: 0,
+    license_start: Date.now() - 86_400_000,
+    license_end: Date.now() + 29 * 86_400_000,
+    status: 'active',
+    analyses_log: duplicateLogs,
+    saved_analyses: [
+      {
+        id: 'ana_saved_pre',
+        property: 'Muscat Qurum Villa',
+        city: 'Muscat',
+        price: 520_000,
+        rent: 3_600,
+        capRate: 6.9,
+        cashOnCash: 5.2,
+        irr: 9.8,
+        dscr: '1.42',
+        monthlyCashflow: 650,
+        date: Date.parse('2026-11-20T10:00:00.000Z'),
+      },
+    ],
+  });
+  const proCookie = await createTestSessionCookie(proEmail, 'Prompt 10 Tester');
+  t.after(async () => {
+    await deleteTestUsers(proEmail);
+  });
+
+  // 4. /api/app?action=me deduplicates Tribeca 7x -> 1x, removes pre-2026-12-01 unsaved corrupt entry, keeps user-saved pre-cutoff entry
+  const meRes = await invokeApi({
+    action: 'me',
+    method: 'GET',
+    headers: { cookie: proCookie },
+  });
+  assert.equal(meRes.statusCode, 200);
+  const hist: any[] = meRes.data.analyses_history || [];
+  const tribecaCount = hist.filter((h) => h.propertyTitle === 'Tribeca Cast-Iron Architectural Loft').length;
+  assert.equal(tribecaCount, 1);
+  assert.equal(hist.some((h) => h.id === 'ana_old_unsaved_corrupt'), false);
+  assert.equal(hist.some((h) => h.id === 'ana_saved_pre'), true);
+
+  // 5. /api/app?action=run-analysis rejects >25% Cap Rate ($42k price, $16.1k rent -> 371.45%) with 'Check inputs' and does NOT charge credits
+  const badCapRes = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: proCookie },
+    body: {
+      propertyTitle: 'Tribeca Typo Price',
+      city: 'New York',
+      priceUSD: 42_000,
+      rentUSD: 16_100,
+      downPaymentPct: 30,
+      interestRatePct: 5.5,
+      operatingExpensePct: 15,
+      vacancyRatePct: 5,
+    },
+  });
+  assert.equal(badCapRes.statusCode, 400);
+  assert.equal(badCapRes.data.code, 'CAP_RATE_OUT_OF_RANGE');
+  assert.match(String(badCapRes.data.error), /Check inputs/i);
+
+  const meAfterBadCap = await invokeApi({ action: 'me', method: 'GET', headers: { cookie: proCookie } });
+  assert.equal(meAfterBadCap.data.analyses_left, 50);
+
+  // 6. All sidebar tool endpoints respond with valid HTTP 200 JSON payloads (never unhandled 500)
+  const sidebarCalls: Array<{ action: string; body: Record<string, any> }> = [
+    { action: 'find-deals', body: { city: 'Muscat', budget: 600_000, minCapRate: 5 } },
+    { action: 'get-forecast', body: { city: 'Muscat', propertyType: 'Apartment', period: '3 years' } },
+    { action: 'run-due-diligence', body: { city: 'Muscat', propertyType: 'Apartment', price: 400_000, monthlyRent: 2_800, buildingAge: 5 } },
+    { action: 'optimize-portfolio', body: { totalCapital: 1_500_000, cities: ['Muscat', 'Dubai'], risk: 'Medium' } },
+    { action: 'ask-advisor', body: { city: 'Muscat', budget: 500_000, question: 'Compare Muscat vs Dubai net rental yields.' } },
+    { action: 'scenario-compare', body: { scenarios: [{ id: 's1', label: 'A', city: 'Muscat', priceUSD: 500_000, monthlyRentUSD: 3_500 }] } },
+  ];
+
+  for (const call of sidebarCalls) {
+    const res = await invokeApi({
+      action: call.action,
+      method: 'POST',
+      headers: { cookie: proCookie },
+      body: call.body,
+    });
+    assert.equal(res.statusCode, 200, `${call.action} expected 200, got ${res.statusCode}: ${JSON.stringify(res.data)}`);
+    assert.equal(res.data.success, true);
+  }
+});
+
+
 

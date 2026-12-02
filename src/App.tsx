@@ -61,6 +61,7 @@ const AdminDashboard = React.lazy(() =>
 );
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { checkAndSendExpiryEmail } from './utils/emailService';
+import { formatAnalysisDateGB } from './utils/formatters';
 import {
   Sparkles,
   X,
@@ -2306,8 +2307,8 @@ function AppContent() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[#D4AF37] font-bold">{fb.type}</span>
-                        <span className="text-zinc-500">
-                          {new Date(fb.timestamp).toLocaleDateString()}
+                        <span className="text-zinc-500" dir="ltr">
+                          {formatAnalysisDateGB(fb.timestamp)}
                         </span>
                       </div>
                       <div className="text-zinc-300 break-all">{fb.userEmail}</div>
@@ -2503,24 +2504,51 @@ function AppContent() {
               const isFreeLimitReached = planKey === 'free' && analysesLeftCount <= 0;
 
               const mergedHistory: UserHistoryItem[] = (() => {
-                if (analysesHistory.length > 0) return analysesHistory.slice(0, 20);
-                if (Array.isArray(user.savedAnalyses) && user.savedAnalyses.length > 0) {
-                  return user.savedAnalyses.slice(0, 20).map((s) => ({
-                    id: s.id,
-                    propertyTitle: s.property || 'Saved Property',
-                    city: s.city || 'Unknown',
-                    priceUSD: Number(s.price || 0),
-                    rentUSD: Number(s.rent || 0),
-                    capRate: typeof s.capRate === 'number' ? s.capRate : null,
-                    noi: typeof s.noi === 'number' ? s.noi : null,
-                    cashOnCash: typeof s.cashOnCash === 'number' ? s.cashOnCash : null,
-                    irr5Yr: typeof s.irr === 'number' ? s.irr : null,
-                    dscr: s.dscr ?? null,
-                    monthlyCashflowUSD: typeof s.monthlyCashflow === 'number' ? s.monthlyCashflow : null,
-                    createdAt: s.date ? new Date(s.date).toISOString() : new Date().toISOString(),
-                  }));
+                const cutoffMs = Date.parse('2026-12-01T00:00:00.000Z');
+                const savedIdSet = new Set(
+                  (Array.isArray(user.savedAnalyses) ? user.savedAnalyses : []).map((s) => s.id)
+                );
+                const rawList: UserHistoryItem[] =
+                  analysesHistory.length > 0
+                    ? analysesHistory
+                    : Array.isArray(user.savedAnalyses) && user.savedAnalyses.length > 0
+                    ? user.savedAnalyses.map((s) => ({
+                        id: s.id,
+                        propertyTitle: s.property || 'Saved Property',
+                        city: s.city || 'Unknown',
+                        priceUSD: Number(s.price || 0),
+                        rentUSD: Number(s.rent || 0),
+                        capRate: typeof s.capRate === 'number' ? s.capRate : null,
+                        noi: typeof s.noi === 'number' ? s.noi : null,
+                        cashOnCash: typeof s.cashOnCash === 'number' ? s.cashOnCash : null,
+                        irr5Yr: typeof s.irr === 'number' ? s.irr : null,
+                        dscr: s.dscr ?? null,
+                        monthlyCashflowUSD: typeof s.monthlyCashflow === 'number' ? s.monthlyCashflow : null,
+                        createdAt: s.date ? new Date(s.date).toISOString() : new Date().toISOString(),
+                      }))
+                    : [];
+
+                const dedupMap = new Map<string, UserHistoryItem>();
+                for (const item of [...rawList].sort(
+                  (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
+                )) {
+                  const tsMs = Date.parse(item.createdAt || '');
+                  if (!savedIdSet.has(item.id) && Number.isFinite(tsMs) && tsMs > 0 && tsMs < cutoffMs) {
+                    continue;
+                  }
+                  const normTitle = String(item.propertyTitle || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                  const normCity = String(item.city || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                  const normPrice = Math.round(Number(item.priceUSD || 0));
+                  const assetKey = `${normTitle}|${normCity}|${normPrice}`;
+                  const sanitizedCap =
+                    item.capRate !== null && (item.capRate > 25 || item.capRate < 0)
+                      ? null
+                      : item.capRate;
+                  if (!dedupMap.has(assetKey)) {
+                    dedupMap.set(assetKey, { ...item, capRate: sanitizedCap });
+                  }
                 }
-                return [];
+                return Array.from(dedupMap.values()).slice(0, 20);
               })();
 
               const filteredHistory =
@@ -2962,12 +2990,16 @@ function AppContent() {
                                       {item.city}
                                     </span>
                                     <span className="text-[#D4AF37] font-bold tabular-nums">
-                                      {item.capRate !== null ? `${item.capRate}% Cap` : '—'}
+                                      {item.capRate !== null
+                                        ? item.capRate > 25 || item.capRate < 0
+                                          ? 'Check inputs'
+                                          : `${item.capRate}% Cap`
+                                        : (item as any).capRateWarning || 'Check inputs'}
                                     </span>
                                   </div>
                                   <div className="flex items-center justify-between text-zinc-400 tabular-nums">
                                     <span>${Number(item.priceUSD || 0).toLocaleString('en-US')}</span>
-                                    <span>{new Date(item.createdAt).toLocaleDateString()}</span>
+                                    <span dir="ltr">{formatAnalysisDateGB(item.createdAt)}</span>
                                   </div>
                                   <div className="grid grid-cols-2 gap-2 pt-1">
                                     <button
@@ -3022,10 +3054,14 @@ function AppContent() {
                                         ${Number(item.priceUSD || 0).toLocaleString('en-US')}
                                       </td>
                                       <td className="py-2.5 px-3 text-[#D4AF37] font-bold">
-                                        {item.capRate !== null ? `${item.capRate}%` : '—'}
+                                        {item.capRate !== null
+                                          ? item.capRate > 25 || item.capRate < 0
+                                            ? 'Check inputs'
+                                            : `${item.capRate}%`
+                                          : (item as any).capRateWarning || 'Check inputs'}
                                       </td>
-                                      <td className="py-2.5 px-3 text-zinc-400">
-                                        {new Date(item.createdAt).toLocaleDateString()}
+                                      <td className="py-2.5 px-3 text-zinc-400" dir="ltr">
+                                        {formatAnalysisDateGB(item.createdAt)}
                                       </td>
                                       <td className="py-2.5 px-3 text-right">
                                         <div className="inline-flex items-center gap-2">
@@ -3835,8 +3871,8 @@ function AppContent() {
           <div className="max-w-2xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 space-y-5 my-8">
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div>
-                <div className="text-xs font-mono text-[#D4AF37]">
-                  Stored Read-Only Snapshot · {new Date(viewingHistoryItem.createdAt).toLocaleString()}
+                <div className="text-xs font-mono text-[#D4AF37]" dir="ltr">
+                  Stored Read-Only Snapshot · {formatAnalysisDateGB(viewingHistoryItem.createdAt)}
                 </div>
                 <h3 className="text-xl font-bold text-white mt-1">
                   {viewingHistoryItem.propertyTitle || viewingHistoryItem.city}
@@ -3873,7 +3909,11 @@ function AppContent() {
               <div className="p-3 rounded-xl bg-black/60 border border-white/10">
                 <div className="text-[11px] text-zinc-400">Cap Rate</div>
                 <div className="text-base font-bold text-[#D4AF37] mt-0.5">
-                  {viewingHistoryItem.capRate !== null ? `${viewingHistoryItem.capRate}%` : '—'}
+                  {viewingHistoryItem.capRate !== null
+                    ? viewingHistoryItem.capRate > 25 || viewingHistoryItem.capRate < 0
+                      ? 'Check inputs'
+                      : `${viewingHistoryItem.capRate}%`
+                    : (viewingHistoryItem as any).capRateWarning || 'Check inputs'}
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-black/60 border border-white/10">

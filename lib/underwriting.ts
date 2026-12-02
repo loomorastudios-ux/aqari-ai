@@ -812,9 +812,9 @@ export function validateUnderwritingInputsAndResults(
     }
   }
 
-  if (metrics.capRate !== null && metrics.capRate > 30) {
+  if (metrics.capRate !== null && (metrics.capRate > 25 || metrics.capRate < 0)) {
     warnings.push(
-      `High Cap Rate warning (${metrics.capRate}% > 30%): verify Annual Rent ($${metrics.annualGrossRentUSD.toLocaleString('en-US')}) vs Acquisition Price ($${inputs.priceUSD.toLocaleString('en-US')}).`
+      `Check inputs: Cap Rate (${metrics.capRate}%) is outside realistic range (0%–25%) — verify Annual Rent ($${metrics.annualGrossRentUSD.toLocaleString('en-US')}) vs Acquisition Price ($${inputs.priceUSD.toLocaleString('en-US')}).`
     );
   }
 
