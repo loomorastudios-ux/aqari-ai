@@ -1,7 +1,10 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
 // Server-Only PDF Export Client Wrapper (NO client-side PDF generation or underwriting calculations).
 import type { WhiteGloveDeliverable } from '../types';
-import type { BenchmarkComparisonResult } from '../../lib/marketBenchmarks';
+import type {
+  BenchmarkComparisonResult,
+  CityBenchmarkComparisonResult,
+} from '../../lib/marketBenchmarks';
 
 export const PDF_AI_DISCLAIMER_EN =
   'This is an AI-assisted estimate, not financial advice. Verify prices, rents, laws with local sources before investing.';
@@ -90,6 +93,7 @@ export interface InstitutionalMemoInput {
     updatedDate?: string;
   };
   benchmarkComparison?: BenchmarkComparisonResult | null;
+  cityBenchmarkComparison?: CityBenchmarkComparisonResult | null;
   monteCarlo?: {
     cycles?: number;
     irrP10?: number | null;

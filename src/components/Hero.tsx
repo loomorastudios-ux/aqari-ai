@@ -3,6 +3,11 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { CurrencyCode, User } from '../types';
 import type { LiveMarketResponse } from '../utils/marketDataService';
+import {
+  BENCHMARKS,
+  BENCHMARK_SOURCE_NAME,
+  BENCHMARK_SOURCE_DATE,
+} from '../../lib/marketBenchmarks';
 import { MagneticButton } from './MagneticButton';
 import { FadeInCard } from './ui/motion-primitives';
 import {
@@ -10,9 +15,7 @@ import {
   ArrowUpRight,
   ArrowRight,
   TrendingUp,
-  Shield,
   Compass,
-  Layers,
   ChevronRight,
   LogIn,
   LogOut,
@@ -101,17 +104,25 @@ export const Hero: React.FC<HeroProps> = ({
     }
   }, []);
 
-  const cities = marketLive?.cities || [];
-  const muscat = cities.find((c) => c.city === 'Muscat');
-  const dubai = cities.find((c) => c.city === 'Dubai');
-  const singapore = cities.find((c) => c.city === 'Singapore');
+  const muscatBench = BENCHMARKS.find((b) => b.city === 'Muscat') || BENCHMARKS[0];
+  const dubaiBench = BENCHMARKS.find((b) => b.city === 'Dubai') || BENCHMARKS[1];
   const us10y = marketLive?.macro?.us_10y_yield ?? 4.28;
   const us2y = marketLive?.macro?.us_2y_yield ?? 4.15;
-  const muscatSpreadBps = marketLive?.metrics?.muscat_vs_us10y_bps ?? 412;
-  const dubaiDld = marketLive?.metrics?.dubai_dld_index ?? 184.2;
   const fxOmr = marketLive?.metrics?.fx_usd_omr ?? 0.385;
   const fxAed = marketLive?.metrics?.fx_usd_aed ?? 3.6725;
-  const syncedText = marketLive?.last_synced_display || 'Synced Daily';
+  const syncedText = marketLive?.last_synced_display || 'Macro Reference';
+
+  const cityFlags: Record<string, string> = {
+    Muscat: '🇴🇲',
+    Dubai: '🇦🇪',
+    'Abu Dhabi': '🇦🇪',
+    Riyadh: '🇸🇦',
+    Jeddah: '🇸🇦',
+    Doha: '🇶🇦',
+    'Kuwait City': '🇰🇼',
+    'New York': '🇺🇸',
+    London: '🇬🇧',
+  };
 
   return (
     <section className="relative pt-12 pb-16 px-4 lg:px-8 max-w-7xl mx-auto z-10">
@@ -150,9 +161,9 @@ export const Hero: React.FC<HeroProps> = ({
         {/* Terminal Category Tag */}
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#D4AF37]/15 via-white/[0.05] to-[#8B5CF6]/15 border border-[#D4AF37]/30 text-xs font-mono text-[#D4AF37] shadow-[0_0_20px_rgba(212,175,55,0.15)]">
           <Compass className="w-3.5 h-3.5 text-[#D4AF37]" />
-          <span>CROSS-BORDER INSTITUTIONAL ARBITRAGE TERMINAL</span>
+          <span>CROSS-BORDER REAL ESTATE UNDERWRITING TERMINAL</span>
           <span className="text-white/40">•</span>
-          <span className="text-zinc-300">7 MARKETS</span>
+          <span className="text-zinc-300">{BENCHMARKS.length} BENCHMARK MARKETS</span>
         </div>
 
         {/* Hero Title */}
@@ -165,8 +176,8 @@ export const Hero: React.FC<HeroProps> = ({
 
         {/* Subtitle */}
         <p className="text-base sm:text-xl text-zinc-400 font-normal max-w-2xl mx-auto leading-relaxed">
-          Bloomberg-grade analytics across <strong className="text-zinc-200 font-semibold">7 sovereign property markets</strong>. Macro rates, inflation &amp; FX synced{' '}
-          <span className="text-emerald-400 font-mono text-sm">{syncedText}</span> from World Bank, FRED, DLD, ONS &amp; JLL.
+          Institutional underwriting across <strong className="text-zinc-200 font-semibold">{BENCHMARKS.length} benchmark markets</strong>. Cap rates &amp; yields labeled{' '}
+          <span className="text-amber-300 font-mono text-sm">Benchmark - {BENCHMARK_SOURCE_DATE}</span> ({BENCHMARK_SOURCE_NAME}).
         </p>
 
         {/* Row 1: Primary Product Action CTAs */}
@@ -259,13 +270,17 @@ export const Hero: React.FC<HeroProps> = ({
               fontFamily: 'monospace',
             }}
           >
-            <span>🇴🇲 Muscat <b style={{ background: '#D4AF37', color: '#000', padding: '2px 8px', borderRadius: '6px' }}>{muscat?.gross_yield ?? 8.4}% Yield</b></span>
-            <span>🇦🇪 Dubai DLD <b style={{ background: '#1a3a1a', color: '#4ade80', padding: '2px 8px', borderRadius: '6px' }}>{dubaiDld} pts</b></span>
-            <span>🇺🇸 US 10Y (FRED) <b style={{ background: '#222', color: '#D4AF37', padding: '2px 8px', borderRadius: '6px' }}>{us10y}%</b></span>
-            <span>🇬🇧 London ONS <b style={{ background: '#222', color: '#D4AF37', padding: '2px 8px', borderRadius: '6px' }}>20.8x P/E</b></span>
-            <span>🇸🇦 Riyadh JLL <b style={{ background: '#222', color: '#c084fc', padding: '2px 8px', borderRadius: '6px' }}>+380 bps</b></span>
-            <span>🇸🇬 Singapore IRAS <b style={{ background: '#222', color: '#D4AF37', padding: '2px 8px', borderRadius: '6px' }}>60% ABSD</b></span>
-            <span>🇺🇸 New York <b style={{ background: '#222', color: '#fff', padding: '2px 8px', borderRadius: '6px' }}>4.6% Gross Yield</b></span>
+            {BENCHMARKS.map((b) => (
+              <span
+                key={b.city}
+                title={`Source: ${b.sourceName} (${b.sourceDate})`}
+              >
+                {cityFlags[b.city] || '🌐'} {b.city}{' '}
+                <b style={{ background: '#222', color: '#D4AF37', padding: '2px 8px', borderRadius: '6px' }}>
+                  {b.avgCapRate.toFixed(1)}% Cap Rate &bull; Benchmark - {b.sourceDate}
+                </b>
+              </span>
+            ))}
           </div>
         </div>
       </div>
@@ -276,7 +291,7 @@ export const Hero: React.FC<HeroProps> = ({
         <FadeInCard delay={0} className="glass-panel p-5 relative overflow-hidden group">
           <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between gap-1">
             <span>US 10Y Treasury</span>
-            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-bold">[Actual]</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-bold">FRED</span>
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono text-white">
             {us10y}%
@@ -288,35 +303,45 @@ export const Hero: React.FC<HeroProps> = ({
         </FadeInCard>
 
         <FadeInCard delay={0.05} className="glass-panel p-5 relative overflow-hidden group">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between gap-1">
-            <span>Muscat vs US10Y Spread</span>
-            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px] font-bold">[Estimated]</span>
+          <div
+            className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between gap-1"
+            title={`Source: ${muscatBench.sourceName}`}
+          >
+            <span>Muscat Cap Benchmark</span>
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px] font-bold">
+              Benchmark - {muscatBench.sourceDate}
+            </span>
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono text-white">
-            +{muscatSpreadBps} bps
+            {muscatBench.avgCapRate.toFixed(1)}% Avg Cap Rate
           </div>
-          <div className="text-[11px] text-[#D4AF37] font-mono mt-1">
-            {muscat?.gross_yield ?? 8.4}% MCT vs {singapore?.gross_yield ?? 3.9}% SGP • NCSI/FRED
+          <div className="text-[11px] text-[#D4AF37] font-mono mt-1 truncate" title={muscatBench.sourceName}>
+            Rent Yield {muscatBench.avgRentYield.toFixed(1)}% • {muscatBench.sourceName}
           </div>
         </FadeInCard>
 
         <FadeInCard delay={0.1} className="glass-panel p-5 relative overflow-hidden group">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between gap-1">
-            <span>Dubai DLD Index</span>
-            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px] font-bold">[Estimated]</span>
+          <div
+            className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between gap-1"
+            title={`Source: ${dubaiBench.sourceName}`}
+          >
+            <span>Dubai Cap Benchmark</span>
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px] font-bold">
+              Benchmark - {dubaiBench.sourceDate}
+            </span>
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono text-white">
-            {dubaiDld} pts
+            {dubaiBench.avgCapRate.toFixed(1)}% Avg Cap Rate
           </div>
-          <div className="text-[11px] text-cyan-400 font-mono mt-1">
-            DLD Benchmark ({dubai?.gross_yield ?? 8.8}%) • {syncedText}
+          <div className="text-[11px] text-cyan-400 font-mono mt-1 truncate" title={dubaiBench.sourceName}>
+            Rent Yield {dubaiBench.avgRentYield.toFixed(1)}% • {dubaiBench.sourceName}
           </div>
         </FadeInCard>
 
         <FadeInCard delay={0.15} className="glass-panel p-5 relative overflow-hidden group">
           <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between gap-1">
             <span>FX Reference Feed</span>
-            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-bold">[Actual]</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-bold">FX Ref</span>
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono text-white">
             {fxOmr} OMR

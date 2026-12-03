@@ -1,9 +1,10 @@
 import type {
   BenchmarkComparisonResult,
+  CityBenchmarkComparisonResult,
   MarketBenchmarkRecord,
 } from '../lib/marketBenchmarks';
 
-export type { BenchmarkComparisonResult, MarketBenchmarkRecord };
+export type { BenchmarkComparisonResult, CityBenchmarkComparisonResult, MarketBenchmarkRecord };
 export type CurrencyCode = 'USD' | 'OMR' | 'AED' | 'GBP';
 
 export interface SavedAnalysis {
@@ -359,6 +360,17 @@ export interface LastResultsData {
       notice: string;
       data: any;
     };
+    benchmark?: {
+      avgCapRate: number;
+      avgRentYield: number;
+      source: string;
+      date: string;
+      country: string;
+      city: string;
+      currency: string;
+    } | null;
+    comparison?: string | null;
+    cityBenchmarkComparison?: CityBenchmarkComparisonResult | null;
     benchmarkComparison?: BenchmarkComparisonResult | null;
     aiAnalysis?: {
       summary: string;
@@ -381,6 +393,8 @@ export interface LastResultsData {
     disclaimer?: {
       en: string;
       ar: string;
+      valuation?: string;
+      benchmarkSource?: string | null;
     };
   } | null;
   deal_finder?: {

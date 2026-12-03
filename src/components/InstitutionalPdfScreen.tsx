@@ -408,9 +408,17 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
                 <footer className="border-t border-[#DFD6C3] pt-5 text-[11px] font-mono text-[#5C584F] space-y-1.5">
                   <div>
                     <strong className="text-[#141418]">Market Benchmark Source:</strong>{' '}
-                    {memo.marketBenchmarks?.source || 'World Bank / FRED / DLD / ONS / JLL / REGA'} (Updated:{' '}
-                    {memo.marketBenchmarks?.updatedDate || dateStr})
+                    {memo.cityBenchmarkComparison?.available
+                      ? `${memo.cityBenchmarkComparison.sourceName} (${memo.cityBenchmarkComparison.sourceDate}) — ${memo.cityBenchmarkComparison.comparisonText}`
+                      : memo.marketBenchmarks?.source || 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026'}{' '}
+                    (Updated: {memo.cityBenchmarkComparison?.available ? memo.cityBenchmarkComparison.sourceDate : memo.marketBenchmarks?.updatedDate || dateStr})
                   </div>
+                  <p>
+                    Investment analysis from your inputs, not an official valuation.
+                    {memo.cityBenchmarkComparison?.available
+                      ? ` Benchmark source: ${memo.cityBenchmarkComparison.sourceName}, ${memo.cityBenchmarkComparison.sourceDate}.`
+                      : ''}
+                  </p>
                   <p>
                     Regulatory Disclaimer: This memorandum is prepared solely for decision support and informational modeling. Not legal, tax, valuation, or investment advice.
                   </p>

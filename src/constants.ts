@@ -1,5 +1,6 @@
 import { CurrencyCode, PropertyListing, RemoteConfig, MarketMatrixRow, PlanFeatureConfig } from './types';
 import muscatEnterpriseVillaImg from './assets/images/muscat_al_mouj_villa_1795257355401.jpg';
+import { BENCHMARKS } from '../lib/marketBenchmarks';
 
 export const CONFIG_URL = "/assets/config.json";
 export const MARKET_DATA_URL = "/assets/market.json";
@@ -499,14 +500,9 @@ if (typeof window !== 'undefined') {
   };
 }
 
-export const TICKER_METRICS = [
-  { label: 'GLOBAL AUM TRACKED', value: '$3,248,910,000', change: '+14.2%', up: true },
-  { label: 'CROSS-BORDER FLOWS (24H)', value: '$84,120,500', change: '+8.7%', up: true },
-  { label: 'MUSCAT ITC CAP RATE', value: '8.4%', change: '+35 bps', up: true },
-  { label: 'DUBAI RESIDENTIAL INDEX', value: '184.2 pts', change: '+1.4%', up: true },
-  { label: 'LONDON PRIME P/E', value: '20.8x', change: '-12 bps', up: false },
-  { label: 'RIYADH KAFD RENTAL SPREAD', value: '+380 bps vs Sov Yield', change: '+45 bps', up: true },
-  { label: 'SINGAPORE ABSD PREMIUM', value: '60.0%', change: '0.0%', up: true },
-  { label: 'MIAMI WATERFRONT VELOCITY', value: '26 DOM', change: '-4 days', up: true },
-  { label: 'GLOBAL SOVEREIGN SPREAD', value: '412 bps', change: '+18 bps', up: true },
-];
+export const TICKER_METRICS = BENCHMARKS.map((b) => ({
+  label: `${b.city.toUpperCase()} (${b.country}) CAP RATE`,
+  value: `${b.avgCapRate.toFixed(1)}% Cap / ${b.avgRentYield.toFixed(1)}% Yield`,
+  change: `Benchmark - ${b.sourceDate}`,
+  up: true,
+}));

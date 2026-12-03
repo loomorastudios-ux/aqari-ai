@@ -70,12 +70,20 @@ import {
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
+  BENCHMARKS,
+  BENCHMARK_SOURCE_NAME,
+  BENCHMARK_SOURCE_DATE,
+  VALUATION_DISCLAIMER,
   findMarketBenchmark,
   compareWithMarketBenchmark,
+  findCityBenchmark,
+  compareWithCityBenchmark,
   type BenchmarkConfidence,
   type MarketBenchmarkRecord,
   type BenchmarkComparisonResult,
+  type CityBenchmarkComparisonResult,
 } from '../lib/marketBenchmarks.js';
+import { PRICING_CONFIG } from '../lib/plans.js';
 import {
   getServerPrices,
   resolvePaddleEnv,
@@ -120,31 +128,46 @@ import {
 // =========================================================================
 
 const PLANS = {
-  STARTER: { price: 79, analyses: 30, name: 'STARTER' },
-  PROFESSIONAL: { price: 199, analyses: 100, name: 'PROFESSIONAL' },
-  SOVEREIGN: { price: 599, analyses: 300, name: 'SOVEREIGN' },
-  ENTERPRISE: { price: 1499, analyses: 0, name: 'ENTERPRISE' },
+  STARTER: { price: PRICING_CONFIG.starter.price, analyses: PRICING_CONFIG.starter.analyses, name: 'STARTER' },
+  PROFESSIONAL: { price: PRICING_CONFIG.professional.price, analyses: PRICING_CONFIG.professional.analyses, name: 'PROFESSIONAL' },
+  SOVEREIGN: { price: PRICING_CONFIG.sovereign.price, analyses: PRICING_CONFIG.sovereign.analyses, name: 'SOVEREIGN' },
+  ENTERPRISE: { price: PRICING_CONFIG.institutional.price, analyses: PRICING_CONFIG.institutional.analyses, name: 'ENTERPRISE' },
 } as const;
 
 function planFromAmount(amount: any) {
   const num = Number(amount || 0);
   const rounded = Math.round(num);
-  if (rounded === 149900 || rounded === 1499 || rounded === 249900 || rounded === 2499) {
+  if (
+    rounded === PRICING_CONFIG.institutional.price * 100 ||
+    rounded === PRICING_CONFIG.institutional.price ||
+    rounded === PRICING_CONFIG.institutional.regularPrice * 100 ||
+    rounded === PRICING_CONFIG.institutional.regularPrice
+  ) {
     return PLANS.ENTERPRISE;
   }
-  if (rounded === 59900 || rounded === 599 || rounded === 99900 || rounded === 999) {
+  if (
+    rounded === PRICING_CONFIG.sovereign.price * 100 ||
+    rounded === PRICING_CONFIG.sovereign.price ||
+    rounded === PRICING_CONFIG.sovereign.regularPrice * 100 ||
+    rounded === PRICING_CONFIG.sovereign.regularPrice
+  ) {
     return PLANS.SOVEREIGN;
   }
-  if (rounded === 19900 || rounded === 199 || rounded === 34900 || rounded === 349) {
+  if (
+    rounded === PRICING_CONFIG.professional.price * 100 ||
+    rounded === PRICING_CONFIG.professional.price ||
+    rounded === PRICING_CONFIG.professional.regularPrice * 100 ||
+    rounded === PRICING_CONFIG.professional.regularPrice
+  ) {
     return PLANS.PROFESSIONAL;
   }
   if (
     rounded === 7500 ||
     rounded === 75 ||
-    rounded === 7900 ||
-    rounded === 79 ||
-    rounded === 12900 ||
-    rounded === 129
+    rounded === PRICING_CONFIG.starter.price * 100 ||
+    rounded === PRICING_CONFIG.starter.price ||
+    rounded === PRICING_CONFIG.starter.regularPrice * 100 ||
+    rounded === PRICING_CONFIG.starter.regularPrice
   ) {
     return PLANS.STARTER;
   }
@@ -323,10 +346,10 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     key: 'free',
     displayName: 'FREE',
     tierTag: 'EXPLORATORY ACCESS',
-    originalPrice: 0,
-    launchPrice: 0,
-    priceUSD: 0,
-    analysesLimit: 3,
+    originalPrice: PRICING_CONFIG.free.regularPrice,
+    launchPrice: PRICING_CONFIG.free.price,
+    priceUSD: PRICING_CONFIG.free.price,
+    analysesLimit: PRICING_CONFIG.free.analyses,
     savedLimit: 3,
     isFairUseSaved: false,
     imagePdfLimit: 1,
@@ -392,7 +415,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     key: 'starter',
     displayName: 'STARTER',
     tierTag: 'INDIVIDUAL INVESTOR',
-    originalPrice: 129,
+    originalPrice: PRICING_CONFIG.starter.regularPrice,
     launchPrice: PLANS.STARTER.price,
     priceUSD: PLANS.STARTER.price,
     analysesLimit: PLANS.STARTER.analyses,
@@ -460,7 +483,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     key: 'pro',
     displayName: 'PROFESSIONAL',
     tierTag: 'MAIN MARKETING PLAN',
-    originalPrice: 349,
+    originalPrice: PRICING_CONFIG.professional.regularPrice,
     launchPrice: PLANS.PROFESSIONAL.price,
     priceUSD: PLANS.PROFESSIONAL.price,
     analysesLimit: PLANS.PROFESSIONAL.analyses,
@@ -528,7 +551,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     key: 'enterprise',
     displayName: 'SOVEREIGN',
     tierTag: 'HIGHEST VALUE FOR INSTITUTIONS',
-    originalPrice: 999,
+    originalPrice: PRICING_CONFIG.sovereign.regularPrice,
     launchPrice: PLANS.SOVEREIGN.price,
     priceUSD: PLANS.SOVEREIGN.price,
     analysesLimit: PLANS.SOVEREIGN.analyses,
@@ -591,10 +614,10 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     key: 'institutional',
     displayName: 'ENTERPRISE',
     tierTag: 'CUSTOM SLA & CONTRACT PRICING',
-    originalPrice: 2499,
+    originalPrice: PRICING_CONFIG.institutional.regularPrice,
     launchPrice: PLANS.ENTERPRISE.price,
     priceUSD: PLANS.ENTERPRISE.price,
-    analysesLimit: 0,
+    analysesLimit: PRICING_CONFIG.institutional.analyses,
     savedLimit: 0,
     isFairUseSaved: false,
     imagePdfLimit: 0,
@@ -1352,6 +1375,17 @@ interface PersistedLastResults {
     created_at: string;
     marketData?: any;
     benchmarkComparison?: any;
+    cityBenchmarkComparison?: CityBenchmarkComparisonResult | null;
+    benchmark?: {
+      avgCapRate: number;
+      avgRentYield: number;
+      source: string;
+      date: string;
+      country: string;
+      city: string;
+      currency: string;
+    } | null;
+    comparison?: string | null;
     aiAnalysis?: any;
     aiError?: string | null;
     aiMeta?: any;
@@ -3806,8 +3840,8 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '0% (Tax-Free)',
     golden_visa_tier: '$650K',
     rental_yoy: 7.2,
-    benchmark_label: 'ITC Cap Rate 8.4%',
-    source: 'Savills Oman (Q1 2026)',
+    benchmark_label: 'Cap Rate 7.4% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
   },
   {
     city: 'Dubai',
@@ -3822,8 +3856,24 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '0% (Tax-Free)',
     golden_visa_tier: '$545K',
     rental_yoy: 11.5,
-    benchmark_label: 'DLD Index 184.2 pts',
-    source: 'Dubai Land Department (DLD Q1 2026)',
+    benchmark_label: 'Cap Rate 7.1% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
+  },
+  {
+    city: 'Abu Dhabi',
+    country: 'UAE',
+    countryIso3: 'ARE',
+    flag: '🇦🇪',
+    code: 'AUH',
+    timezone: 'Asia/Dubai',
+    price_per_m2: 3450,
+    gross_yield: 7.6,
+    transfer_tax: 2.0,
+    capital_gains_tax: '0% (Tax-Free)',
+    golden_visa_tier: '$545K',
+    rental_yoy: 8.1,
+    benchmark_label: 'Cap Rate 6.5% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
   },
   {
     city: 'Riyadh',
@@ -3838,40 +3888,56 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '0% for Individuals',
     golden_visa_tier: '$1.06M',
     rental_yoy: 14.8,
-    benchmark_label: 'KAFD Rental +380 bps',
-    source: 'JLL Riyadh (Q1 2026)',
+    benchmark_label: 'Cap Rate 7.5% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
   },
   {
-    city: 'Miami',
-    country: 'United States',
-    countryIso3: 'USA',
-    flag: '🇺🇸',
-    code: 'MIA',
-    timezone: 'America/New_York',
-    price_per_m2: 8400,
-    gross_yield: 6.7,
-    transfer_tax: 1.5,
-    capital_gains_tax: '15%-20% Fed / 0% FL State',
-    golden_visa_tier: '$800K',
-    rental_yoy: 6.4,
-    benchmark_label: 'Brickell Gross 6.7%',
-    source: 'Miami Realtors / FRED',
+    city: 'Jeddah',
+    country: 'Saudi Arabia',
+    countryIso3: 'SAU',
+    flag: '🇸🇦',
+    code: 'JED',
+    timezone: 'Asia/Riyadh',
+    price_per_m2: 1920,
+    gross_yield: 8.1,
+    transfer_tax: 5.0,
+    capital_gains_tax: '0% for Individuals',
+    golden_visa_tier: '$1.06M',
+    rental_yoy: 9.2,
+    benchmark_label: 'Cap Rate 6.9% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
   },
   {
-    city: 'London',
-    country: 'United Kingdom',
-    countryIso3: 'GBR',
-    flag: '🇬🇧',
-    code: 'LON',
-    timezone: 'Europe/London',
-    price_per_m2: 14200,
-    gross_yield: 4.8,
-    transfer_tax: 7.5,
-    capital_gains_tax: '18%-28% Non-Resident',
-    golden_visa_tier: 'None',
-    rental_yoy: 5.8,
-    benchmark_label: 'UK HPI 20.8x P/E',
-    source: 'ONS UK House Price Index',
+    city: 'Doha',
+    country: 'Qatar',
+    countryIso3: 'QAT',
+    flag: '🇶🇦',
+    code: 'DOH',
+    timezone: 'Asia/Qatar',
+    price_per_m2: 3680,
+    gross_yield: 7.2,
+    transfer_tax: 0.25,
+    capital_gains_tax: '0% for Individuals',
+    golden_visa_tier: '$1M',
+    rental_yoy: 5.4,
+    benchmark_label: 'Cap Rate 6.2% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
+  },
+  {
+    city: 'Kuwait City',
+    country: 'Kuwait',
+    countryIso3: 'KWT',
+    flag: '🇰🇼',
+    code: 'KWI',
+    timezone: 'Asia/Kuwait',
+    price_per_m2: 3150,
+    gross_yield: 6.8,
+    transfer_tax: 0.0,
+    capital_gains_tax: '0% for Individuals',
+    golden_visa_tier: 'GCC Citizens / Approved',
+    rental_yoy: 4.1,
+    benchmark_label: 'Cap Rate 5.9% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
   },
   {
     city: 'New York',
@@ -3886,24 +3952,24 @@ const OFFICIAL_CITIES = [
     capital_gains_tax: '20% Fed + NY State',
     golden_visa_tier: '$800K',
     rental_yoy: 4.9,
-    benchmark_label: 'Tribeca 4.6% Gross',
-    source: 'StreetEasy Manhattan Index',
+    benchmark_label: 'Cap Rate 4.2% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
   },
   {
-    city: 'Singapore',
-    country: 'Singapore',
-    countryIso3: 'SGP',
-    flag: '🇸🇬',
-    code: 'SGP',
-    timezone: 'Asia/Singapore',
-    price_per_m2: 18400,
-    gross_yield: 3.9,
-    transfer_tax: 60.0,
-    capital_gains_tax: '0% (Tax-Free)',
-    golden_visa_tier: '$7.5M',
-    rental_yoy: 3.5,
-    benchmark_label: 'Foreign ABSD 60%',
-    source: 'IRAS Singapore',
+    city: 'London',
+    country: 'United Kingdom',
+    countryIso3: 'GBR',
+    flag: '🇬🇧',
+    code: 'LON',
+    timezone: 'Europe/London',
+    price_per_m2: 14200,
+    gross_yield: 4.8,
+    transfer_tax: 7.5,
+    capital_gains_tax: '18%-28% Non-Resident',
+    golden_visa_tier: 'None',
+    rental_yoy: 5.8,
+    benchmark_label: 'Cap Rate 4.1% (Benchmark - Nov 2026)',
+    source: BENCHMARK_SOURCE_NAME,
   },
 ];
 
@@ -6263,7 +6329,11 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({
           success: true,
           isLivePrice: false,
+          benchmarkLabel: `Benchmark - ${BENCHMARK_SOURCE_DATE}`,
+          sourceName: BENCHMARK_SOURCE_NAME,
+          sourceDate: BENCHMARK_SOURCE_DATE,
           benchmarks,
+          cityBenchmarks: BENCHMARKS,
         });
       }
 
@@ -7874,6 +7944,15 @@ export default async function handler(req: any, res: any) {
           disableLiveFetch: body.disableLiveMarket === true,
         });
 
+        const inputCountry = String(body.country || cityEntry.country || '').trim();
+        const cityBenchmark = findCityBenchmark(city, inputCountry);
+        const cityBenchmarkComparison = compareWithCityBenchmark({
+          city,
+          country: inputCountry,
+          userCapRate: uw.capRate,
+          userGrossYield: uw.grossYieldPct,
+        });
+
         const isTestEnvForAi =
           process.env.NODE_ENV === 'test' || process.env.AQARI_ALLOW_AI_TEST_OVERRIDE === '1';
         const aiTimeoutMs =
@@ -7885,10 +7964,11 @@ export default async function handler(req: any, res: any) {
           generateValidatedPropertyAnalysis({
             propertyTitle,
             city,
-            country: cityEntry.country,
+            country: inputCountry || cityEntry.country,
             inputs: uwInputs,
             underwriting: uw,
             marketData,
+            cityBenchmark,
             timestamp: analyzedAt,
             disableCache: body.refreshAi === true,
           }),
@@ -7962,16 +8042,39 @@ export default async function handler(req: any, res: any) {
         const disclaimerPayload = {
           en: AI_DISCLAIMER_EN,
           ar: AI_DISCLAIMER_AR,
+          valuation: cityBenchmark
+            ? `${VALUATION_DISCLAIMER} Benchmark source: ${cityBenchmark.sourceName}, ${cityBenchmark.sourceDate}.`
+            : VALUATION_DISCLAIMER,
+          benchmarkSource: cityBenchmark ? `${cityBenchmark.sourceName}, ${cityBenchmark.sourceDate}` : null,
         };
+        const benchmarkSummaryPayload = cityBenchmark
+          ? {
+              avgCapRate: cityBenchmark.avgCapRate,
+              avgRentYield: cityBenchmark.avgRentYield,
+              source: cityBenchmark.sourceName,
+              date: cityBenchmark.sourceDate,
+              country: cityBenchmark.country,
+              city: cityBenchmark.city,
+              currency: cityBenchmark.currency,
+            }
+          : null;
+        const benchmarkComparisonText = cityBenchmarkComparison.available
+          ? cityBenchmarkComparison.comparisonText
+          : cityBenchmarkComparison.message;
 
         const analysisId = `ana_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         const cityStats = getServerCityMarketStats(cityEntry);
         const marketBenchmarksPayload = {
-          avgGrossYield: cityEntry.avgCapRate,
+          avgGrossYield: cityBenchmark?.avgRentYield ?? cityEntry.avgCapRate,
+          avgCapRate: cityBenchmark?.avgCapRate ?? null,
           transferTaxPct: cityStats.transferTaxPct ?? cityEntry.taxRate,
           capitalGainsTax: cityStats.capitalGainsTax,
-          source: marketPayload.available ? marketPayload.source : cityStats.source || 'Static Reference Schedule',
-          updatedDate: marketPayload.timestamp || 'Not live',
+          source: cityBenchmark
+            ? cityBenchmark.sourceName
+            : marketPayload.available
+            ? marketPayload.source
+            : cityStats.source || 'Static Reference Schedule',
+          updatedDate: cityBenchmark ? cityBenchmark.sourceDate : marketPayload.timestamp || 'Not live',
         };
 
         const allCuratedBenchmarks = await getMarketBenchmarksFromDb();
@@ -8012,6 +8115,9 @@ export default async function handler(req: any, res: any) {
                 results: analysisResultPayload,
                 created_at: analyzedAt,
                 marketData: marketPayload,
+                benchmark: benchmarkSummaryPayload,
+                comparison: benchmarkComparisonText,
+                cityBenchmarkComparison,
                 benchmarkComparison,
                 aiAnalysis: aiPayload,
                 aiError,
@@ -8027,7 +8133,7 @@ export default async function handler(req: any, res: any) {
             fullAnalysisPayload: {
               propertyTitle,
               city,
-              country: cityEntry.country,
+              country: inputCountry || cityEntry.country,
               inputs: {
                 ...uwInputs,
                 ...(cleanArea ? { area: cleanArea } : {}),
@@ -8037,6 +8143,9 @@ export default async function handler(req: any, res: any) {
               underwriting: analysisResultPayload,
               marketData: marketPayload,
               marketBenchmarks: marketBenchmarksPayload,
+              benchmark: benchmarkSummaryPayload,
+              comparison: benchmarkComparisonText,
+              cityBenchmarkComparison,
               benchmarkComparison,
               monteCarlo,
               aiAnalysis: aiPayload,
@@ -8061,6 +8170,9 @@ export default async function handler(req: any, res: any) {
           result: analysisResultPayload,
           results: analysisResultPayload,
           marketData: marketPayload,
+          benchmark: benchmarkSummaryPayload,
+          comparison: benchmarkComparisonText,
+          cityBenchmarkComparison,
           benchmarkComparison,
           aiAnalysis: aiPayload,
           aiError,
@@ -10537,6 +10649,7 @@ export default async function handler(req: any, res: any) {
             inputs: lrAna.inputs,
             marketData: lrAna.marketData,
             benchmarkComparison: lrAna.benchmarkComparison ?? null,
+            cityBenchmarkComparison: lrAna.cityBenchmarkComparison ?? null,
             aiAnalysis: lrAna.aiAnalysis,
             monteCarlo: lrAna.results?.monteCarlo,
             createdAt: lrAna.created_at,
@@ -10683,6 +10796,7 @@ export default async function handler(req: any, res: any) {
             city: String(ownedPayload.city || cityEntry.city),
             message: NO_BENCHMARK_MESSAGE,
           },
+          cityBenchmarkComparison: ownedPayload.cityBenchmarkComparison ?? null,
           isWatermarked,
           branding,
         });
@@ -14669,6 +14783,11 @@ Return JSON with:
           }
         }
         const isBasicMarket = planKey === 'free';
+        const pricingSnapshot = await getPricingPublicPayload();
+        const starterPrice =
+          (Array.isArray(pricingSnapshot.plans)
+            ? pricingSnapshot.plans.find((p) => p.key === 'starter')?.activePrice
+            : pricingSnapshot.plansMap?.starter?.activePrice) ?? PRICING_CONFIG.starter.price;
         return res.status(200).json({
           success: true,
           planKey,
@@ -14677,7 +14796,7 @@ Return JSON with:
           markets: isBasicMarket ? allMarkets.slice(0, 2) : allMarkets,
           generatedAt: new Date().toISOString(),
           disclaimer: isBasicMarket
-            ? 'FREE tier displays 2 basic market benchmarks. Upgrade to STARTER ($79 launch) for full Global Market Intelligence across all jurisdictions. Each indicator shows its authoritative source and date — not live exchange data.'
+            ? `FREE tier displays 2 basic market benchmarks. Upgrade to STARTER ($${starterPrice} launch) for full Global Market Intelligence across all jurisdictions. Each indicator shows its authoritative source and date — not live exchange data.`
             : 'Each indicator displays its authoritative source and verification date. Market data is indicative benchmark research, not live exchange telemetry; verify prior to capital allocation.',
         });
       }

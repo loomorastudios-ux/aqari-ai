@@ -1,20 +1,29 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import React from 'react';
 import { ArrowLeft, FileText, ShieldCheck, RefreshCw, AlertTriangle } from 'lucide-react';
+import { PricingPublicPayload, getPlanPricingSnapshot } from '../../lib/plans';
 
 export type LegalDocSlug = 'terms' | 'privacy' | 'refund' | 'disclaimer';
 
 interface LegalPagesProps {
   slug: LegalDocSlug;
+  pricingData?: PricingPublicPayload | null;
   onGoHome: () => void;
   onNavigateLegal: (slug: LegalDocSlug) => void;
 }
 
 export const LegalPages: React.FC<LegalPagesProps> = ({
   slug,
+  pricingData,
   onGoHome,
   onNavigateLegal,
 }) => {
+  const pricingSnap = getPlanPricingSnapshot(pricingData);
+  const refundTierPrices = [
+    `$${pricingSnap.starter.activePrice.toLocaleString('en-US')}`,
+    `$${pricingSnap.pro.activePrice.toLocaleString('en-US')}`,
+    `$${pricingSnap.enterprise.activePrice.toLocaleString('en-US')}`,
+  ].join(' / ');
   const navItems: Array<{ id: LegalDocSlug; label: string }> = [
     { id: 'terms', label: 'Terms of Service' },
     { id: 'privacy', label: 'Privacy Policy' },
@@ -199,7 +208,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   5. How to Cancel: Settings &gt; LICENSE &amp; CANCELLATION. If eligible, Cancel button enabled. If not eligible, automatically locked with reason.
                 </p>
                 <p>
-                  6. What Happens After Cancellation: 30-day paid plan is deactivated, non-expiring purchased Extra Credits remain intact if applicable, and refund ($79 / $199 / $599) is issued to original payment method via Paddle in 5-10 business days.
+                  6. What Happens After Cancellation: 30-day paid plan is deactivated, non-expiring purchased Extra Credits remain intact if applicable, and refund ({refundTierPrices}) is issued to original payment method via Paddle in 5-10 business days.
                 </p>
                 <p>
                   7. No Partial Refunds for unused days or unused analyses. All plans are one-time 30-day purchases with no auto-renew. By purchasing, you agree to this policy.

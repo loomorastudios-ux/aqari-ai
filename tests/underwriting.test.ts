@@ -6283,6 +6283,234 @@ test('DIAGNOSE authentication_malformed: createCheckout logs prefix-only server/
   );
 });
 
+test('Honest Benchmarks, Dynamic PRICING_CONFIG, AI/PDF Disclaimers, FAQ Truth, and Roadmap Verification', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    BENCHMARKS,
+    BENCHMARK_SOURCE_NAME,
+    BENCHMARK_SOURCE_DATE,
+    VALUATION_DISCLAIMER,
+    compareWithCityBenchmark,
+  } = await import('../lib/marketBenchmarks');
+  const {
+    PRICING_CONFIG,
+    formatDynamicFaqPricingAnswer,
+    getPlanPricingSnapshot,
+  } = await import('../lib/plans');
+  const { validateAiAnalysisOutput } = await import('../lib/ai');
+  const { calculateUnderwriting } = await import('../lib/underwriting');
+  const { buildInstitutionalMemorandumBytes } = await import('../lib/pdfGenerator');
+
+  // 1. All 9 cities in BENCHMARKS with honest source/date
+  const expectedCities = [
+    'Muscat',
+    'Dubai',
+    'Abu Dhabi',
+    'Riyadh',
+    'Jeddah',
+    'Doha',
+    'Kuwait City',
+    'New York',
+    'London',
+  ];
+  assert.deepEqual(
+    BENCHMARKS.map((b) => b.city),
+    expectedCities
+  );
+  for (const b of BENCHMARKS) {
+    assert.equal(b.sourceName, BENCHMARK_SOURCE_NAME);
+    assert.equal(b.sourceDate, 'Nov 2026');
+    assert.ok(b.avgCapRate > 0);
+    assert.ok(b.avgRentYield > 0);
+    assert.ok(b.currency.length === 3);
+  }
+
+  // 2. GET /api/app?action=getMarketBenchmarks returns cityBenchmarks + Benchmark - Nov 2026
+  const bmRes = await invokeApi({ method: 'GET', action: 'getMarketBenchmarks' });
+  assert.equal(bmRes.statusCode, 200);
+  assert.equal(bmRes.data.success, true);
+  assert.equal(bmRes.data.benchmarkLabel, 'Benchmark - Nov 2026');
+  assert.equal(bmRes.data.cityBenchmarks.length, 9);
+
+  // 3. run-analysis returns benchmark, comparison, cityBenchmarkComparison & honest disclaimer
+  const anaEmail = `honest_${Date.now()}@aqari.test`;
+  await seedTestStoreUser(anaEmail, {
+    email: anaEmail,
+    plan: 'starter',
+    analyses_total: 30,
+    analyses_left: 20,
+    license_end: Date.now() + 20 * 86_400_000,
+    status: 'active',
+  });
+  const anaCookie = await createTestSessionCookie(anaEmail);
+  t.after(async () => {
+    await deleteTestUsers(anaEmail);
+  });
+
+  const runMapped = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: anaCookie },
+    body: {
+      propertyTitle: 'Al Mouj Marina Suite',
+      country: 'Oman',
+      city: 'Muscat',
+      priceUSD: 400_000,
+      rentUSD: 3_200,
+      downPaymentPct: 30,
+      interestRatePct: 5.5,
+      operatingExpensePct: 15,
+      disableLiveMarket: true,
+    },
+  });
+  assert.equal(runMapped.statusCode, 200);
+  assert.equal(runMapped.data.benchmark?.city, 'Muscat');
+  assert.equal(runMapped.data.benchmark?.avgCapRate, 7.4);
+  assert.equal(runMapped.data.benchmark?.date, 'Nov 2026');
+  assert.match(String(runMapped.data.comparison), /Your Cap Rate .* vs Muscat avg 7\.40%/);
+  assert.equal(runMapped.data.cityBenchmarkComparison?.available, true);
+  assert.match(
+    String(runMapped.data.disclaimer?.valuation),
+    /Investment analysis from your inputs, not an official valuation\. Benchmark source:/
+  );
+
+  // 4. Unmapped city does NOT invent a city benchmark
+  const runUnmapped = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: anaCookie },
+    body: {
+      propertyTitle: 'Miami Waterfront Test',
+      country: 'United States',
+      city: 'Miami',
+      priceUSD: 600_000,
+      rentUSD: 4_200,
+      downPaymentPct: 30,
+      interestRatePct: 6.0,
+      operatingExpensePct: 20,
+      disableLiveMarket: true,
+    },
+  });
+  assert.equal(runUnmapped.statusCode, 200);
+  assert.equal(runUnmapped.data.benchmark, null);
+  assert.equal(runUnmapped.data.cityBenchmarkComparison?.available, false);
+  assert.equal(runUnmapped.data.disclaimer?.valuation, VALUATION_DISCLAIMER);
+
+  // 5. AI validation + PDF export include city benchmark comparison and valuation disclaimer
+  const uw = calculateUnderwriting({
+    priceUSD: 400_000,
+    rentUSD: 3_200,
+    downPaymentPct: 30,
+    interestRatePct: 5.5,
+    operatingExpensePct: 15,
+  });
+  const muscatBench = BENCHMARKS.find((b) => b.city === 'Muscat')!;
+  const aiOut = validateAiAnalysisOutput(
+    JSON.stringify({
+      summary: `Deal Cap Rate is ${uw.capRate}% with NOI $${uw.netOperatingIncomeUSD}. Compared to Muscat benchmark (${muscatBench.avgCapRate}% cap rate).`,
+      strengths: ['Positive cashflow'],
+      risks: ['Vacancy sensitivity'],
+      recommendation: 'BUY',
+      confidence: 'MEDIUM',
+      assumptions: ['User assumptions'],
+      warnings: [],
+    }),
+    uw,
+    false,
+    muscatBench
+  );
+  assert.equal(aiOut.ok, true);
+  if (aiOut.ok) {
+    assert.match(aiOut.analysis.summary, /Compared to Muscat benchmark/i);
+    assert.match(
+      aiOut.analysis.summary,
+      /Investment analysis from your inputs, not an official valuation\. Benchmark source:/
+    );
+  }
+
+  const cityCmp = compareWithCityBenchmark({
+    city: 'Muscat',
+    country: 'Oman',
+    userCapRate: uw.capRate,
+    userGrossYield: uw.grossYieldPct,
+  });
+  const { pdfBytes } = buildInstitutionalMemorandumBytes({
+    title: 'Al Mouj Marina Suite',
+    city: 'Muscat',
+    country: 'Oman',
+    userEmail: anaEmail,
+    planDisplay: 'STARTER',
+    valuationUSD: 400_000,
+    monthlyRentUSD: 3_200,
+    noiUSD: uw.netOperatingIncomeUSD,
+    capRate: uw.capRate,
+    cashOnCash: uw.cashOnCash,
+    irr5Yr: uw.irr5Yr,
+    dscr: uw.dscr,
+    monthlyCashflowUSD: uw.monthlyCashflowUSD,
+    cityBenchmarkComparison: cityCmp,
+  });
+  const pdfText = Buffer.from(pdfBytes).toString('utf8');
+  assert.match(pdfText, /Investment analysis from your inputs, not an official valuation\./);
+  assert.match(pdfText, /Nov 2026/);
+
+  // 6. Dynamic PRICING_CONFIG + FAQ answer updates immediately with Admin price overrides
+  assert.equal(PRICING_CONFIG.starter.price, 79);
+  assert.equal(PRICING_CONFIG.professional.price, 199);
+  assert.equal(PRICING_CONFIG.sovereign.price, 599);
+
+  const customPricing = {
+    launchDiscountActive: true,
+    launchBadgeText: 'Custom',
+    launchEndsAt: Date.now() + 86_400_000,
+    daysRemaining: 1,
+    updatedAt: Date.now(),
+    plans: [
+      { key: 'free', displayName: 'FREE', originalPrice: 0, launchPrice: 0, activePrice: 0, analysesLimit: 5, savedLimit: 5, features: [] },
+      { key: 'starter', displayName: 'STARTER', originalPrice: 149, launchPrice: 89, activePrice: 89, analysesLimit: 40, savedLimit: 40, features: [] },
+      { key: 'pro', displayName: 'PROFESSIONAL', originalPrice: 399, launchPrice: 229, activePrice: 229, analysesLimit: 120, savedLimit: 2000, features: [] },
+      { key: 'enterprise', displayName: 'SOVEREIGN', originalPrice: 1099, launchPrice: 649, activePrice: 649, analysesLimit: 350, savedLimit: 5000, features: [] },
+      { key: 'institutional', displayName: 'ENTERPRISE', originalPrice: 2999, launchPrice: 1799, activePrice: 1799, analysesLimit: 0, savedLimit: 0, features: [] },
+    ],
+  } as any;
+  const faqAnswer = formatDynamicFaqPricingAnswer(customPricing);
+  assert.match(faqAnswer, /Starter \(\$89 launch \/ \$149 regular, 40 analyses\)/);
+  assert.match(faqAnswer, /Professional \(\$229 launch \/ \$399 regular, 120 analyses\)/);
+  assert.match(faqAnswer, /Sovereign \(\$649 launch \/ \$1,099 regular, 350 analyses\)/);
+  assert.equal(getPlanPricingSnapshot(customPricing).institutional.activePrice, 1799);
+
+  // 7. Static source scan: zero hardcoded prices / fake ticker metrics in src/, Roadmap labeled NOT YET AVAILABLE
+  const srcFiles = [
+    'src/App.tsx',
+    'src/components/Hero.tsx',
+    'src/components/MarqueeTicker.tsx',
+    'src/components/TerminalDashboard.tsx',
+    'src/components/PricingSection.tsx',
+    'src/components/AdminDashboard.tsx',
+    'src/components/LegalPages.tsx',
+    'src/components/LimitModal.tsx',
+    'src/constants.ts',
+  ];
+  for (const rel of srcFiles) {
+    const content = fs.readFileSync(path.resolve(rel), 'utf8');
+    assert.equal(
+      /\$79|\$129|\$199|\$349|\$599|\$999|\$1,499|\$2,499|20\.8x|184\.2/.test(content),
+      false,
+      `Found hardcoded price or fake index literal in ${rel}`
+    );
+  }
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.match(appSrc, /Roadmap - Coming Soon/);
+  assert.match(appSrc, /NOT YET AVAILABLE/);
+  assert.match(appSrc, /Full Arabic Version/);
+  assert.match(appSrc, /Mobile App \(iOS & Android\)/);
+  assert.match(appSrc, /Broker API/);
+  assert.match(appSrc, /Referral & Coupon Program/);
+});
+
+
 
 
 

@@ -208,15 +208,47 @@ export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 export const DEFAULT_LAUNCH_BADGE = 'LAUNCH OFFER - First 30 institutional seats';
 export const DEFAULT_LAUNCH_END_DATE_MS = new Date('2026-11-28T23:59:59Z').getTime();
 
+/**
+ * Single Source of Truth for AQARI Terminal pricing & default tier quotas.
+ * Updated at runtime via /api/app?action=pricing (and Redis override when changed in Admin).
+ */
+export const PRICING_CONFIG = {
+  free: { price: 0, regularPrice: 0, analyses: 3, priceId: '' },
+  starter: {
+    price: 79,
+    regularPrice: 129,
+    analyses: 30,
+    priceId: 'pri_01m7tgfvteegdih2mx4hgyz1c',
+  },
+  professional: {
+    price: 199,
+    regularPrice: 349,
+    analyses: 100,
+    priceId: 'pri_01m7tggqhjtgk9fxmmg6mbp5wy',
+  },
+  sovereign: {
+    price: 599,
+    regularPrice: 999,
+    analyses: 300,
+    priceId: 'pri_01m7tgj4pp767gacchp49k2qev',
+  },
+  institutional: {
+    price: 1499,
+    regularPrice: 2499,
+    analyses: 0,
+    priceId: '',
+  },
+} as const;
+
 export const PLANS: Record<PlanKey, PlanDefinition> = {
   free: {
     key: 'free',
     displayName: 'FREE',
     tierTag: 'EXPLORATORY ACCESS',
-    originalPrice: 0,
-    launchPrice: 0,
-    priceUSD: 0,
-    analysesLimit: 3,
+    originalPrice: PRICING_CONFIG.free.regularPrice,
+    launchPrice: PRICING_CONFIG.free.price,
+    priceUSD: PRICING_CONFIG.free.price,
+    analysesLimit: PRICING_CONFIG.free.analyses,
     savedLimit: 3,
     isFairUseSaved: false,
     imagePdfLimit: 1,
@@ -282,10 +314,10 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     key: 'starter',
     displayName: 'STARTER',
     tierTag: 'INDIVIDUAL INVESTOR',
-    originalPrice: 129,
-    launchPrice: 79,
-    priceUSD: 79,
-    analysesLimit: 30,
+    originalPrice: PRICING_CONFIG.starter.regularPrice,
+    launchPrice: PRICING_CONFIG.starter.price,
+    priceUSD: PRICING_CONFIG.starter.price,
+    analysesLimit: PRICING_CONFIG.starter.analyses,
     savedLimit: 30,
     isFairUseSaved: false,
     imagePdfLimit: 5,
@@ -350,10 +382,10 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     key: 'pro',
     displayName: 'PROFESSIONAL',
     tierTag: 'MAIN MARKETING PLAN',
-    originalPrice: 349,
-    launchPrice: 199,
-    priceUSD: 199,
-    analysesLimit: 100,
+    originalPrice: PRICING_CONFIG.professional.regularPrice,
+    launchPrice: PRICING_CONFIG.professional.price,
+    priceUSD: PRICING_CONFIG.professional.price,
+    analysesLimit: PRICING_CONFIG.professional.analyses,
     savedLimit: 2000,
     isFairUseSaved: true,
     imagePdfLimit: 30,
@@ -418,10 +450,10 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     key: 'enterprise',
     displayName: 'SOVEREIGN',
     tierTag: 'HIGHEST VALUE FOR INSTITUTIONS',
-    originalPrice: 999,
-    launchPrice: 599,
-    priceUSD: 599,
-    analysesLimit: 300,
+    originalPrice: PRICING_CONFIG.sovereign.regularPrice,
+    launchPrice: PRICING_CONFIG.sovereign.price,
+    priceUSD: PRICING_CONFIG.sovereign.price,
+    analysesLimit: PRICING_CONFIG.sovereign.analyses,
     savedLimit: 5000,
     isFairUseSaved: true,
     imagePdfLimit: 100,
@@ -481,10 +513,10 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     key: 'institutional',
     displayName: 'ENTERPRISE',
     tierTag: 'CUSTOM SLA & CONTRACT PRICING',
-    originalPrice: 2499,
-    launchPrice: 1499,
-    priceUSD: 1499,
-    analysesLimit: 0,
+    originalPrice: PRICING_CONFIG.institutional.regularPrice,
+    launchPrice: PRICING_CONFIG.institutional.price,
+    priceUSD: PRICING_CONFIG.institutional.price,
+    analysesLimit: PRICING_CONFIG.institutional.analyses,
     savedLimit: 0,
     isFairUseSaved: false,
     imagePdfLimit: 0,
@@ -712,4 +744,63 @@ export function computeLicenseStatus(params: {
     progressPct: timeProgress,
     sidebarText,
   };
+}
+
+export interface ResolvedPlanNumbers {
+  activePrice: number;
+  launchPrice: number;
+  originalPrice: number;
+  analysesLimit: number;
+}
+
+export function getPlanPricingSnapshot(
+  pricingData?: PricingPublicPayload | null
+): Record<PlanKey, ResolvedPlanNumbers> {
+  const discountActive = pricingData?.launchDiscountActive !== false;
+  const resolveKey = (k: PlanKey): ResolvedPlanNumbers => {
+    const dyn = findPlanPricing(pricingData, k);
+    const base = PLANS[k];
+    const originalPrice =
+      typeof dyn?.originalPrice === 'number' && Number.isFinite(dyn.originalPrice)
+        ? dyn.originalPrice
+        : base.originalPrice;
+    const launchPrice =
+      typeof dyn?.launchPrice === 'number' && Number.isFinite(dyn.launchPrice)
+        ? dyn.launchPrice
+        : base.launchPrice;
+    const activePrice =
+      k === 'free'
+        ? 0
+        : typeof dyn?.activePrice === 'number' && Number.isFinite(dyn.activePrice)
+        ? dyn.activePrice
+        : discountActive
+        ? launchPrice
+        : originalPrice;
+    const analysesLimit =
+      typeof dyn?.analysesLimit === 'number' && Number.isFinite(dyn.analysesLimit)
+        ? dyn.analysesLimit
+        : base.analysesLimit;
+    return {
+      activePrice,
+      launchPrice,
+      originalPrice,
+      analysesLimit,
+    };
+  };
+
+  return {
+    free: resolveKey('free'),
+    starter: resolveKey('starter'),
+    pro: resolveKey('pro'),
+    enterprise: resolveKey('enterprise'),
+    institutional: resolveKey('institutional'),
+  };
+}
+
+export function formatDynamicFaqPricingAnswer(
+  pricingData?: PricingPublicPayload | null
+): string {
+  const s = getPlanPricingSnapshot(pricingData);
+  const fmtMoney = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+  return `Every new account starts on Free with ${s.free.analysesLimit} analyses (no expiration). One-time 30-day passes unlock higher quotas and full exports: Starter (${fmtMoney(s.starter.activePrice)} launch / ${fmtMoney(s.starter.originalPrice)} regular, ${s.starter.analysesLimit} analyses), Professional (${fmtMoney(s.pro.activePrice)} launch / ${fmtMoney(s.pro.originalPrice)} regular, ${s.pro.analysesLimit} analyses), and Sovereign (${fmtMoney(s.enterprise.activePrice)} launch / ${fmtMoney(s.enterprise.originalPrice)} regular, ${s.enterprise.analysesLimit} analyses).`;
 }

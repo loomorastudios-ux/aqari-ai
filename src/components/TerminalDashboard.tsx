@@ -27,6 +27,7 @@ import {
   PLANS,
   PricingPublicPayload,
   findPlanPricing,
+  getPlanPricingSnapshot,
   normalizePlanKey,
   computeLicenseStatus,
   canUseFeature,
@@ -48,8 +49,13 @@ import type { InstitutionalMemoInput } from '../utils/pdfExport';
 import type { LiveMarketResponse } from '../utils/marketDataService';
 import { getPaddleEnvironment } from '../utils/paddleClient';
 import {
+  BENCHMARKS,
   NO_BENCHMARK_MESSAGE,
+  NO_CITY_BENCHMARK_MESSAGE,
+  VALUATION_DISCLAIMER,
+  compareWithCityBenchmark,
   type BenchmarkComparisonResult,
+  type CityBenchmarkComparisonResult,
   type MarketBenchmarkRecord,
 } from '../../lib/marketBenchmarks';
 import {
@@ -502,6 +508,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     typeof user.freeAnalyses === 'number';
 
   const dynamicPlanPricing = findPlanPricing(pricingData, normalizePlanKey(user.plan));
+  const pricingSnap = getPlanPricingSnapshot(pricingData);
+  const starterPriceStr = `$${pricingSnap.starter.activePrice.toLocaleString('en-US')}`;
+  const proPriceStr = `$${pricingSnap.pro.activePrice.toLocaleString('en-US')}`;
+  const sovereignPriceStr = `$${pricingSnap.enterprise.activePrice.toLocaleString('en-US')}`;
+  const enterprisePriceStr = `$${pricingSnap.institutional.activePrice.toLocaleString('en-US')}`;
+  const refundTiersStr = `${starterPriceStr} / ${proPriceStr} / ${sovereignPriceStr}`;
+  const dubaiStaticBench = BENCHMARKS.find((b) => b.city === 'Dubai') || BENCHMARKS[1];
   const license = computeLicenseStatus({
     plan: user.plan,
     licenseStart: user.subscriptionStartAt,
@@ -789,6 +802,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [noExitValue, setNoExitValue] = useState<boolean>(false);
 
   const initialCityEntry = resolveCityFromInput(PROPERTY_LISTINGS[0].city);
+  const countryOptions = useMemo(() => {
+    const benchmarkCountries = Array.from(new Set(BENCHMARKS.map((b) => b.country)));
+    const allOther = Array.from(new Set(CITIES.map((c) => c.country)))
+      .filter((c) => !benchmarkCountries.includes(c))
+      .sort((a, b) => a.localeCompare(b));
+    return [...benchmarkCountries, ...allOther];
+  }, []);
+  const [selectedCountry, setSelectedCountry] = useState<string>(initialCityEntry?.country || 'Oman');
   const [city, setCity] = useState<string>(initialCityEntry?.city || PROPERTY_LISTINGS[0].city);
   const [cityComboInput, setCityComboInput] = useState<string>(
     initialCityEntry ? formatCityOptionLabel(initialCityEntry) : PROPERTY_LISTINGS[0].city
@@ -1022,6 +1043,17 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       notice?: string;
       data?: Record<string, unknown> | null;
     };
+    benchmark?: {
+      avgCapRate: number;
+      avgRentYield: number;
+      source: string;
+      date: string;
+      country: string;
+      city: string;
+      currency: string;
+    } | null;
+    comparison?: string | null;
+    cityBenchmarkComparison?: CityBenchmarkComparisonResult | null;
     benchmarkComparison?: BenchmarkComparisonResult | null;
     aiAnalysis?: {
       summary: string;
@@ -1046,6 +1078,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     disclaimer?: {
       en?: string;
       ar?: string;
+      valuation?: string;
+      benchmarkSource?: string | null;
     };
   } | null>(null);
   const [monteCarloResult, setMonteCarloResult] = useState<{
@@ -1400,6 +1434,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           },
           ...lr.analysis.results,
           marketData: lr.analysis.marketData,
+          benchmark: lr.analysis.benchmark ?? null,
+          comparison: lr.analysis.comparison ?? null,
+          cityBenchmarkComparison: lr.analysis.cityBenchmarkComparison ?? null,
           benchmarkComparison: lr.analysis.benchmarkComparison ?? null,
           aiAnalysis: lr.analysis.aiAnalysis ?? null,
           aiError: lr.analysis.aiError ?? null,
@@ -1629,16 +1666,25 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
   const cityDropdownOptions = useMemo(() => {
     const q = cityComboInput.trim();
+    const countryFilter = selectedCountry && selectedCountry !== 'All' ? selectedCountry : '';
+    const filterByCountry = (list: CityEntry[]) =>
+      countryFilter ? list.filter((c) => c.country === countryFilter) : list;
     const matched = resolveCityFromInput(q);
     if (matched && q === formatCityOptionLabel(matched)) {
-      return searchCities(matched.city, 25);
+      const pool = countryFilter ? CITIES.filter((c) => c.country === countryFilter) : searchCities(matched.city, 25);
+      return pool.slice(0, 25);
     }
     if (q.length >= 1) {
+      const searched = filterByCountry(searchCities(q, 50));
+      if (searched.length > 0) return searched.slice(0, 25);
       return searchCities(q, 25);
     }
-    const defaults = ['Muscat', 'Dubai', 'Riyadh', 'London', 'New York', 'Singapore', 'Miami', 'Doha', 'Abu Dhabi', 'Cairo'];
+    if (countryFilter) {
+      return CITIES.filter((c) => c.country === countryFilter).slice(0, 25);
+    }
+    const defaults = ['Muscat', 'Dubai', 'Abu Dhabi', 'Riyadh', 'Jeddah', 'Doha', 'Kuwait City', 'New York', 'London'];
     return defaults.map((n) => findCityEntry(n)).filter((c): c is CityEntry => Boolean(c));
-  }, [cityComboInput]);
+  }, [cityComboInput, selectedCountry]);
 
   const wgCityOptions = useMemo(() => {
     const q = wgTargetCity.trim();
@@ -1650,7 +1696,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       if (m && q === formatCityOptionLabel(m)) return searchCities(m.city, 15);
       return searchCities(q, 20);
     }
-    return ['Muscat', 'Dubai', 'Riyadh', 'London', 'New York', 'Singapore', 'Miami']
+    return ['Muscat', 'Dubai', 'Riyadh', 'London', 'New York', 'Doha', 'Abu Dhabi']
       .map((n) => findCityEntry(n))
       .filter((c): c is CityEntry => Boolean(c));
   }, [wgTargetCity]);
@@ -1659,6 +1705,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     const entry = typeof entryOrRaw === 'string' ? resolveCityFromInput(entryOrRaw) : entryOrRaw;
     if (entry) {
       setCity(entry.city);
+      setSelectedCountry(entry.country);
       setCityComboInput(formatCityOptionLabel(entry));
     } else if (typeof entryOrRaw === 'string') {
       setCity(entryOrRaw);
@@ -2867,6 +2914,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       noExitValue,
     });
 
+    const finderCityBench = compareWithCityBenchmark({
+      city: deal.city,
+      country: resolveCityFromInput(deal.city)?.country,
+      userCapRate: calc.capRate,
+      userGrossYield: calc.grossYieldPct,
+    });
     setRunResult({
       analyzedAt: new Date().toISOString(),
       inputs: {
@@ -2879,6 +2932,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         operatingExpensePct: deal.operatingExpensePct,
       },
       ...calc,
+      cityBenchmarkComparison: finderCityBench,
+      comparison: finderCityBench.available ? finderCityBench.comparisonText : finderCityBench.message,
       sensitivity: null,
       monteCarlo: null,
     });
@@ -3433,6 +3488,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           login_email: user.email,
           name: user.name,
           propertyTitle: propertyName.trim() || 'Institutional Asset',
+          country: validatedCity.country || (selectedCountry !== 'All' ? selectedCountry : undefined),
           city: cleanCityName,
           city_id: validatedCity.city_id,
           ...(propertyArea.trim() ? { area: propertyArea.trim() } : {}),
@@ -3553,6 +3609,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           },
           ...data.result,
           marketData: data.marketData,
+          benchmark: data.benchmark ?? null,
+          comparison: data.comparison ?? null,
+          cityBenchmarkComparison: data.cityBenchmarkComparison ?? null,
           benchmarkComparison: data.benchmarkComparison ?? null,
           aiAnalysis: data.aiAnalysis ?? data.fallback ?? null,
           aiError: data.aiError ?? null,
@@ -3799,6 +3858,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         sellingCostsPct,
         noExitValue,
       });
+      const savedCityBench = compareWithCityBenchmark({
+        city: item.city,
+        country: resolveCityFromInput(item.city)?.country,
+        userCapRate: item.capRate,
+        userGrossYield: calc.grossYieldPct,
+      });
       setRunResult({
         analyzedAt: new Date(item.date || Date.now()).toISOString(),
         inputs: {
@@ -3816,6 +3881,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         irr5Yr: item.irr,
         dscr: item.dscr,
         monthlyCashflowUSD: item.monthlyCashflow,
+        cityBenchmarkComparison: savedCityBench,
+        comparison: savedCityBench.available ? savedCityBench.comparisonText : savedCityBench.message,
         sensitivity: null,
         monteCarlo: null,
       });
@@ -4009,6 +4076,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       },
       marketStatus: r.marketData,
       benchmarkComparison: r.benchmarkComparison ?? null,
+      cityBenchmarkComparison: r.cityBenchmarkComparison ?? null,
       aiAnalysis: r.aiAnalysis ?? null,
       disclaimer: r.disclaimer,
       monteCarlo: mc || null,
@@ -5133,8 +5201,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     <span>Acquisition &amp; Financing Inputs</span>
                   </h3>
 
-                  {/* Property Name & Searchable City Combobox (1,273 Global Cities) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Property Name, Country & Searchable City Combobox */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label htmlFor="td-asset-title" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
                         Asset Title
@@ -5151,9 +5219,42 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         className="w-full px-3 py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-white text-sm font-mono outline-none focus:border-[#D4AF37]"
                       />
                     </div>
+                    <div>
+                      <label htmlFor="td-target-country" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
+                        Country
+                      </label>
+                      <select
+                        id="td-target-country"
+                        value={selectedCountry}
+                        onChange={(e) => {
+                          const nextCountry = e.target.value;
+                          setSelectedCountry(nextCountry);
+                          if (nextCountry !== 'All') {
+                            const preferred =
+                              BENCHMARKS.find((b) => b.country === nextCountry)?.city;
+                            const firstCity =
+                              (preferred ? CITIES.find((c) => c.country === nextCountry && c.city === preferred) : null) ||
+                              CITIES.find((c) => c.country === nextCountry);
+                            if (firstCity) {
+                              setCity(firstCity.city);
+                              setCityComboInput(formatCityOptionLabel(firstCity));
+                            }
+                          }
+                          clearPendingRun();
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl bg-zinc-900 border border-white/15 focus:border-[#D4AF37] text-white text-sm font-mono outline-none"
+                      >
+                        <option value="All">All Countries ({CITIES.length})</option>
+                        {countryOptions.map((countryName) => (
+                          <option key={countryName} value={countryName}>
+                            {countryName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <div className="relative">
                       <label htmlFor="td-target-city" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
-                        Target Market / City ({CITIES.length.toLocaleString('en-US')}+ Cities)
+                        City ({CITIES.length.toLocaleString('en-US')}+ Markets)
                       </label>
                       <div className="relative">
                         <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -6256,6 +6357,53 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           )}
                         </div>
 
+                        {/* City Benchmark Comparison Card */}
+                        {(() => {
+                          const cityCmp =
+                            runResult.cityBenchmarkComparison ??
+                            compareWithCityBenchmark({
+                              city: runResult.inputs.city,
+                              country: selectedCityEntry?.country || selectedCountry,
+                              userCapRate: runResult.capRate,
+                              userGrossYield: runResult.grossYieldPct,
+                            });
+                          const compText = runResult.comparison || (cityCmp.available ? cityCmp.comparisonText : cityCmp.message);
+                          const disclaimerText =
+                            runResult.disclaimer?.valuation ||
+                            (cityCmp.available
+                              ? `${VALUATION_DISCLAIMER} Benchmark source: ${cityCmp.sourceName}, ${cityCmp.sourceDate}.`
+                              : VALUATION_DISCLAIMER);
+                          return (
+                            <div className="p-3 rounded-xl bg-[#D4AF37]/[0.05] border border-[#D4AF37]/30 text-[11px] font-mono space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[#D4AF37] uppercase font-bold">
+                                  City Market Benchmark Comparison
+                                </span>
+                                {cityCmp.available ? (
+                                  <span className="px-2 py-0.5 rounded border text-[10px] font-bold bg-[#D4AF37]/15 text-[#D4AF37] border-[#D4AF37]/35">
+                                    Benchmark - {cityCmp.sourceDate}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded border text-[10px] font-bold bg-amber-500/10 text-amber-300 border-amber-500/30">
+                                    NO CITY BENCHMARK
+                                  </span>
+                                )}
+                              </div>
+                              <div className={cityCmp.available ? 'text-white font-semibold leading-relaxed' : 'text-amber-300 leading-relaxed'}>
+                                {compText}
+                              </div>
+                              {cityCmp.available && (
+                                <div className="text-[10px] text-zinc-300">
+                                  {cityCmp.city}, {cityCmp.country} &bull; Avg Cap Rate: {cityCmp.avgCapRate.toFixed(1)}% &bull; Avg Rent Yield: {cityCmp.avgRentYield.toFixed(1)}% &bull; Source: {cityCmp.sourceName} &bull; Date: {cityCmp.sourceDate}
+                                </div>
+                              )}
+                              <div className="text-[10px] text-amber-200/90 border-t border-white/[0.08] pt-1.5">
+                                {disclaimerText}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                         {/* Curated Area Benchmark Comparison */}
                         <div className="p-3 rounded-xl bg-white/[0.025] border border-white/10 text-[11px] font-mono space-y-2">
                           <div className="flex items-center justify-between gap-2">
@@ -6346,6 +6494,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               </div>
                             </div>
                             <p className="text-zinc-200 leading-relaxed">{runResult.aiAnalysis.summary}</p>
+                            {runResult.disclaimer?.valuation && !runResult.aiAnalysis.summary.includes(VALUATION_DISCLAIMER) && (
+                              <div className="text-[10px] text-amber-200/90 border-t border-white/[0.06] pt-1.5">
+                                {runResult.disclaimer.valuation}
+                              </div>
+                            )}
                             {runResult.aiError && (
                               <div className="text-amber-300 text-[10px]">
                                 Note: {runResult.aiError} (showing calculated metrics &amp; safe fallback)
@@ -6376,6 +6529,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         )}
 
                         <div className="p-3 rounded-xl bg-amber-500/[0.08] border border-amber-500/25 text-[10px] font-mono text-amber-200 space-y-1 leading-relaxed">
+                          <div>
+                            {runResult.disclaimer?.valuation || VALUATION_DISCLAIMER}
+                          </div>
                           <div>
                             {runResult.disclaimer?.en ||
                               'This is an AI-assisted estimate, not financial advice. Verify prices, rents, laws with local sources before investing.'}
@@ -7326,7 +7482,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               {license.planKey === 'free' && (
                 <div className="p-4 rounded-2xl bg-amber-950/30 border border-[#D4AF37]/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                   <div className="text-xs font-mono text-zinc-200">
-                    <strong className="text-[#D4AF37]">FREE Tier Preview:</strong> Deal Finder returns up to 2 sample ranked deals. Upgrade to STARTER ($79) or PROFESSIONAL ($199) for full 5-deal scans.
+                    <strong className="text-[#D4AF37]">FREE Tier Preview:</strong> Deal Finder returns up to 2 sample ranked deals. Upgrade to STARTER ({starterPriceStr}) or PROFESSIONAL ({proPriceStr}) for full 5-deal scans.
                   </div>
                   <button
                     type="button"
@@ -7926,7 +8082,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       onChange={(e) => {
                         const val = e.target.value as '12 months' | '3 years' | '5 years';
                         if (!canForecastAdvanced && val !== '12 months') {
-                          showToast('3-Year & 5-Year Forecasts unlock in PROFESSIONAL ($199)+');
+                          showToast(`3-Year & 5-Year Forecasts unlock in PROFESSIONAL (${proPriceStr})+`);
                           onOpenRenewal();
                           setFcPeriod('12 months');
                           return;
@@ -8729,7 +8885,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="text-xs font-mono text-zinc-300">
                         {isAccountLocked
                           ? 'Renew or upgrade your plan to allocate capital across global markets.'
-                          : 'Multi-city capital allocation optimization unlocks in PROFESSIONAL ($199) and above.'}
+                          : `Multi-city capital allocation optimization unlocks in PROFESSIONAL (${proPriceStr}) and above.`}
                       </div>
                     </div>
                   </div>
@@ -9156,7 +9312,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="text-xs font-mono text-zinc-300">
                         {isAccountLocked
                           ? 'Renew or upgrade your plan to consult the Institutional AI Advisor.'
-                          : 'Bespoke investment memos comparing global cap rates, tax regimes, and capital budgets unlock in PROFESSIONAL ($199)+.'}
+                          : `Bespoke investment memos comparing global cap rates, tax regimes, and capital budgets unlock in PROFESSIONAL (${proPriceStr})+.`}
                       </div>
                     </div>
                   </div>
@@ -10557,12 +10713,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       </div>
                       <div className="text-[11px] text-zinc-500 font-mono mt-1">Source: FRED + Oman NCSI</div>
                     </div>
-                    <div className="glass-panel p-4 border border-white/[0.08]">
-                      <div className="text-[11px] font-mono uppercase text-zinc-400">Dubai DLD Residential Index</div>
+                    <div className="glass-panel p-4 border border-white/[0.08]" title={`Source: ${dubaiStaticBench.sourceName}`}>
+                      <div className="text-[11px] font-mono uppercase text-zinc-400">Dubai Market Benchmark</div>
                       <div className="text-lg font-black font-mono text-emerald-400 mt-1">
-                        {marketLive?.metrics?.dubai_dld_index ?? 184.2} pts • {marketLive?.cities?.find((c) => c.city === 'Dubai')?.gross_yield ?? 8.8}%
+                        {dubaiStaticBench.avgCapRate.toFixed(1)}% Cap Rate • {dubaiStaticBench.avgRentYield.toFixed(1)}% Yield
                       </div>
-                      <div className="text-[11px] text-zinc-500 font-mono mt-1">Source: Dubai Land Department [Estimated]</div>
+                      <div className="text-[11px] text-zinc-500 font-mono mt-1">Benchmark - {dubaiStaticBench.sourceDate} ({dubaiStaticBench.sourceName})</div>
                     </div>
                     <div className="glass-panel p-4 border border-white/[0.08]">
                       <div className="text-[11px] font-mono uppercase text-zinc-400">Riyadh Rental YoY</div>
@@ -10827,7 +10983,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         5. How to Cancel: Settings &gt; SUBSCRIPTION &amp; CANCELLATION. If eligible, Cancel button enabled. If not eligible, automatically locked with reason.
                       </p>
                       <p>
-                        6. What Happens After Cancellation: Plan reverts to FREE (3 analyses), paid analyses deactivated, refund ($79 / $199 / $599) issued to original payment method via Paddle in 5-10 business days.
+                        6. What Happens After Cancellation: Plan reverts to FREE (3 analyses), paid analyses deactivated, refund ({refundTiersStr}) issued to original payment method via Paddle in 5-10 business days.
                       </p>
                       <p>
                         7. No Partial Refunds for unused days or unused analyses. By purchasing, you agree to this policy.
@@ -11003,7 +11159,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </form>
                 ) : (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono text-zinc-300">
-                    <span>Upgrade to SOVEREIGN ($599) or ENTERPRISE ($1,499) to customize PDF headers, firm name, accent color &amp; remove default AQARI branding.</span>
+                    <span>Upgrade to SOVEREIGN ({sovereignPriceStr}) or ENTERPRISE ({enterprisePriceStr}) to customize PDF headers, firm name, accent color &amp; remove default AQARI branding.</span>
                     <button
                       type="button"
                       onClick={onOpenRenewal}
@@ -11099,7 +11255,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <div className="flex items-start gap-3">
                     <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                     <div className="text-xs font-mono text-zinc-300 space-y-1">
-                      <div className="font-bold text-white">REST API Available in PROFESSIONAL+ ($199) - Upgrade</div>
+                      <div className="font-bold text-white">REST API Available in PROFESSIONAL+ ({proPriceStr}) - Upgrade</div>
                       <div className="text-zinc-400">
                         Unlock REST API Credentials (PRO 100/day, SOVEREIGN 2,000/day, ENTERPRISE 10,000/day), Dedicated Analyst Desk, and White-Label Reporting.
                       </div>

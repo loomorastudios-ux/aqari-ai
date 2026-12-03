@@ -26,6 +26,7 @@ import { verifyGoogleAccessToken, verifyGoogleIdToken } from './utils/oauthConfi
 import {
   canUseFeature,
   findPlanPricing,
+  formatDynamicFaqPricingAnswer,
   normalizePlanKey,
   PLANS,
   PricingPublicPayload,
@@ -277,36 +278,59 @@ const ONBOARDING_STEPS = [
   },
 ] as const;
 
-const LANDING_FAQ_ITEMS = [
+const getLandingFaqItems = (pricingData?: PricingPublicPayload | null) =>
+  [
+    {
+      question: 'What is Aqari?',
+      answer:
+        'AQARI GLOBAL TERMINAL is a web-based real estate investment underwriting platform covering Oman, GCC, and international markets. Select Country and City, enter property price, rent, and financing assumptions to compute NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR with an AI summary benchmarked against static market reports and a PDF report.',
+    },
+    {
+      question: 'Is it financial advice?',
+      answer:
+        'No. All outputs, static city benchmarks, and AI summaries are investment analysis from your inputs, not an official valuation or financial, legal, or tax advice. Always verify property data with qualified local professionals before committing capital.',
+    },
+    {
+      question: 'How does pricing work?',
+      answer: formatDynamicFaqPricingAnswer(pricingData),
+    },
+    {
+      question: 'One-time or subscription?',
+      answer:
+        'One-time payment only via Paddle — there is no recurring subscription and no auto-renewal. Paid access runs for 30 days and expires automatically unless you decide to purchase again.',
+    },
+    {
+      question: 'Can I refund?',
+      answer:
+        'You can cancel and receive a full refund within 7 days of activation only if you have completed zero (0) successful analyses. Once 1 or more successful analyses are completed, the 30-day pass is non-refundable unless a reported tool issue goes unresolved for 7 days with 0 analyses completed.',
+    },
+    {
+      question: 'Is my data private?',
+      answer:
+        'Yes. Analyses, saved properties, and PDF reports require verified Google sign-in and are isolated strictly to your account on the server. Other users cannot view or export your deals, and no advertising tracking pixels are loaded.',
+    },
+  ] as const;
+
+const ROADMAP_COMING_SOON_ITEMS = [
   {
-    question: 'What is Aqari?',
-    answer:
-      'AQARI GLOBAL TERMINAL is a real estate investment underwriting platform built for Oman, GCC, and international property buyers. Enter a property price, rent, and financing assumptions to compute NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR with an AI summary and PDF report.',
+    title: 'Full Arabic Version',
+    status: 'NOT YET AVAILABLE',
+    description: 'Complete Arabic interface translation and RTL workflow localization across all terminal modules.',
   },
   {
-    question: 'Is it financial advice?',
-    answer:
-      'No. All outputs, market benchmarks, and AI summaries are educational estimates only and are not financial, legal, or tax advice. Always verify property data with qualified local professionals before committing capital.',
+    title: 'Mobile App (iOS & Android)',
+    status: 'NOT YET AVAILABLE',
+    description: 'Dedicated native mobile applications on iOS and Android alongside the current web terminal.',
   },
   {
-    question: 'How does pricing work?',
-    answer:
-      'Every new account starts on Free with 3 analyses (no expiration). One-time 30-day passes unlock higher quotas and full exports: Starter ($79 launch / $129 regular, 30 analyses), Professional ($199 launch / $349 regular, 100 analyses), and Sovereign ($599 launch / $999 regular, 300 analyses).',
+    title: 'Broker API',
+    status: 'NOT YET AVAILABLE',
+    description: 'External brokerage feed integrations and live MLS/listing syndication connectors.',
   },
   {
-    question: 'One-time or subscription?',
-    answer:
-      'One-time payment only — there is no recurring subscription and no auto-renewal. Paid access runs for 30 days and expires automatically unless you decide to purchase again.',
-  },
-  {
-    question: 'Can I refund?',
-    answer:
-      'You can cancel and receive a full refund within 7 days of activation only if you have completed zero (0) successful analyses. Once 1 or more successful analyses are completed, the 30-day pass is non-refundable unless a reported tool issue goes unresolved for 7 days with 0 analyses completed.',
-  },
-  {
-    question: 'Is my data private?',
-    answer:
-      'Yes. Analyses, saved properties, and PDF reports require verified Google sign-in and are isolated strictly to your account on the server. Other users cannot view or export your deals, and no advertising tracking pixels are loaded.',
+    title: 'Referral & Coupon Program',
+    status: 'NOT YET AVAILABLE',
+    description: 'Partner referral attribution, promotional coupon codes, and reward credit distribution.',
   },
 ] as const;
 
@@ -2049,6 +2073,7 @@ function AppContent() {
         <div className="flex-1">
           <LegalPages
             slug={route}
+            pricingData={pricingData}
             onGoHome={handleGoToHome}
             onNavigateLegal={navigateLegal}
           />
@@ -3516,7 +3541,7 @@ function AppContent() {
             </div>
 
             <div className="space-y-3">
-              {LANDING_FAQ_ITEMS.map((item, idx) => {
+              {getLandingFaqItems(pricingData).map((item, idx) => {
                 const isOpen = openFaqIdx === idx;
                 return (
                   <div
@@ -3545,6 +3570,39 @@ function AppContent() {
                   </div>
                 );
               })}
+            </div>
+          </section>
+
+          {/* Roadmap - Coming Soon */}
+          <section id="roadmap" className="px-4 lg:px-8 max-w-5xl mx-auto relative z-10 py-6">
+            <div className="text-center mb-8 space-y-2">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">
+                <Clock className="w-3.5 h-3.5 text-amber-300" />
+                <span>Roadmap - Coming Soon • NOT YET AVAILABLE</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
+                Roadmap - Coming Soon
+              </h2>
+              <p className="text-xs sm:text-sm text-zinc-400 max-w-2xl mx-auto">
+                Planned capabilities listed transparently below are currently NOT YET AVAILABLE in production.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {ROADMAP_COMING_SOON_ITEMS.map((item) => (
+                <div
+                  key={item.title}
+                  className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2.5 flex flex-col justify-between"
+                >
+                  <div className="space-y-2">
+                    <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300">
+                      {item.status}
+                    </span>
+                    <h3 className="text-sm font-bold text-white">{item.title}</h3>
+                    <p className="text-xs text-zinc-400 leading-relaxed">{item.description}</p>
+                  </div>
+                </div>
+              ))}
             </div>
           </section>
         </main>

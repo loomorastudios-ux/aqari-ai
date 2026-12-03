@@ -817,9 +817,14 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
             </div>
             <h3 className="text-xl font-bold text-white">Request Enterprise Contract</h3>
             <p className="text-xs text-zinc-400 mt-1">
-              Starting price: <strong className="text-zinc-300 line-through">$2,499/30 days</strong>{' '}
-              <strong className="text-sky-300">$1,499/30 days Launch Starting Rate</strong> (One-time 30-day cycle • No auto-renew • Launch ends {launchEndDateStr}).
-              Final pricing, analysis quotas, team seats, portfolio caps, API limits &amp; SLA are defined per written contract.
+              Starting price:{' '}
+              <strong className="text-zinc-300 line-through">
+                ${institutional.originalPrice.toLocaleString('en-US')}/30 days
+              </strong>{' '}
+              <strong className="text-sky-300">
+                ${institutional.activePrice.toLocaleString('en-US')}/30 days Launch Starting Rate
+              </strong>{' '}
+              (One-time 30-day cycle • No auto-renew • Launch ends {launchEndDateStr}). Final pricing, analysis quotas, team seats, portfolio caps, API limits &amp; SLA are defined per written contract.
             </p>
             {entSuccessMsg && (
               <div className="mt-4 p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-mono flex items-start gap-2">
@@ -917,7 +922,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                   ) : (
                     <CreditCard className="w-4 h-4" />
                   )}
-                  <span>Pay $1,499 One-Time Enterprise Launch via Paddle</span>
+                  <span>
+                    Pay ${institutional.activePrice.toLocaleString('en-US')} One-Time Enterprise Launch via Paddle
+                  </span>
                 </button>
               )}
             </form>

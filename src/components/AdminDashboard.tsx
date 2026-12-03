@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, AnalystThread, WhiteGloveRequest } from '../types';
-import { PricingPublicPayload, PlanKey, findPlanPricing } from '../../lib/plans';
+import { PricingPublicPayload, PlanKey, findPlanPricing, PRICING_CONFIG } from '../../lib/plans';
 import { MarketBenchmarkRecord, BenchmarkConfidence } from '../../lib/marketBenchmarks';
 import { CITIES, findCityEntry, searchCities, CityEntry } from '../../data/cities';
 import { calculateUnderwriting, computePortfolioAggregation } from '../../lib/underwriting';
@@ -148,11 +148,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [launchBadgeInput, setLaunchBadgeInput] = useState('LAUNCH -40% - First 30 users only');
   const [countdownDaysInput, setCountdownDaysInput] = useState('7');
   const [planDrafts, setPlanDrafts] = useState<Record<PlanKey, EditablePlanDraft>>({
-    free: { originalPrice: '0', launchPrice: '0', analysesLimit: '3', featuresText: '' },
-    starter: { originalPrice: '129', launchPrice: '79', analysesLimit: '30', featuresText: '' },
-    pro: { originalPrice: '349', launchPrice: '199', analysesLimit: '150', featuresText: '' },
-    enterprise: { originalPrice: '999', launchPrice: '599', analysesLimit: '500', featuresText: '' },
-    institutional: { originalPrice: '2499', launchPrice: '1499', analysesLimit: '1000', featuresText: '' },
+    free: {
+      originalPrice: String(PRICING_CONFIG.free.regularPrice),
+      launchPrice: String(PRICING_CONFIG.free.price),
+      analysesLimit: String(PRICING_CONFIG.free.analyses),
+      featuresText: '',
+    },
+    starter: {
+      originalPrice: String(PRICING_CONFIG.starter.regularPrice),
+      launchPrice: String(PRICING_CONFIG.starter.price),
+      analysesLimit: String(PRICING_CONFIG.starter.analyses),
+      featuresText: '',
+    },
+    pro: {
+      originalPrice: String(PRICING_CONFIG.professional.regularPrice),
+      launchPrice: String(PRICING_CONFIG.professional.price),
+      analysesLimit: String(PRICING_CONFIG.professional.analyses),
+      featuresText: '',
+    },
+    enterprise: {
+      originalPrice: String(PRICING_CONFIG.sovereign.regularPrice),
+      launchPrice: String(PRICING_CONFIG.sovereign.price),
+      analysesLimit: String(PRICING_CONFIG.sovereign.analyses),
+      featuresText: '',
+    },
+    institutional: {
+      originalPrice: String(PRICING_CONFIG.institutional.regularPrice),
+      launchPrice: String(PRICING_CONFIG.institutional.price),
+      analysesLimit: String(PRICING_CONFIG.institutional.analyses),
+      featuresText: '',
+    },
   });
   const [pricingMsg, setPricingMsg] = useState<string | null>(null);
   const [savingPricingKey, setSavingPricingKey] = useState<string | null>(null);
@@ -182,33 +207,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const institutionalP = findPlanPricing(p, 'institutional');
     setPlanDrafts({
       free: {
-        originalPrice: String(freeP?.originalPrice ?? 0),
-        launchPrice: String(freeP?.launchPrice ?? 0),
-        analysesLimit: String(freeP?.analysesLimit ?? 3),
+        originalPrice: String(freeP?.originalPrice ?? PRICING_CONFIG.free.regularPrice),
+        launchPrice: String(freeP?.launchPrice ?? PRICING_CONFIG.free.price),
+        analysesLimit: String(freeP?.analysesLimit ?? PRICING_CONFIG.free.analyses),
         featuresText: (freeP?.features || []).join('\n'),
       },
       starter: {
-        originalPrice: String(starterP?.originalPrice ?? 129),
-        launchPrice: String(starterP?.launchPrice ?? 79),
-        analysesLimit: String(starterP?.analysesLimit ?? 30),
+        originalPrice: String(starterP?.originalPrice ?? PRICING_CONFIG.starter.regularPrice),
+        launchPrice: String(starterP?.launchPrice ?? PRICING_CONFIG.starter.price),
+        analysesLimit: String(starterP?.analysesLimit ?? PRICING_CONFIG.starter.analyses),
         featuresText: (starterP?.features || []).join('\n'),
       },
       pro: {
-        originalPrice: String(proP?.originalPrice ?? 349),
-        launchPrice: String(proP?.launchPrice ?? 199),
-        analysesLimit: String(proP?.analysesLimit ?? 150),
+        originalPrice: String(proP?.originalPrice ?? PRICING_CONFIG.professional.regularPrice),
+        launchPrice: String(proP?.launchPrice ?? PRICING_CONFIG.professional.price),
+        analysesLimit: String(proP?.analysesLimit ?? PRICING_CONFIG.professional.analyses),
         featuresText: (proP?.features || []).join('\n'),
       },
       enterprise: {
-        originalPrice: String(enterpriseP?.originalPrice ?? 999),
-        launchPrice: String(enterpriseP?.launchPrice ?? 599),
-        analysesLimit: String(enterpriseP?.analysesLimit ?? 500),
+        originalPrice: String(enterpriseP?.originalPrice ?? PRICING_CONFIG.sovereign.regularPrice),
+        launchPrice: String(enterpriseP?.launchPrice ?? PRICING_CONFIG.sovereign.price),
+        analysesLimit: String(enterpriseP?.analysesLimit ?? PRICING_CONFIG.sovereign.analyses),
         featuresText: (enterpriseP?.features || []).join('\n'),
       },
       institutional: {
-        originalPrice: String(institutionalP?.originalPrice ?? 2499),
-        launchPrice: String(institutionalP?.launchPrice ?? 1499),
-        analysesLimit: String(institutionalP?.analysesLimit ?? 1000),
+        originalPrice: String(institutionalP?.originalPrice ?? PRICING_CONFIG.institutional.regularPrice),
+        launchPrice: String(institutionalP?.launchPrice ?? PRICING_CONFIG.institutional.price),
+        analysesLimit: String(institutionalP?.analysesLimit ?? PRICING_CONFIG.institutional.analyses),
         featuresText: (institutionalP?.features || []).join('\n'),
       },
     });

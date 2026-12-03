@@ -1,6 +1,6 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - Server-Only Paddle Billing Engine
 import crypto from 'crypto';
-import { PlanKey, PLANS, EXTRA_CREDIT_PACKS, ExtraCreditPack } from './plans.js';
+import { PlanKey, PLANS, PRICING_CONFIG, EXTRA_CREDIT_PACKS, ExtraCreditPack } from './plans.js';
 
 const LEGACY_SANDBOX_PRICE_ID = 'pri_01m7qwqceh520nd4we9pg90f8m';
 const WEBHOOK_TIMESTAMP_TOLERANCE_SEC = 300;
@@ -177,22 +177,22 @@ export function getServerPrices(isSandboxOverride?: boolean): {
 
   const starterId = pickPriceIdFromEnv(
     ['PADDLE_PRICE_ID_STARTER'],
-    'pri_01m7tgfvteegdih2mx4hgyz1c',
+    PRICING_CONFIG.starter.priceId,
     isSandbox
   );
   const proId = pickPriceIdFromEnv(
     ['PADDLE_PRICE_ID_PRO'],
-    'pri_01m7tggqhjtgk9fxmmg6mbp5wy',
+    PRICING_CONFIG.professional.priceId,
     isSandbox
   );
   const sovereignId = pickPriceIdFromEnv(
     ['PADDLE_PRICE_ID_SOVEREIGN'],
-    'pri_01m7tgj4pp767gacchp49k2qev',
+    PRICING_CONFIG.sovereign.priceId,
     isSandbox
   );
   const enterpriseId = pickPriceIdFromEnv(
     ['PADDLE_PRICE_ID_ENTERPRISE'],
-    '',
+    PRICING_CONFIG.institutional.priceId,
     isSandbox
   );
 

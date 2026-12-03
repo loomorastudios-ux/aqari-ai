@@ -3,19 +3,26 @@ import crypto from 'crypto';
 import type { UnderwritingInputs, UnderwritingResult } from './underwriting.js';
 import type { MarketDataResult } from './marketData.js';
 import { MARKET_CACHE_TTL_SECONDS, MARKET_CACHE_TTL_MS } from './marketData.js';
+import {
+  BENCHMARKS,
+  VALUATION_DISCLAIMER,
+  findCityBenchmark,
+  type CityBenchmarkRecord,
+} from './marketBenchmarks.js';
 import { getRedisClient, isRedisConfigured } from './serverStore.js';
 
 export const AI_MODEL = 'gemini-4-hydrogen';
 export const AI_TEMPERATURE = 0.2;
 export const AI_MAX_OUTPUT_TOKENS = 800;
 
+export { VALUATION_DISCLAIMER };
 export const AI_DISCLAIMER_EN =
   'This is an AI-assisted estimate, not financial advice. Verify prices, rents, laws with local sources before investing.';
 export const AI_DISCLAIMER_AR =
   'هذا تقدير مدعوم بالذكاء الاصطناعي وليس نصيحة مالية. تحقق من الأسعار والإيجارات والقوانين من المصادر المحلية قبل الاستثمار.';
 
 export const AI_SYSTEM_PROMPT =
-  "You are a real estate analyst. NEVER invent prices, rents, cap rates, laws, or market trends. If you do not know, say 'Data not available'. Do NOT guess. Use ONLY the numbers provided in input. Do NOT change calculated metrics. If market data is missing, set confidence to LOW and add warning 'Market data unavailable'. Return strict JSON matching the schema.";
+  "You are a real estate analyst. NEVER invent prices, rents, cap rates, laws, or market trends. If you do not know, say 'Data not available'. Do NOT guess. Use ONLY the numbers provided in input. Do NOT change calculated metrics. If a cityBenchmark is provided, compare the property against that city benchmark explicitly using its exact benchmark averages and source. Always include 'Investment analysis from your inputs, not an official valuation.' in summary. If market data is missing, set confidence to LOW and add warning 'Market data unavailable'. Return strict JSON matching the schema.";
 
 export type AiRecommendation = 'BUY' | 'HOLD' | 'AVOID' | 'NEEDS_REVIEW';
 export type AiConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
@@ -109,9 +116,14 @@ export function buildAiUserPrompt(params: {
   inputs: UnderwritingInputs;
   underwriting: UnderwritingResult;
   marketData: MarketDataResult;
+  cityBenchmark?: CityBenchmarkRecord | null;
   timestamp: string;
 }): string {
   const { propertyTitle, city, country, inputs, underwriting, marketData, timestamp } = params;
+  const resolvedCityBenchmark =
+    params.cityBenchmark !== undefined
+      ? params.cityBenchmark
+      : findCityBenchmark(city, country);
   const payload = {
     propertyTitle,
     city,
@@ -123,6 +135,17 @@ export function buildAiUserPrompt(params: {
           source: marketData.source,
           timestamp: marketData.timestamp,
           data: marketData.data,
+        }
+      : null,
+    cityBenchmark: resolvedCityBenchmark
+      ? {
+          country: resolvedCityBenchmark.country,
+          city: resolvedCityBenchmark.city,
+          avgCapRate: resolvedCityBenchmark.avgCapRate,
+          avgRentYield: resolvedCityBenchmark.avgRentYield,
+          sourceName: resolvedCityBenchmark.sourceName,
+          sourceDate: resolvedCityBenchmark.sourceDate,
+          currency: resolvedCityBenchmark.currency,
         }
       : null,
     userInputs: {
@@ -149,8 +172,10 @@ export function buildAiUserPrompt(params: {
   };
 
   return [
-    'Analyze this property using ONLY the verified inputs, calculated metrics from underwriting.ts, and market data JSON below.',
+    'Analyze this property using ONLY the verified inputs, calculated metrics from underwriting.ts, cityBenchmark, and market data JSON below.',
     'Do NOT recalculate, modify, round differently, or invent any financial metric, local property price, rent benchmark, or legal rule.',
+    'If cityBenchmark is non-null, cite in summary: "Compared to <city> benchmark (avg <avgCapRate>% Cap Rate, Source: <sourceName>, Date: <sourceDate>)..."',
+    `Always conclude summary with: "${VALUATION_DISCLAIMER}"`,
     'If marketDataAvailable is false, set confidence to "LOW" and include "Market data unavailable" in warnings.',
     JSON.stringify(payload, null, 2),
   ].join('\n\n');
@@ -164,7 +189,46 @@ function differsByMoreThanTolerance(claimed: number, expected: number, tolerance
   return Math.abs(claimed - expected) / Math.abs(expected) > toleranceRatio;
 }
 
-function checkTextNumericClaims(text: string, underwriting: UnderwritingResult): string | null {
+function isVerifiedBenchmarkNumber(
+  num: number,
+  cityBenchmark?: CityBenchmarkRecord | null
+): boolean {
+  const candidates = cityBenchmark ? [cityBenchmark] : BENCHMARKS;
+  for (const b of candidates) {
+    if (Math.abs(num - b.avgCapRate) <= 0.05 || Math.abs(num - b.avgRentYield) <= 0.05) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripVerifiedBenchmarkClauses(
+  text: string,
+  cityBenchmark?: CityBenchmarkRecord | null
+): string {
+  return String(text || '').replace(
+    /(?:compared to [^.\n;]*?\bbenchmark\b[^.\n;]*|\b(?:market|city)\s+benchmark\b[^.\n;]*|\b[A-Za-z\s]+\s+avg(?:erage)?\s+(?:cap[\s_-]*rate|rent[\s_-]*yield)\s*(?:of|is|=|:)?\s*-?\d+(?:\.\d+)?\s*%)/gi,
+    (clause) => {
+      const nums: number[] = [];
+      const pctRegex = /(-?\d+(?:\.\d+)?)\s*%/g;
+      let match: RegExpExecArray | null;
+      while ((match = pctRegex.exec(clause)) !== null) {
+        const val = Number(match[1]);
+        if (Number.isFinite(val)) nums.push(val);
+      }
+      if (nums.length === 0) return clause;
+      const allValid = nums.every((n) => isVerifiedBenchmarkNumber(n, cityBenchmark));
+      return allValid ? ' ' : clause;
+    }
+  );
+}
+
+function checkTextNumericClaims(
+  text: string,
+  underwriting: UnderwritingResult,
+  cityBenchmark?: CityBenchmarkRecord | null
+): string | null {
+  const sanitizedText = stripVerifiedBenchmarkClauses(text, cityBenchmark);
   const checks: Array<{
     name: string;
     regex: RegExp;
@@ -200,7 +264,7 @@ function checkTextNumericClaims(text: string, underwriting: UnderwritingResult):
   for (const chk of checks) {
     let m: RegExpExecArray | null;
     chk.regex.lastIndex = 0;
-    while ((m = chk.regex.exec(text)) !== null) {
+    while ((m = chk.regex.exec(sanitizedText)) !== null) {
       const rawNum = Number(String(m[1]).replace(/,/g, ''));
       if (!Number.isFinite(rawNum)) continue;
       if (chk.expected === null) {
@@ -217,7 +281,8 @@ function checkTextNumericClaims(text: string, underwriting: UnderwritingResult):
 export function validateAiAnalysisOutput(
   raw: unknown,
   underwriting: UnderwritingResult,
-  marketDataAvailable: boolean
+  marketDataAvailable: boolean,
+  cityBenchmark?: CityBenchmarkRecord | null
 ): AiValidationResult {
   const fail = (reason: string): AiValidationFailure => ({
     ok: false,
@@ -295,7 +360,7 @@ export function validateAiAnalysisOutput(
     ...parsed.warnings,
   ];
   for (const str of allStrings) {
-    const textError = checkTextNumericClaims(str, underwriting);
+    const textError = checkTextNumericClaims(str, underwriting, cityBenchmark);
     if (textError) {
       return fail(textError);
     }
@@ -309,10 +374,35 @@ export function validateAiAnalysisOutput(
     }
   }
 
+  let finalSummary = parsed.summary.trim();
+  if (cityBenchmark) {
+    const hasCityCitation = new RegExp(`compared to\\s+${cityBenchmark.city}\\s+benchmark`, 'i').test(finalSummary);
+    if (!hasCityCitation) {
+      const capDiffText =
+        typeof underwriting.capRate === 'number' && Number.isFinite(underwriting.capRate)
+          ? (() => {
+              const diff = Number((underwriting.capRate - cityBenchmark.avgCapRate).toFixed(2));
+              const absDiff = Math.abs(diff).toFixed(2);
+              const dir = Math.abs(diff) < 0.01 ? 'in line with' : diff > 0 ? 'above' : 'below';
+              return ` Compared to ${cityBenchmark.city} benchmark (avg ${cityBenchmark.avgCapRate.toFixed(2)}% Cap Rate / ${cityBenchmark.avgRentYield.toFixed(2)}% Rent Yield; ${absDiff} pp ${dir} market benchmark).`;
+            })()
+          : ` Compared to ${cityBenchmark.city} benchmark (avg ${cityBenchmark.avgCapRate.toFixed(2)}% Cap Rate / ${cityBenchmark.avgRentYield.toFixed(2)}% Rent Yield).`;
+      finalSummary = `${finalSummary}${finalSummary.endsWith('.') ? '' : '.'}${capDiffText}`;
+    }
+  }
+  const fullDisclaimer = cityBenchmark
+    ? `${VALUATION_DISCLAIMER} Benchmark source: ${cityBenchmark.sourceName}, ${cityBenchmark.sourceDate}.`
+    : VALUATION_DISCLAIMER;
+  if (!finalSummary.toLowerCase().includes(VALUATION_DISCLAIMER.toLowerCase())) {
+    finalSummary = `${finalSummary}${finalSummary.endsWith('.') ? '' : '.'} ${fullDisclaimer}`;
+  } else if (cityBenchmark && !finalSummary.toLowerCase().includes('benchmark source:')) {
+    finalSummary = `${finalSummary}${finalSummary.endsWith('.') ? '' : '.'} Benchmark source: ${cityBenchmark.sourceName}, ${cityBenchmark.sourceDate}.`;
+  }
+
   return {
     ok: true,
     analysis: {
-      summary: parsed.summary.trim(),
+      summary: finalSummary,
       strengths: parsed.strengths.map((s: string) => s.trim()).filter(Boolean),
       risks: parsed.risks.map((s: string) => s.trim()).filter(Boolean),
       recommendation: rec,
@@ -328,11 +418,13 @@ function buildAiCacheKey(params: {
   country: string;
   inputs: UnderwritingInputs;
   marketDataAvailable: boolean;
+  cityBenchmarkCap?: number | null;
 }): string {
   const canonical = JSON.stringify({
     city: String(params.city || '').trim().toLowerCase(),
     country: String(params.country || '').trim().toLowerCase(),
     marketDataAvailable: params.marketDataAvailable,
+    cityBenchmarkCap: params.cityBenchmarkCap ?? null,
     priceUSD: params.inputs.priceUSD,
     rentUSD: params.inputs.rentUSD,
     downPaymentPct: params.inputs.downPaymentPct ?? 30,
@@ -346,7 +438,7 @@ function buildAiCacheKey(params: {
     hoaUSD: params.inputs.hoaUSD ?? 0,
   });
   const digest = crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 24);
-  return `aqari:ai_cache:v1:${digest}`;
+  return `aqari:ai_cache:v2:${digest}`;
 }
 
 async function readAiCache(redisKey: string): Promise<AiAnalysisOutput | null> {
@@ -393,6 +485,7 @@ export async function generateValidatedPropertyAnalysis(params: {
   inputs: UnderwritingInputs;
   underwriting: UnderwritingResult;
   marketData: MarketDataResult;
+  cityBenchmark?: CityBenchmarkRecord | null;
   timestamp: string;
   disableCache?: boolean;
   generateFn?: (req: {
@@ -403,20 +496,30 @@ export async function generateValidatedPropertyAnalysis(params: {
     maxOutputTokens: number;
   }) => Promise<unknown>;
 }): Promise<GenerateAiAnalysisResult> {
+  const resolvedCityBenchmark =
+    params.cityBenchmark !== undefined
+      ? params.cityBenchmark
+      : findCityBenchmark(params.city, params.country);
   const systemPrompt = AI_SYSTEM_PROMPT;
-  const userPrompt = buildAiUserPrompt(params);
+  const userPrompt = buildAiUserPrompt({ ...params, cityBenchmark: resolvedCityBenchmark });
   const fallback = buildAiFallbackAnalysis(params.underwriting.assumptions);
   const cacheKey = buildAiCacheKey({
     city: params.city,
     country: params.country,
     inputs: params.inputs,
     marketDataAvailable: params.marketData.available,
+    cityBenchmarkCap: resolvedCityBenchmark?.avgCapRate ?? null,
   });
 
   if (!params.disableCache) {
     const cached = await readAiCache(cacheKey);
     if (cached) {
-      const revalidated = validateAiAnalysisOutput(cached, params.underwriting, params.marketData.available);
+      const revalidated = validateAiAnalysisOutput(
+        cached,
+        params.underwriting,
+        params.marketData.available,
+        resolvedCityBenchmark
+      );
       if (revalidated.ok) {
         console.log(`[AI_ANALYSIS_CACHE_HIT] key=${cacheKey}`);
         return {
@@ -549,7 +652,8 @@ export async function generateValidatedPropertyAnalysis(params: {
   const validation = validateAiAnalysisOutput(
     rawModelOutput,
     params.underwriting,
-    params.marketData.available
+    params.marketData.available,
+    resolvedCityBenchmark
   );
   if (!validation.ok) {
     return {

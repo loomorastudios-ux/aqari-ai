@@ -33,6 +33,7 @@ import {
 } from '../lib/serverStore.js';
 import { exportAllData } from '../lib/backup.js';
 import { calculateUnderwriting, computePortfolioAggregation } from '../lib/underwriting.js';
+import { PRICING_CONFIG } from '../lib/plans.js';
 
 // =========================================================================
 // 1. INLINED PLANS, SECURITY & ENV HELPERS (Zero external ../lib imports)
@@ -63,9 +64,9 @@ const PLANS: Record<
   free: {
     key: 'free',
     displayName: 'FREE',
-    originalPrice: 0,
-    launchPrice: 0,
-    analysesLimit: 3,
+    originalPrice: PRICING_CONFIG.free.regularPrice,
+    launchPrice: PRICING_CONFIG.free.price,
+    analysesLimit: PRICING_CONFIG.free.analyses,
     savedLimit: 3,
     features: [
       '3 analyses / 30 days',
@@ -79,9 +80,9 @@ const PLANS: Record<
   starter: {
     key: 'starter',
     displayName: 'STARTER',
-    originalPrice: 129,
-    launchPrice: 79,
-    analysesLimit: 30,
+    originalPrice: PRICING_CONFIG.starter.regularPrice,
+    launchPrice: PRICING_CONFIG.starter.price,
+    analysesLimit: PRICING_CONFIG.starter.analyses,
     savedLimit: 30,
     features: [
       '30 analyses / 30 days',
@@ -95,9 +96,9 @@ const PLANS: Record<
   pro: {
     key: 'pro',
     displayName: 'PROFESSIONAL',
-    originalPrice: 349,
-    launchPrice: 199,
-    analysesLimit: 100,
+    originalPrice: PRICING_CONFIG.professional.regularPrice,
+    launchPrice: PRICING_CONFIG.professional.price,
+    analysesLimit: PRICING_CONFIG.professional.analyses,
     savedLimit: 2000,
     features: [
       '100 analyses / 30 days',
@@ -111,9 +112,9 @@ const PLANS: Record<
   enterprise: {
     key: 'enterprise',
     displayName: 'SOVEREIGN',
-    originalPrice: 999,
-    launchPrice: 599,
-    analysesLimit: 300,
+    originalPrice: PRICING_CONFIG.sovereign.regularPrice,
+    launchPrice: PRICING_CONFIG.sovereign.price,
+    analysesLimit: PRICING_CONFIG.sovereign.analyses,
     savedLimit: 5000,
     features: [
       '300 analyses / 30 days',
@@ -127,9 +128,9 @@ const PLANS: Record<
   institutional: {
     key: 'institutional',
     displayName: 'ENTERPRISE',
-    originalPrice: 2499,
-    launchPrice: 1499,
-    analysesLimit: 0,
+    originalPrice: PRICING_CONFIG.institutional.regularPrice,
+    launchPrice: PRICING_CONFIG.institutional.price,
+    analysesLimit: PRICING_CONFIG.institutional.analyses,
     savedLimit: 0,
     features: [
       'Custom analyses limit per contract',

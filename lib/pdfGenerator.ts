@@ -3,12 +3,19 @@ import { calculateUnderwriting, type UnderwritingInputs, type UnderwritingResult
 import {
   AI_DISCLAIMER_AR,
   AI_DISCLAIMER_EN,
+  VALUATION_DISCLAIMER,
   buildAiFallbackAnalysis,
   validateAiAnalysisOutput,
   type AiAnalysisOutput,
 } from './ai.js';
 import type { MarketDataResult } from './marketData.js';
-import { NO_BENCHMARK_MESSAGE, type BenchmarkComparisonResult } from './marketBenchmarks.js';
+import {
+  NO_BENCHMARK_MESSAGE,
+  compareWithCityBenchmark,
+  findCityBenchmark,
+  type BenchmarkComparisonResult,
+  type CityBenchmarkComparisonResult,
+} from './marketBenchmarks.js';
 
 export const PDF_AI_DISCLAIMER_EN = AI_DISCLAIMER_EN;
 export const PDF_AI_DISCLAIMER_AR = AI_DISCLAIMER_AR;
@@ -851,6 +858,7 @@ export interface ServerInstitutionalMemoInput {
   isWatermarked?: boolean;
   branding?: PdfBrandingOptions | null;
   benchmarkComparison?: BenchmarkComparisonResult | null;
+  cityBenchmarkComparison?: CityBenchmarkComparisonResult | null;
 }
 
 export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMemoInput): {
@@ -929,6 +937,14 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
       ? [{ label: 'Total Cash Equity Invested (USD)', value: `$${Math.round(params.totalEquityInvestedUSD).toLocaleString('en-US')}` }]
       : []),
   ];
+
+  const cityBenchmarkCmp: CityBenchmarkComparisonResult =
+    params.cityBenchmarkComparison ??
+    compareWithCityBenchmark({
+      city: params.city,
+      country: params.country,
+      userCapRate: params.capRate,
+    });
 
   const sections: InstitutionalPdfSection[] = [
     {
@@ -1016,11 +1032,34 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
               ? 'Live Macro Feed Available (No Live Property Price Feed)'
               : 'Market data not available - inputs only',
         },
+        ...(cityBenchmarkCmp.available
+          ? [
+              {
+                label: `${toPdfSafeAscii(cityBenchmarkCmp.city)} Avg Cap Rate`,
+                value: `${cityBenchmarkCmp.avgCapRate.toFixed(2)}% (Benchmark - ${toPdfSafeAscii(cityBenchmarkCmp.sourceDate)})`,
+              },
+              {
+                label: 'City Cap Rate Comparison',
+                value: toPdfSafeAscii(cityBenchmarkCmp.comparisonText),
+              },
+              {
+                label: 'City Benchmark Source',
+                value: `${toPdfSafeAscii(cityBenchmarkCmp.sourceName)} (${toPdfSafeAscii(cityBenchmarkCmp.sourceDate)})`,
+              },
+            ]
+          : [
+              {
+                label: 'City Benchmark Status',
+                value: toPdfSafeAscii(cityBenchmarkCmp.message),
+              },
+            ]),
         {
           label: 'Market Avg Gross Yield',
           value:
-            params.marketBenchmarks?.avgGrossYield !== undefined
-              ? `${params.marketBenchmarks.avgGrossYield}% [Estimated Ref]`
+            cityBenchmarkCmp.available
+              ? `${cityBenchmarkCmp.avgRentYield.toFixed(2)}% (Source: ${toPdfSafeAscii(cityBenchmarkCmp.sourceName)}, ${toPdfSafeAscii(cityBenchmarkCmp.sourceDate)})`
+              : params.marketBenchmarks?.avgGrossYield !== undefined
+              ? `${params.marketBenchmarks.avgGrossYield}% [Benchmark Ref]`
               : 'Not available',
         },
         {
@@ -1034,6 +1073,14 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
           label: 'Capital Gains Tax Regime',
           value: toPdfSafeAscii(params.marketBenchmarks?.capitalGainsTax || 'Verify with tax counsel'),
         },
+      ],
+      paragraphs: [
+        ...(cityBenchmarkCmp.available
+          ? [
+              toPdfSafeAscii(cityBenchmarkCmp.comparisonText),
+              `${VALUATION_DISCLAIMER} Benchmark source: ${toPdfSafeAscii(cityBenchmarkCmp.sourceName)}, ${toPdfSafeAscii(cityBenchmarkCmp.sourceDate)}.`,
+            ]
+          : [toPdfSafeAscii(cityBenchmarkCmp.message), VALUATION_DISCLAIMER]),
       ],
       callout: {
         tone: params.marketStatus?.available === true ? 'gold' : 'warning',
@@ -1170,6 +1217,9 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
           ? [`AI Key Risks: ${params.aiAnalysis.risks.map((r) => redactPdfSecrets(toPdfSafeAscii(r))).join('; ')}`]
           : []),
         ...(params.notes ? [`Analyst Notes: ${redactPdfSecrets(toPdfSafeAscii(params.notes))}`] : []),
+        cityBenchmarkCmp.available
+          ? `${VALUATION_DISCLAIMER} Benchmark source: ${toPdfSafeAscii(cityBenchmarkCmp.sourceName)}, ${toPdfSafeAscii(cityBenchmarkCmp.sourceDate)}.`
+          : VALUATION_DISCLAIMER,
       ],
     },
     {
@@ -1182,10 +1232,18 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
           ? params.sources.map((s) => `- ${redactPdfSecrets(toPdfSafeAscii(s))}`)
           : [
               '- Financial underwriting computed deterministically from user-entered inputs via underwriting engine.',
+              ...(cityBenchmarkCmp.available
+                ? [
+                    `- City Benchmark Source: ${toPdfSafeAscii(cityBenchmarkCmp.sourceName)}, ${toPdfSafeAscii(cityBenchmarkCmp.sourceDate)}`,
+                  ]
+                : []),
               params.marketStatus?.available
                 ? `- Market Source: ${toPdfSafeAscii(params.marketStatus.source || '')} | Timestamp: ${toPdfSafeAscii(params.marketStatus.timestamp || nowIso)}`
                 : '- Market data not available for this city - analysis based on your inputs only.',
             ]),
+        cityBenchmarkCmp.available
+          ? `${VALUATION_DISCLAIMER} Benchmark source: ${toPdfSafeAscii(cityBenchmarkCmp.sourceName)}, ${toPdfSafeAscii(cityBenchmarkCmp.sourceDate)}.`
+          : VALUATION_DISCLAIMER,
         `AI Disclaimer (EN): ${toPdfSafeAscii(params.disclaimer?.en || PDF_AI_DISCLAIMER_EN)}`,
         'AI Disclaimer (AR UTF-8 Metadata): AI-assisted estimate, not financial advice. Verify prices, rents, laws with local sources before investing.',
         'Regulatory Disclaimer: This memorandum is prepared solely for decision support and informational modeling. It does not constitute legal, tax, valuation, or regulated investment advice.',
@@ -1253,6 +1311,7 @@ export interface ServerAnalysisPdfInput {
   monteCarlo?: ServerInstitutionalMemoInput['monteCarlo'];
   marketBenchmarks?: ServerInstitutionalMemoInput['marketBenchmarks'];
   benchmarkComparison?: BenchmarkComparisonResult | null;
+  cityBenchmarkComparison?: CityBenchmarkComparisonResult | null;
   isWatermarked?: boolean;
   branding?: PdfBrandingOptions | null;
 }
@@ -1273,9 +1332,18 @@ export function buildServerAnalysisPdfBytes(params: ServerAnalysisPdfInput): {
   const cleanId = sanitizePdfFilenameSegment(params.analysisId, 'analysis');
   const uw = calculateUnderwriting(params.inputs);
   const marketAvail = Boolean(params.marketData?.available);
+  const cityBenchmark = findCityBenchmark(params.city, params.country);
+  const resolvedCityComparison =
+    params.cityBenchmarkComparison ??
+    compareWithCityBenchmark({
+      city: params.city,
+      country: params.country,
+      userCapRate: uw.capRate,
+      userGrossYield: uw.grossYieldPct,
+    });
 
   const aiCheck = params.aiAnalysis
-    ? validateAiAnalysisOutput(params.aiAnalysis, uw, marketAvail)
+    ? validateAiAnalysisOutput(params.aiAnalysis, uw, marketAvail, cityBenchmark)
     : null;
   const validatedAi: AiAnalysisOutput =
     aiCheck && aiCheck.ok
@@ -1328,6 +1396,7 @@ export function buildServerAnalysisPdfBytes(params: ServerAnalysisPdfInput): {
     yearByYear: uw.yearByYear,
     marketBenchmarks: params.marketBenchmarks,
     benchmarkComparison: params.benchmarkComparison ?? null,
+    cityBenchmarkComparison: resolvedCityComparison,
     monteCarlo: params.monteCarlo || null,
     assumptions: uw.assumptions,
     warnings: combinedWarnings,

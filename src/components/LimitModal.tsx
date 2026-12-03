@@ -4,6 +4,7 @@ import {
   PLANS,
   PricingPublicPayload,
   normalizePlanKey,
+  getPlanPricingSnapshot,
 } from '../../lib/plans';
 import {
   X,
@@ -30,11 +31,15 @@ export const LimitModal: React.FC<LimitModalProps> = ({
   isOpen,
   onClose,
   user,
+  pricingData,
   onOpenPricing,
   mode = 'quota',
   onRequestEnterpriseDemo,
 }) => {
   if (!isOpen) return null;
+
+  const pricingSnap = getPlanPricingSnapshot(pricingData);
+  const institutionalActivePriceStr = `$${pricingSnap.institutional.activePrice.toLocaleString('en-US')}`;
 
   const formatMMDDYYYY = (ms: number): string => {
     const d = new Date(ms);
@@ -75,7 +80,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
               className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 text-xs font-mono text-zinc-400"
               style={{ fontVariantNumeric: 'tabular-nums' }}
             >
-              Custom limits, ERP/CRM integrations, White Label platform, and dedicated SLA configured per contract ($1,499/30-day one-time launch starting price &bull; No auto-renew).
+              Custom limits, ERP/CRM integrations, White Label platform, and dedicated SLA configured per contract ({institutionalActivePriceStr}/30-day one-time launch starting price &bull; No auto-renew).
             </div>
 
             <div className="pt-2 flex flex-col sm:flex-row gap-3 justify-center">

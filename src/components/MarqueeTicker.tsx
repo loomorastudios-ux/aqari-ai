@@ -2,52 +2,65 @@
 import React from 'react';
 import { CurrencyCode, User } from '../types';
 import type { LiveMarketResponse } from '../utils/marketDataService';
-import { TrendingUp, TrendingDown, Activity } from 'lucide-react';
+import {
+  BENCHMARKS,
+  BENCHMARK_SOURCE_NAME,
+  BENCHMARK_SOURCE_DATE,
+} from '../../lib/marketBenchmarks';
+import { Activity } from 'lucide-react';
 
 interface MarqueeTickerProps {
   marketLive?: LiveMarketResponse | null;
 }
 
 export const MarqueeTicker: React.FC<MarqueeTickerProps> = ({ marketLive }) => {
-  const cities = marketLive?.cities || [];
-  const muscat = cities.find((c) => c.city === 'Muscat');
-  const dubai = cities.find((c) => c.city === 'Dubai');
-  const london = cities.find((c) => c.city === 'London');
-  const riyadh = cities.find((c) => c.city === 'Riyadh');
-  const singapore = cities.find((c) => c.city === 'Singapore');
-  const nyc = cities.find((c) => c.city === 'New York');
-  const miami = cities.find((c) => c.city === 'Miami');
-
   const us10y = marketLive?.macro?.us_10y_yield ?? 4.28;
-  const muscatSpread = marketLive?.metrics?.muscat_vs_us10y_bps ?? 412;
   const fxOmr = marketLive?.metrics?.fx_usd_omr ?? 0.385;
   const fxGbp = marketLive?.metrics?.fx_usd_gbp ?? 0.79;
-  const dldIdx = marketLive?.metrics?.dubai_dld_index ?? 184.2;
-  const syncedText = marketLive?.last_synced_display || 'Syncing...';
 
-  const items = [
-    { label: 'US 10Y TREASURY (FRED)', value: `${us10y}%`, change: '[Actual]', up: true },
-    { label: 'MUSCAT VS US 10Y SPREAD', value: `+${muscatSpread} bps`, change: `${muscat?.gross_yield ?? 8.4}% [Estimated]`, up: true },
-    { label: 'USD / OMR FX', value: `${fxOmr} OMR`, change: 'Pegged [Actual]', up: true },
-    { label: 'USD / GBP FX', value: `${fxGbp} GBP`, change: 'Daily FX [Actual]', up: true },
-    { label: 'DUBAI DLD INDEX', value: `${dldIdx} pts`, change: `${dubai?.gross_yield ?? 8.8}% [Estimated]`, up: true },
-    { label: 'LONDON PRIME P/E (ONS)', value: london?.benchmark_label || '20.8x P/E', change: `${london?.gross_yield ?? 4.8}% [Estimated]`, up: false },
-    { label: 'RIYADH KAFD SPREAD (JLL)', value: riyadh?.benchmark_label || '+380 bps vs Sov', change: `+${riyadh?.rental_yoy ?? 14.8}% [Estimated]`, up: true },
-    { label: 'SINGAPORE ABSD (IRAS)', value: `${singapore?.transfer_tax ?? 60}%`, change: `${singapore?.gross_yield ?? 3.9}% [Estimated]`, up: false },
-    { label: 'MIAMI MARKET VELOCITY', value: miami?.benchmark_label || '26 DOM', change: `${miami?.gross_yield ?? 6.7}% [Estimated]`, up: true },
-    { label: 'NYC CORE YIELD (STREETEASY)', value: `${nyc?.gross_yield ?? 4.6}%`, change: `+${nyc?.rental_yoy ?? 4.9}% [Estimated]`, up: true },
+  const macroItems = [
+    {
+      label: 'US 10Y TREASURY (FRED)',
+      value: `${us10y}%`,
+      tag: 'Macro Reference',
+      tooltip: 'US 10-Year Treasury constant maturity yield benchmark (FRED).',
+    },
+    {
+      label: 'USD / OMR FX',
+      value: `${fxOmr} OMR`,
+      tag: 'Pegged FX',
+      tooltip: 'Central Bank of Oman USD/OMR fixed exchange peg.',
+    },
+    {
+      label: 'USD / GBP FX',
+      value: `${fxGbp} GBP`,
+      tag: 'FX Reference',
+      tooltip: 'USD/GBP spot reference rate (ExchangeRate-API).',
+    },
   ];
+
+  const cityBenchmarkItems = BENCHMARKS.map((b) => ({
+    label: `${b.city.toUpperCase()} (${b.country})`,
+    value: `${b.avgCapRate.toFixed(1)}% Cap / ${b.avgRentYield.toFixed(1)}% Yield`,
+    tag: `Benchmark - ${b.sourceDate}`,
+    tooltip: `Source: ${b.sourceName} (${b.sourceDate})`,
+  }));
+
+  const items = [...cityBenchmarkItems, ...macroItems];
 
   return (
     <div className="w-full bg-black/75 border-y border-white/[0.08] backdrop-blur-md overflow-hidden py-2.5 z-20 relative select-none">
       <div className="flex items-center">
-        {/* Market Feed Sync Badge */}
-        <div className="flex items-center gap-2 px-3 py-1 bg-[#D4AF37]/10 border border-[#D4AF37]/30 rounded-full text-[10px] font-mono uppercase tracking-wider text-[#D4AF37] shrink-0 ml-4 mr-3">
+        {/* Market Benchmark Badge */}
+        <div
+          className="flex items-center gap-2 px-3 py-1 bg-[#D4AF37]/10 border border-[#D4AF37]/30 rounded-full text-[10px] font-mono uppercase tracking-wider text-[#D4AF37] shrink-0 ml-4 mr-3"
+          title={`Source: ${BENCHMARK_SOURCE_NAME} (${BENCHMARK_SOURCE_DATE})`}
+        >
           <Activity className="w-3 h-3 text-[#D4AF37]" />
-          <span>BENCHMARK FEED</span>
+          <span>BENCHMARK - {BENCHMARK_SOURCE_DATE.toUpperCase()}</span>
           <span className="text-zinc-500">•</span>
           <span className="text-[9px] text-zinc-300 font-normal">
-            UPDATED: {syncedText.toUpperCase()} • [ACTUAL] FRED/FX • [ESTIMATED] CITY YIELDS
+            PUBLIC MARKET REPORTS / NUMBEO / GLOBAL PROPERTY GUIDE
           </span>
         </div>
 
@@ -55,22 +68,15 @@ export const MarqueeTicker: React.FC<MarqueeTickerProps> = ({ marketLive }) => {
         <div className="overflow-hidden flex-1 flex">
           <div className="animate-marquee flex items-center gap-8 text-xs font-mono">
             {[...items, ...items].map((item, idx) => (
-              <div key={idx} className="flex items-center gap-2.5 text-zinc-300 whitespace-nowrap">
+              <div
+                key={idx}
+                title={item.tooltip}
+                className="flex items-center gap-2.5 text-zinc-300 whitespace-nowrap"
+              >
                 <span className="text-zinc-500 font-semibold">{item.label}:</span>
                 <span className="text-zinc-100 font-bold tracking-tight">{item.value}</span>
-                <span
-                  className={`flex items-center text-[11px] font-medium px-1.5 py-0.5 rounded ${
-                    item.up
-                      ? 'text-emerald-400 bg-emerald-500/10'
-                      : 'text-amber-300 bg-amber-500/10'
-                  }`}
-                >
-                  {item.up ? (
-                    <TrendingUp className="w-3 h-3 mr-0.5 inline" />
-                  ) : (
-                    <TrendingDown className="w-3 h-3 mr-0.5 inline" />
-                  )}
-                  {item.change}
+                <span className="flex items-center text-[11px] font-medium px-1.5 py-0.5 rounded text-amber-200 bg-amber-500/10 border border-amber-500/20">
+                  {item.tag}
                 </span>
                 <span className="text-zinc-700 ml-3">•</span>
               </div>
@@ -93,7 +99,7 @@ export const TerminalSubTicker: React.FC<TerminalSubTickerProps> = ({ user, curr
     user?.analysesLeft ??
     user?.freeAnalysesLeft ??
     user?.freeAnalyses ??
-    (user?.plan === 'enterprise' ? 400 : 3);
+    (user?.plan === 'enterprise' ? 300 : 3);
 
   const tickerItems = [
     `AQARI TERMINAL`,
@@ -101,8 +107,8 @@ export const TerminalSubTicker: React.FC<TerminalSubTickerProps> = ({ user, curr
     `ANALYSES REMAINING: ${analysesCount}`,
     `ACTIVE BASE: ${currency}`,
     `FX FEED (USD/OMR/AED/GBP)`,
-    `SOVEREIGN ARBITRAGE TERMINAL`,
-    `WORLD BANK / FRED / DLD BENCHMARKS`,
+    `BENCHMARK - ${BENCHMARK_SOURCE_DATE.toUpperCase()}`,
+    `PUBLIC MARKET REPORTS / NUMBEO / GLOBAL PROPERTY GUIDE`,
     `30-DAY ENCRYPTED LICENSING`,
   ];
 
