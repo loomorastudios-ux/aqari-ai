@@ -83,12 +83,19 @@ import {
   type BenchmarkComparisonResult,
   type CityBenchmarkComparisonResult,
 } from '../lib/marketBenchmarks.js';
-import { PRICING_CONFIG } from '../lib/plans.js';
+import {
+  PRICING_CONFIG,
+  THREE_SIXTY_DAYS_MS,
+  BillingPeriod,
+  normalizeBillingPeriod,
+  getBillingPlanTerms,
+} from '../lib/plans.js';
 import {
   getServerPrices,
   resolvePaddleEnv,
   parseAllowlistedCheckoutPlan,
   parseAllowlistedCreditPack,
+  parseStrictBillingPeriod,
   verifyPaddleWebhookSignature,
   validatePaddleServerCredentials,
   createPaddleServerTransaction,
@@ -97,6 +104,8 @@ import {
   getPaddleKeyPrefixType,
   classifyPaddleApiKeyHealthType,
   isSandboxPriceIdValue,
+  isPlaceholderPriceId,
+  isValidPaddlePriceId,
 } from '../lib/paddle.js';
 import {
   calculateUnderwriting,
@@ -134,9 +143,33 @@ const PLANS = {
   ENTERPRISE: { price: PRICING_CONFIG.institutional.price, analyses: PRICING_CONFIG.institutional.analyses, name: 'ENTERPRISE' },
 } as const;
 
-function planFromAmount(amount: any) {
+function planFromAmount(amount: any): { price: number; analyses: number; name: string; period?: BillingPeriod } | null {
   const num = Number(amount || 0);
   const rounded = Math.round(num);
+  if (
+    rounded === PRICING_CONFIG.sovereign.yearly.price * 100 ||
+    rounded === PRICING_CONFIG.sovereign.yearly.price ||
+    rounded === PRICING_CONFIG.sovereign.yearly.regularPrice * 100 ||
+    rounded === PRICING_CONFIG.sovereign.yearly.regularPrice
+  ) {
+    return { price: PRICING_CONFIG.sovereign.yearly.price, analyses: PRICING_CONFIG.sovereign.yearly.analyses, name: 'SOVEREIGN', period: 'yearly' };
+  }
+  if (
+    rounded === PRICING_CONFIG.professional.yearly.price * 100 ||
+    rounded === PRICING_CONFIG.professional.yearly.price ||
+    rounded === PRICING_CONFIG.professional.yearly.regularPrice * 100 ||
+    rounded === PRICING_CONFIG.professional.yearly.regularPrice
+  ) {
+    return { price: PRICING_CONFIG.professional.yearly.price, analyses: PRICING_CONFIG.professional.yearly.analyses, name: 'PROFESSIONAL', period: 'yearly' };
+  }
+  if (
+    rounded === PRICING_CONFIG.starter.yearly.price * 100 ||
+    rounded === PRICING_CONFIG.starter.yearly.price ||
+    rounded === PRICING_CONFIG.starter.yearly.regularPrice * 100 ||
+    rounded === PRICING_CONFIG.starter.yearly.regularPrice
+  ) {
+    return { price: PRICING_CONFIG.starter.yearly.price, analyses: PRICING_CONFIG.starter.yearly.analyses, name: 'STARTER', period: 'yearly' };
+  }
   if (
     rounded === PRICING_CONFIG.institutional.price * 100 ||
     rounded === PRICING_CONFIG.institutional.price ||
@@ -224,7 +257,13 @@ interface PlanDefinition extends PlanQuotas {
   launchPrice: number;
   priceUSD: number;
   licensingDays: number;
+  yearlyPrice?: number;
+  yearlyRegularPrice?: number;
+  yearlyAnalysesLimit?: number;
+  yearlyLicensingDays?: number;
   isContractPricing?: boolean;
+  noPublicPrice?: boolean;
+  noCheckout?: boolean;
   features: string[];
   hiddenFeatures: string[];
   capabilities: Record<GatedFeature, boolean>;
@@ -240,6 +279,11 @@ interface DynamicPlanPublic {
   activePrice: number;
   analyses?: number;
   analysesLimit: number;
+  licensingDays?: number;
+  yearlyPrice?: number;
+  yearlyRegularPrice?: number;
+  yearlyAnalysesLimit?: number;
+  yearlyLicensingDays?: number;
   saved?: number | null;
   savedLimit: number | null;
   isFairUseSaved?: boolean;
@@ -253,6 +297,8 @@ interface DynamicPlanPublic {
   monteCarloMaxCycles?: number;
   whiteLabelMode?: 'none' | 'reports' | 'full';
   isContractPricing?: boolean;
+  noPublicPrice?: boolean;
+  noCheckout?: boolean;
   features: string[];
   launchDiscountActive?: boolean;
 }
@@ -277,6 +323,7 @@ interface PricingPublicPayload {
 
 interface ComputedLicenseStatus {
   planKey: PlanKey;
+  period: BillingPeriod;
   displayName: PlanDefinition['displayName'];
   isExpired: boolean;
   daysLeft: number;
@@ -431,6 +478,10 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     monteCarloMaxCycles: 1000,
     whiteLabelMode: 'none',
     licensingDays: 30,
+    yearlyPrice: PRICING_CONFIG.starter.yearly.price,
+    yearlyRegularPrice: PRICING_CONFIG.starter.yearly.regularPrice,
+    yearlyAnalysesLimit: PRICING_CONFIG.starter.yearly.analyses,
+    yearlyLicensingDays: PRICING_CONFIG.starter.yearly.days,
     features: [
       '30 analyses / 30 days',
       'Full financial (Cap + NOI + DSCR + CoC + IRR)',
@@ -499,6 +550,10 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     monteCarloMaxCycles: 5000,
     whiteLabelMode: 'none',
     licensingDays: 30,
+    yearlyPrice: PRICING_CONFIG.professional.yearly.price,
+    yearlyRegularPrice: PRICING_CONFIG.professional.yearly.regularPrice,
+    yearlyAnalysesLimit: PRICING_CONFIG.professional.yearly.analyses,
+    yearlyLicensingDays: PRICING_CONFIG.professional.yearly.days,
     features: [
       '100 analyses / 30 days',
       'Advanced financial + Equity Waterfall',
@@ -567,6 +622,10 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     monteCarloMaxCycles: 10000,
     whiteLabelMode: 'reports',
     licensingDays: 30,
+    yearlyPrice: PRICING_CONFIG.sovereign.yearly.price,
+    yearlyRegularPrice: PRICING_CONFIG.sovereign.yearly.regularPrice,
+    yearlyAnalysesLimit: PRICING_CONFIG.sovereign.yearly.analyses,
+    yearlyLicensingDays: PRICING_CONFIG.sovereign.yearly.days,
     features: [
       '300 analyses / 30 days',
       'All financial + institutional modeling',
@@ -631,6 +690,8 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     whiteLabelMode: 'full',
     licensingDays: 30,
     isContractPricing: true,
+    noPublicPrice: true,
+    noCheckout: true,
     features: [
       'Custom analyses/month per contract',
       'Custom Image/PDF extraction limits per contract',
@@ -802,21 +863,34 @@ function formatDateDDMMYYYY(ms?: number | null): string | null {
 function evaluatePlanPurchaseRule(
   user: Partial<ServerUserRecord> | null | undefined,
   targetPlan: PlanKey,
-  now = Date.now()
+  now = Date.now(),
+  targetPeriod: BillingPeriod = 'monthly'
 ): {
   allowed: boolean;
   code?: 'SAME_PLAN_ACTIVE';
   error?: string;
   isSwitch: boolean;
   previousPlan: PlanKey;
+  previousPeriod: BillingPeriod;
   untilDate?: string | null;
 } {
   if (!user || !user.plan) {
-    return { allowed: true, isSwitch: false, previousPlan: 'free' };
+    return { allowed: true, isSwitch: false, previousPlan: 'free', previousPeriod: 'monthly' };
   }
   const currentPlan = normalizePlanKey(user.plan);
+  const currentPeriod: BillingPeriod =
+    currentPlan === 'free'
+      ? 'monthly'
+      : user.billing_period
+      ? normalizeBillingPeriod(user.billing_period)
+      : typeof user.license_start === 'number' &&
+        typeof user.license_end === 'number' &&
+        user.license_end - user.license_start >= 180 * 24 * 60 * 60 * 1000
+      ? 'yearly'
+      : 'monthly';
+
   if (currentPlan === 'free' || user.cancel_status === 'refunded' || user.admin_locked) {
-    return { allowed: true, isSwitch: false, previousPlan: currentPlan };
+    return { allowed: true, isSwitch: false, previousPlan: currentPlan, previousPeriod: currentPeriod };
   }
   const contractEndParsed =
     currentPlan === 'institutional' && user.contract_end_date
@@ -830,17 +904,34 @@ function evaluatePlanPurchaseRule(
       : null;
   const isCurrentlyActive = Boolean(effectiveEnd !== null && now < effectiveEnd);
   if (!isCurrentlyActive) {
-    return { allowed: true, isSwitch: false, previousPlan: currentPlan };
+    return { allowed: true, isSwitch: false, previousPlan: currentPlan, previousPeriod: currentPeriod };
   }
   if (currentPlan === targetPlan) {
+    // Allow Monthly -> Yearly upgrade of the SAME tier; block same-period re-buy & Yearly -> Monthly
+    if (currentPeriod === 'monthly' && targetPeriod === 'yearly') {
+      return {
+        allowed: true,
+        isSwitch: true,
+        previousPlan: currentPlan,
+        previousPeriod: currentPeriod,
+        untilDate: formatDateMMDDYYYY(effectiveEnd),
+      };
+    }
     const untilDate = formatDateMMDDYYYY(effectiveEnd) || 'expiry';
     const shortPlan = getShortPlanName(currentPlan);
+    const errorMsg =
+      currentPeriod === 'yearly' && targetPeriod === 'monthly'
+        ? `You already own ${shortPlan} (Yearly) until ${untilDate}. Downgrading to monthly is blocked until expiry.`
+        : currentPeriod === 'yearly'
+        ? `You already own ${shortPlan} (Yearly) until ${untilDate}. You can buy a different tier to switch, or wait until expiry.`
+        : `You already own ${shortPlan} until ${untilDate}. You can buy a different plan to switch, or wait until expiry.`;
     return {
       allowed: false,
       code: 'SAME_PLAN_ACTIVE',
-      error: `You already own ${shortPlan} until ${untilDate}. You can buy a different plan to switch, or wait until expiry.`,
+      error: errorMsg,
       isSwitch: false,
       previousPlan: currentPlan,
+      previousPeriod: currentPeriod,
       untilDate,
     };
   }
@@ -848,12 +939,14 @@ function evaluatePlanPurchaseRule(
     allowed: true,
     isSwitch: true,
     previousPlan: currentPlan,
+    previousPeriod: currentPeriod,
     untilDate: formatDateMMDDYYYY(effectiveEnd),
   };
 }
 
 function computeLicenseStatus(params: {
   plan?: string | null;
+  period?: BillingPeriod | string | null;
   licenseStart?: number | null;
   licenseEnd?: number | null;
   analysesUsed?: number;
@@ -869,21 +962,44 @@ function computeLicenseStatus(params: {
   const hasEnd = Boolean(!isFreePlan && params.licenseEnd);
   const isExpired = Boolean(hasEnd && params.licenseEnd! <= now);
 
+  let resolvedPeriod: BillingPeriod = 'monthly';
+  if (!isFreePlan) {
+    if (params.period) {
+      resolvedPeriod = normalizeBillingPeriod(params.period);
+    } else if (
+      params.licenseStart &&
+      params.licenseEnd &&
+      params.licenseEnd - params.licenseStart >= 180 * 24 * 60 * 60 * 1000
+    ) {
+      resolvedPeriod = 'yearly';
+    }
+  }
+
   const effectivePlanKey: PlanKey = rawPlanKey;
   const planCfg = PLAN_DEFINITIONS[effectivePlanKey];
   const isEnterprise = effectivePlanKey === 'institutional';
+  const daysTotal = isFreePlan
+    ? 0
+    : resolvedPeriod === 'yearly'
+    ? planCfg.yearlyLicensingDays ?? 360
+    : planCfg.licensingDays ?? 30;
+  const periodBaseAnalyses =
+    resolvedPeriod === 'yearly' && typeof planCfg.yearlyAnalysesLimit === 'number'
+      ? planCfg.yearlyAnalysesLimit
+      : planCfg.analysesLimit;
+
   const effectiveAnalysesLimit =
     typeof params.analysesLimitOverride === 'number' &&
     (isEnterprise ? params.analysesLimitOverride >= 0 : params.analysesLimitOverride > 0)
       ? params.analysesLimitOverride
-      : planCfg.analysesLimit;
+      : periodBaseAnalyses;
   const effectiveSavedLimit =
     typeof params.savedLimitOverride === 'number' ? params.savedLimitOverride : planCfg.savedLimit;
 
   const isUnlimitedAnalyses = !Number.isFinite(effectiveAnalysesLimit);
   const isUnlimitedSaved = !Number.isFinite(effectiveSavedLimit);
 
-  let daysLeft = isFreePlan ? 0 : 30;
+  let daysLeft = isFreePlan ? 0 : daysTotal;
   if (isFreePlan) {
     daysLeft = 0;
   } else if (isExpired) {
@@ -916,7 +1032,7 @@ function computeLicenseStatus(params: {
     : isExpired
     ? 0
     : params.licenseEnd
-    ? Math.min(100, Math.max(0, Math.round((daysLeft / 30) * 100)))
+    ? Math.min(100, Math.max(0, Math.round((daysLeft / Math.max(1, daysTotal)) * 100)))
     : isUnlimitedAnalyses
     ? 100
     : effectiveAnalysesLimit > 0
@@ -927,15 +1043,16 @@ function computeLicenseStatus(params: {
   const sidebarText = isFreePlan
     ? `FREE PLAN (NO TIME EXPIRY) - ${leftStr}`
     : isExpired
-    ? `30-DAY LICENSE - ${planCfg.displayName} - EXPIRED - ${leftStr}`
-    : `30-DAY LICENSE - ${planCfg.displayName} - ${daysLeft} days left - ${leftStr}`;
+    ? `${daysTotal}-DAY LICENSE - ${planCfg.displayName} - EXPIRED - ${leftStr}`
+    : `${daysTotal}-DAY LICENSE - ${planCfg.displayName} - ${daysLeft} days left - ${leftStr}`;
 
   return {
     planKey: effectivePlanKey,
+    period: resolvedPeriod,
     displayName: planCfg.displayName,
     isExpired,
     daysLeft,
-    daysTotal: isFreePlan ? 0 : 30,
+    daysTotal,
     analysesLimit: effectiveAnalysesLimit,
     analysesUsed,
     analysesLeft,
@@ -1156,6 +1273,7 @@ function getSessionSecret(): string {
 interface SignedEntitlementPayload {
   email: string;
   plan: PlanKey;
+  period?: BillingPeriod;
   orderId: string;
   licenseStart: number;
   licenseEnd: number;
@@ -1257,12 +1375,13 @@ function getEntitlementFromReq(req: any): SignedEntitlementPayload | null {
 function setEntitlementCookie(res: any, data: Omit<SignedEntitlementPayload, 'exp'>): string {
   const token = signEntitlementToken(data);
   const isProd = getEnv('NODE_ENV') === 'production' || getEnv('VERCEL_ENV') === 'production';
+  const maxAgeSec = data.period === 'yearly' ? 360 * 24 * 60 * 60 : 30 * 24 * 60 * 60;
   const flags = [
     `${ENTITLEMENT_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
-    `Max-Age=${30 * 24 * 60 * 60}`,
+    `Max-Age=${maxAgeSec}`,
     ...(isProd ? ['Secure'] : []),
   ];
   appendSetCookieHeader(res, flags.join('; '));
@@ -1465,8 +1584,10 @@ interface ServerUserRecord {
   email: string;
   name: string;
   plan: PlanKey;
+  billing_period?: BillingPeriod;
   license_start: number | null;
   license_end: number | null;
+  expiry_date?: string | null;
   analyses_used: number;
   analyses_left: number;
   analyses_total: number;
@@ -1559,6 +1680,7 @@ interface UsedOrderRecord {
   payment_email: string;
   plan: PlanKey;
   plan_display: 'STARTER' | 'PROFESSIONAL' | 'SOVEREIGN' | 'ENTERPRISE' | string;
+  period?: BillingPeriod;
   purchase_type?: 'plan' | 'credit_pack';
   pack_id?: string;
   credits?: number;
@@ -1581,6 +1703,11 @@ interface StoredPlanConfig {
   originalPrice: number;
   launchPrice: number;
   analysesLimit: number;
+  licensingDays?: number;
+  yearlyPrice?: number;
+  yearlyRegularPrice?: number;
+  yearlyAnalysesLimit?: number;
+  yearlyLicensingDays?: number;
   savedLimit: number | null;
   isFairUseSaved?: boolean;
   imagePdfLimit?: number;
@@ -1593,6 +1720,8 @@ interface StoredPlanConfig {
   monteCarloMaxCycles?: number;
   whiteLabelMode?: 'none' | 'reports' | 'full';
   isContractPricing?: boolean;
+  noPublicPrice?: boolean;
+  noCheckout?: boolean;
   features: string[];
 }
 
@@ -1608,6 +1737,7 @@ interface StoredPricingConfig {
 interface PendingCheckoutEntry {
   email: string;
   plan: PlanKey;
+  period?: BillingPeriod;
   amountUSD: number;
   isLaunchPrice: boolean;
   testMode: boolean;
@@ -1642,6 +1772,11 @@ function buildStoredPlanEntry(k: PlanKey): StoredPlanConfig {
     originalPrice: def.originalPrice,
     launchPrice: def.launchPrice,
     analysesLimit: def.analysesLimit,
+    licensingDays: def.licensingDays,
+    yearlyPrice: def.yearlyPrice,
+    yearlyRegularPrice: def.yearlyRegularPrice,
+    yearlyAnalysesLimit: def.yearlyAnalysesLimit,
+    yearlyLicensingDays: def.yearlyLicensingDays,
     savedLimit: def.savedLimit,
     isFairUseSaved: def.isFairUseSaved,
     imagePdfLimit: def.imagePdfLimit,
@@ -1654,6 +1789,8 @@ function buildStoredPlanEntry(k: PlanKey): StoredPlanConfig {
     monteCarloMaxCycles: def.monteCarloMaxCycles,
     whiteLabelMode: def.whiteLabelMode,
     isContractPricing: Boolean(def.isContractPricing),
+    noPublicPrice: Boolean(def.noPublicPrice),
+    noCheckout: Boolean(def.noCheckout),
     features: [...def.features],
   };
 }
@@ -1706,6 +1843,7 @@ function resolveEffectiveQuotas(user: Partial<ServerUserRecord> & { plan?: PlanK
   const expiredFromPlan = expiredFromRaw && expiredFromRaw !== 'free' && planKey === 'free' ? expiredFromRaw : null;
   const planCfg = PLAN_DEFINITIONS[planKey];
   const isTrueFree = planKey === 'free' && !expiredFromPlan;
+  const rawLicenseStart = typeof user?.license_start === 'number' && Number.isFinite(user.license_start) ? user.license_start : null;
   const rawLicenseEnd = typeof user?.license_end === 'number' && Number.isFinite(user.license_end) ? user.license_end : null;
   const contractEndDate = normalizeIsoDateOrNull(user?.contract_end_date);
   const parsedEnd = contractEndDate ? Date.parse(contractEndDate) : NaN;
@@ -1716,15 +1854,24 @@ function resolveEffectiveQuotas(user: Partial<ServerUserRecord> & { plan?: PlanK
     ? contractEndMs
     : rawLicenseEnd;
   const packageExpired = Boolean(!isTrueFree && effectiveEndMs !== null && now >= effectiveEndMs);
+  const resolvedPeriod: BillingPeriod = isTrueFree
+    ? 'monthly'
+    : user?.billing_period
+    ? normalizeBillingPeriod(user.billing_period)
+    : rawLicenseStart !== null && rawLicenseEnd !== null && rawLicenseEnd - rawLicenseStart >= 180 * 24 * 60 * 60 * 1000
+    ? 'yearly'
+    : 'monthly';
 
   if (planKey !== 'institutional') {
     const freeDef = PLAN_DEFINITIONS.free;
+    const periodAnalysesLimit = getBillingPlanTerms(planKey, resolvedPeriod).analyses;
     return {
       planKey,
+      period: resolvedPeriod,
       displayName: planCfg.displayName,
       isEnterprise: false,
       packageExpired,
-      analysesLimit: packageExpired ? 0 : planCfg.analysesLimit,
+      analysesLimit: packageExpired ? 0 : periodAnalysesLimit,
       imagePdfLimit: packageExpired ? freeDef.imagePdfLimit : planCfg.imagePdfLimit,
       aiListingLimit: packageExpired ? freeDef.aiListingLimit : planCfg.aiListingLimit,
       investmentPdfLimit: packageExpired ? 0 : planCfg.investmentPdfLimit,
@@ -1755,6 +1902,7 @@ function resolveEffectiveQuotas(user: Partial<ServerUserRecord> & { plan?: PlanK
   const freeDef = PLAN_DEFINITIONS.free;
   return {
     planKey,
+    period: resolvedPeriod,
     displayName: planCfg.displayName,
     isEnterprise: true,
     packageExpired,
@@ -1799,7 +1947,28 @@ function hydrateUserRecord(raw: any, email: string): ServerUserRecord {
   const whiteLabelEnabled = Boolean(raw?.white_label_enabled);
   const customApiEnabled = Boolean(raw?.custom_api_enabled);
 
-  const basePlanAnalyses = plan === 'institutional' ? (customAnalysesLimit ?? 0) : planCfg.analysesLimit;
+  const licenseStartVal =
+    typeof raw?.license_start === 'number' && Number.isFinite(raw.license_start)
+      ? raw.license_start
+      : now;
+
+  let billingPeriod: BillingPeriod = 'monthly';
+  if (!isFreePlan) {
+    if (raw?.billing_period) {
+      billingPeriod = normalizeBillingPeriod(raw.billing_period);
+    } else if (
+      typeof raw?.license_end === 'number' &&
+      Number.isFinite(raw.license_end) &&
+      raw.license_end - licenseStartVal >= 180 * 24 * 60 * 60 * 1000
+    ) {
+      billingPeriod = 'yearly';
+    }
+  }
+
+  const basePlanAnalyses =
+    plan === 'institutional'
+      ? customAnalysesLimit ?? 0
+      : getBillingPlanTerms(plan, billingPeriod).analyses;
   const analysesTotal =
     plan === 'institutional'
       ? Math.max(0, Number(raw?.analyses_total ?? basePlanAnalyses + extraCredits))
@@ -1824,14 +1993,10 @@ function hydrateUserRecord(raw: any, email: string): ServerUserRecord {
       : defaultSavedCap;
   const savedCount = savedList.length > 0 ? savedList.length : Math.max(0, Number(raw?.saved_count ?? 0));
 
-  const licenseStartVal =
-    typeof raw?.license_start === 'number' && Number.isFinite(raw.license_start)
-      ? raw.license_start
-      : now;
   const licenseEndVal =
     typeof raw?.license_end === 'number' && Number.isFinite(raw.license_end)
       ? raw.license_end
-      : licenseStartVal + THIRTY_DAYS_MS;
+      : licenseStartVal + (billingPeriod === 'yearly' ? THREE_SIXTY_DAYS_MS : THIRTY_DAYS_MS);
 
   const expiredFromPlanRaw = raw?.expired_from_plan ? normalizePlanKey(raw.expired_from_plan) : null;
   const expiredFromPlan = expiredFromPlanRaw && expiredFromPlanRaw !== 'free' && isFreePlan ? expiredFromPlanRaw : null;
@@ -1860,9 +2025,14 @@ function hydrateUserRecord(raw: any, email: string): ServerUserRecord {
     email,
     name: raw?.name || email.split('@')[0],
     plan,
+    billing_period: billingPeriod,
     expired_from_plan: expiredFromPlan,
     license_start: licenseStartVal,
     license_end: licenseEndVal,
+    expiry_date:
+      isFreePlan || !effectiveEnd || !Number.isFinite(effectiveEnd)
+        ? null
+        : new Date(effectiveEnd).toISOString(),
     analyses_used: analysesUsed,
     analyses_left: packageExpired ? extraCredits : hydratedStatus === 'active' ? Math.max(analysesLeft, extraCredits > 0 && analysesUsed === 0 && rawLeftNum === undefined ? analysesTotal : analysesLeft) : extraCredits,
     analyses_total: analysesTotal,
@@ -1981,6 +2151,20 @@ function hydratePricingConfig(raw: any): StoredPricingConfig {
           : def.plans[k].originalPrice,
         launchPrice: normalizedLaunchPrice,
         analysesLimit,
+        yearlyPrice: Number.isFinite(Number(r.yearlyPrice))
+          ? Number(r.yearlyPrice)
+          : def.plans[k].yearlyPrice,
+        yearlyRegularPrice: Number.isFinite(Number(r.yearlyRegularPrice))
+          ? Number(r.yearlyRegularPrice)
+          : def.plans[k].yearlyRegularPrice,
+        yearlyAnalysesLimit:
+          Number.isFinite(Number(r.yearlyAnalysesLimit)) && Number(r.yearlyAnalysesLimit) > 0
+            ? Number(r.yearlyAnalysesLimit)
+            : def.plans[k].yearlyAnalysesLimit,
+        yearlyLicensingDays:
+          Number.isFinite(Number(r.yearlyLicensingDays)) && Number(r.yearlyLicensingDays) > 0
+            ? Number(r.yearlyLicensingDays)
+            : def.plans[k].yearlyLicensingDays,
         features: rawFeatures.length > 0 ? rawFeatures : def.plans[k].features,
       };
     }
@@ -2033,6 +2217,11 @@ async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
       activePrice: k === 'free' ? 0 : cfg.launchDiscountActive ? p.launchPrice : p.originalPrice,
       analyses: p.analysesLimit,
       analysesLimit: p.analysesLimit,
+      licensingDays: p.licensingDays ?? def.licensingDays,
+      yearlyPrice: p.yearlyPrice ?? def.yearlyPrice,
+      yearlyRegularPrice: p.yearlyRegularPrice ?? def.yearlyRegularPrice,
+      yearlyAnalysesLimit: p.yearlyAnalysesLimit ?? def.yearlyAnalysesLimit,
+      yearlyLicensingDays: p.yearlyLicensingDays ?? def.yearlyLicensingDays,
       saved: p.savedLimit,
       savedLimit: p.savedLimit,
       isFairUseSaved: p.isFairUseSaved ?? def.isFairUseSaved,
@@ -2046,14 +2235,14 @@ async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
       monteCarloMaxCycles: p.monteCarloMaxCycles ?? def.monteCarloMaxCycles,
       whiteLabelMode: p.whiteLabelMode ?? def.whiteLabelMode,
       isContractPricing: p.isContractPricing ?? Boolean(def.isContractPricing),
+      noPublicPrice: p.noPublicPrice ?? Boolean(def.noPublicPrice),
+      noCheckout: p.noCheckout ?? Boolean(def.noCheckout),
       features: [...p.features],
       launchDiscountActive: cfg.launchDiscountActive,
     };
     plansMap[k] = entry;
     plansList.push(entry);
   }
-  const envInfo = resolvePaddleEnv();
-  const serverCatalog = getServerPrices(envInfo.isSandbox);
   return {
     success: true,
     schemaVersion: PRICING_SCHEMA_VERSION,
@@ -2108,7 +2297,7 @@ function evaluateLockState(
       ? PLAN_DEFINITIONS.free.analysesLimit
       : quotas.isEnterprise
       ? parseOptionalPositiveInt(user.custom_analyses_limit) ?? 0
-      : PLAN_DEFINITIONS[planKey].analysesLimit;
+      : getBillingPlanTerms(planKey, quotas.period).analyses;
   const totalFallback = Math.max(0, rawBaseLimit + creditsBalance);
   const rawLeft =
     typeof user.analyses_left === 'number' && Number.isFinite(user.analyses_left)
@@ -2462,11 +2651,15 @@ async function updateServerUser(
   const quotas = resolveEffectiveQuotas(merged as ServerUserRecord);
   const planCfg = PLAN_DEFINITIONS[planKey];
   const extraCredits = Math.max(0, Number(merged.extra_credits || 0));
-  const basePlanAnalyses = quotas.isEnterprise ? (quotas.analysesLimit ?? 0) : planCfg.analysesLimit;
+  const basePlanAnalyses = quotas.isEnterprise
+    ? quotas.analysesLimit ?? 0
+    : getBillingPlanTerms(planKey, quotas.period).analyses;
   const analyses_total =
     typeof patch.analyses_total === 'number' && patch.analyses_total >= 0
       ? patch.analyses_total
-      : planKey === existing.plan && existing.analyses_total > 0
+      : planKey === existing.plan &&
+        (existing.billing_period || 'monthly') === quotas.period &&
+        existing.analyses_total > 0
       ? existing.analyses_total
       : basePlanAnalyses + extraCredits;
   const analyses_used =
@@ -2488,9 +2681,20 @@ async function updateServerUser(
       ? merged.saved_analyses.length
       : Math.max(0, merged.saved_count ?? 0);
 
+  const effectiveExpMs =
+    planKey === 'free'
+      ? null
+      : quotas.isEnterprise && quotas.contractEndMs !== null
+      ? quotas.contractEndMs
+      : merged.license_end;
   const nextDraft: ServerUserRecord = {
     ...merged,
     plan: planKey,
+    billing_period: quotas.period,
+    expiry_date:
+      planKey === 'free' || !effectiveExpMs || !Number.isFinite(effectiveExpMs)
+        ? null
+        : new Date(effectiveExpMs).toISOString(),
     analyses_total,
     analyses_used,
     analyses_left,
@@ -2538,6 +2742,7 @@ async function activatePaidPlanOnServer(params: {
   email: string;
   name?: string;
   plan: PlanKey;
+  period?: BillingPeriod;
   paymentTimestamp?: number;
   orderId?: string;
   amountUSD?: number;
@@ -2550,13 +2755,20 @@ async function activatePaidPlanOnServer(params: {
   paymentIntentId?: string | null;
 }): Promise<ServerUserRecord> {
   const now = params.paymentTimestamp || Date.now();
+  const resolvedPeriod: BillingPeriod =
+    params.plan === 'free' || params.plan === 'institutional'
+      ? 'monthly'
+      : normalizeBillingPeriod(params.period ?? 'monthly');
+  const durationMs = resolvedPeriod === 'yearly' ? THREE_SIXTY_DAYS_MS : THIRTY_DAYS_MS;
   const licenseStart = now;
-  const licenseEnd = now + THIRTY_DAYS_MS;
+  const licenseEnd = now + durationMs;
   const existing = await getOrCreateServerUser(params.email, { name: params.name });
   const pricing = await getPricingPublicPayload();
   const dynamicPlan = pricing.plansMap?.[params.plan];
   const planCfg = PLAN_DEFINITIONS[params.plan];
-  const amount = params.amountUSD ?? (params.plan === 'free' ? 0 : dynamicPlan?.activePrice ?? planCfg.launchPrice);
+  const periodTerms = getBillingPlanTerms(params.plan, resolvedPeriod, pricing);
+  const amount =
+    params.amountUSD ?? (params.plan === 'free' ? 0 : periodTerms.price ?? dynamicPlan?.activePrice ?? planCfg.launchPrice);
   const orderId = params.paymentIntentId || params.orderId || `pi_${now}`;
   const iso = new Date(now).toISOString();
 
@@ -2564,7 +2776,7 @@ async function activatePaidPlanOnServer(params: {
     typeof params.lockedLaunchPrice === 'number'
       ? params.lockedLaunchPrice
       : pricing.launchDiscountActive && params.plan !== 'free'
-      ? dynamicPlan?.launchPrice ?? amount
+      ? periodTerms.price ?? dynamicPlan?.launchPrice ?? amount
       : existing.locked_launch_price;
 
   const alreadyRecorded = existing.payments.some(
@@ -2593,6 +2805,7 @@ async function activatePaidPlanOnServer(params: {
           timestamp: iso,
           order_id: orderId,
           plan: params.plan,
+          period: resolvedPeriod,
           amount,
           currency: params.currency || 'USD',
           test_mode: Boolean(params.testMode),
@@ -2602,21 +2815,28 @@ async function activatePaidPlanOnServer(params: {
       ];
 
   const previousPlan = normalizePlanKey(existing.plan);
+  const previousPeriod: BillingPeriod =
+    previousPlan === 'free'
+      ? 'monthly'
+      : normalizeBillingPeriod(existing.billing_period ?? 'monthly');
   const previousEndMs =
     previousPlan === 'institutional' && existing.contract_end_date
       ? Date.parse(existing.contract_end_date)
       : existing.license_end ?? 0;
-  const wasActiveDifferentPlan = Boolean(
+  const wasActiveSwitch = Boolean(
     previousPlan !== 'free' &&
-      previousPlan !== params.plan &&
+      (previousPlan !== params.plan || previousPeriod !== resolvedPeriod) &&
       previousEndMs &&
       Number.isFinite(previousEndMs) &&
       now < previousEndMs &&
       existing.cancel_status !== 'refunded'
   );
-  const switchTimelineMsg = wasActiveDifferentPlan
-    ? `Switched to ${getShortPlanName(params.plan)}. ${getShortPlanName(previousPlan)} features closed. - Payment #${orderId} (${params.testMode ? 'TEST' : 'LIVE'})`
-    : `Activated ${planCfg.displayName} $${amount} - Payment #${orderId} (${
+  const periodLabel = resolvedPeriod === 'yearly' ? 'Yearly (360d)' : 'Monthly (30d)';
+  const switchTimelineMsg = wasActiveSwitch
+    ? previousPlan === params.plan
+      ? `Upgraded ${getShortPlanName(params.plan)} to ${periodLabel}. - Payment #${orderId} (${params.testMode ? 'TEST' : 'LIVE'})`
+      : `Switched to ${getShortPlanName(params.plan)} (${periodLabel}). ${getShortPlanName(previousPlan)} features closed. - Payment #${orderId} (${params.testMode ? 'TEST' : 'LIVE'})`
+    : `Activated ${planCfg.displayName} ${periodLabel} $${amount} - Payment #${orderId} (${
         params.testMode ? 'TEST' : 'LIVE'
       })${resolvedLockedLaunch ? ` - Locked Launch Price $${resolvedLockedLaunch}` : ''}`;
 
@@ -2637,7 +2857,7 @@ async function activatePaidPlanOnServer(params: {
   const baseLimit =
     params.plan === 'institutional'
       ? Math.max(0, Number(existing.custom_analyses_limit || 0))
-      : planCfg.analysesLimit;
+      : periodTerms.analyses;
   const baseSaved =
     params.plan === 'institutional'
       ? Math.max(0, Number(existing.custom_portfolio_limit || 0))
@@ -2653,6 +2873,7 @@ async function activatePaidPlanOnServer(params: {
     {
       name: params.name || existing.name,
       plan: params.plan,
+      billing_period: resolvedPeriod,
       expired_from_plan: null,
       status: 'active',
       license_start: licenseStart,
@@ -3107,6 +3328,8 @@ async function computeServerLicenseStatus(
       : quotas.analysesLimit ?? 0
     : typeof user.analyses_total === 'number' && user.analyses_total > 0
     ? user.analyses_total
+    : quotas.period === 'yearly'
+    ? dynamicPlan?.yearlyAnalysesLimit ?? getBillingPlanTerms(planKey, 'yearly').analyses
     : dynamicPlan?.analysesLimit;
   const effectiveEnd =
     planKey === 'free'
@@ -3116,6 +3339,7 @@ async function computeServerLicenseStatus(
       : user.license_end;
   return computeLicenseStatus({
     plan: user.plan,
+    period: quotas.period,
     licenseStart: user.license_start,
     licenseEnd: effectiveEnd,
     analysesUsed: user.analyses_used,
@@ -3367,13 +3591,15 @@ async function recordPendingCheckout(entry: PendingCheckoutEntry): Promise<void>
 function mapAmountOrPlanToOrderTier(
   amountOrCents: number,
   fallbackPlan?: PlanKey,
-  meta?: { productName?: string; variantId?: string; productId?: string; rawAmountCents?: number }
+  meta?: { productName?: string; variantId?: string; productId?: string; rawAmountCents?: number; period?: BillingPeriod }
 ): {
   plan: PlanKey;
+  period: BillingPeriod;
   planDisplay: 'STARTER' | 'PROFESSIONAL' | 'SOVEREIGN' | 'ENTERPRISE';
   analyses: number;
 } {
   let plan: PlanKey | null = null;
+  let period: BillingPeriod = meta?.period ? normalizeBillingPeriod(meta.period) : 'monthly';
 
   const variantId = String(meta?.variantId || '').trim();
   const productId = String(meta?.productId || '').trim();
@@ -3388,6 +3614,19 @@ function mapAmountOrPlanToOrderTier(
     else if (getEnv('PAYMENT_SOVEREIGN_PRODUCT_ID') && productId === getEnv('PAYMENT_SOVEREIGN_PRODUCT_ID')) plan = 'enterprise';
   }
 
+  if (!meta?.period && meta?.productName) {
+    const lowerName = meta.productName.toLowerCase();
+    if (lowerName.includes('yearly') || lowerName.includes('annual') || lowerName.includes('360')) {
+      period = 'yearly';
+    }
+  }
+
+  const fromCents = meta?.rawAmountCents ? planFromAmount(meta.rawAmountCents) : null;
+  const fromAmt = fromCents || planFromAmount(amountOrCents);
+  if (!meta?.period && fromAmt?.period === 'yearly') {
+    period = 'yearly';
+  }
+
   if (!plan && meta?.productName) {
     const s = meta.productName.toLowerCase();
     if (s.includes('enterprise') || s.includes('institutional')) plan = 'institutional';
@@ -3396,13 +3635,11 @@ function mapAmountOrPlanToOrderTier(
     else if (s.includes('starter')) plan = 'starter';
   }
 
-  if (!plan) {
-    const fromCents = meta?.rawAmountCents ? planFromAmount(meta.rawAmountCents) : null;
-    const fromAmt = fromCents || planFromAmount(amountOrCents);
-    if (fromAmt?.name === 'ENTERPRISE') plan = 'institutional';
-    else if (fromAmt?.name === 'SOVEREIGN') plan = 'enterprise';
-    else if (fromAmt?.name === 'STARTER') plan = 'starter';
-    else if (fromAmt?.name === 'PROFESSIONAL') plan = 'pro';
+  if (!plan && fromAmt) {
+    if (fromAmt.name === 'ENTERPRISE') plan = 'institutional';
+    else if (fromAmt.name === 'SOVEREIGN') plan = 'enterprise';
+    else if (fromAmt.name === 'STARTER') plan = 'starter';
+    else if (fromAmt.name === 'PROFESSIONAL') plan = 'pro';
   }
 
   if (!plan) {
@@ -3410,11 +3647,17 @@ function mapAmountOrPlanToOrderTier(
   }
 
   if (plan === 'starter') {
-    return { plan: 'starter', planDisplay: PLANS.STARTER.name, analyses: PLANS.STARTER.analyses };
+    return {
+      plan: 'starter',
+      period,
+      planDisplay: PLANS.STARTER.name,
+      analyses: getBillingPlanTerms('starter', period).analyses,
+    };
   }
   if (plan === 'institutional') {
     return {
       plan: 'institutional',
+      period: 'monthly',
       planDisplay: PLANS.ENTERPRISE.name,
       analyses: PLANS.ENTERPRISE.analyses,
     };
@@ -3422,14 +3665,16 @@ function mapAmountOrPlanToOrderTier(
   if (plan === 'enterprise') {
     return {
       plan: 'enterprise',
+      period,
       planDisplay: PLANS.SOVEREIGN.name,
-      analyses: PLANS.SOVEREIGN.analyses,
+      analyses: getBillingPlanTerms('enterprise', period).analyses,
     };
   }
   return {
     plan: 'pro',
+    period,
     planDisplay: PLANS.PROFESSIONAL.name,
-    analyses: PLANS.PROFESSIONAL.analyses,
+    analyses: getBillingPlanTerms('pro', period).analyses,
   };
 }
 
@@ -4622,6 +4867,9 @@ function resolvePaddleConfiguredPrices(isSandbox: boolean) {
     pro: catalog.plans.pro.priceId,
     sovereign: catalog.plans.enterprise.priceId,
     enterprise: catalog.plans.institutional.priceId,
+    starterYearly: catalog.yearlyPlans.starter.priceId,
+    proYearly: catalog.yearlyPlans.pro.priceId,
+    sovereignYearly: catalog.yearlyPlans.enterprise.priceId,
     credit25: catalog.packs.pack_25.priceId,
     credit100: catalog.packs.pack_100.priceId,
     credit500: catalog.packs.pack_500.priceId,
@@ -5890,24 +6138,34 @@ export default async function handler(req: any, res: any) {
           });
         }
 
+        const targetPeriod = parseStrictBillingPeriod(parsedBody?.period);
+        if (targetPeriod === null) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid billing period. Allowed periods: monthly, yearly.',
+          });
+        }
+        const maxDaysAllowed = targetPeriod === 'yearly' ? 360 : 30;
+        const durationMs = targetPeriod === 'yearly' ? THREE_SIXTY_DAYS_MS : THIRTY_DAYS_MS;
+
         const requestedDays =
           parsedBody?.expiryDays !== undefined
             ? Number(parsedBody.expiryDays)
             : parsedBody?.days !== undefined
             ? Number(parsedBody.days)
             : null;
-        if (requestedDays !== null && (!Number.isFinite(requestedDays) || requestedDays <= 0 || requestedDays > 30)) {
+        if (requestedDays !== null && (!Number.isFinite(requestedDays) || requestedDays <= 0 || requestedDays > maxDaysAllowed)) {
           return res.status(400).json({
             success: false,
-            error: 'Custom expiry cannot exceed 30 days.',
+            error: `Custom expiry cannot exceed ${maxDaysAllowed} days.`,
           });
         }
         if (parsedBody?.planExpiresAt || parsedBody?.expiresAt) {
           const customExp = Date.parse(String(parsedBody.planExpiresAt || parsedBody.expiresAt));
-          if (!Number.isFinite(customExp) || customExp > Date.now() + THIRTY_DAYS_MS + 60_000) {
+          if (!Number.isFinite(customExp) || customExp > Date.now() + durationMs + 60_000) {
             return res.status(400).json({
               success: false,
-              error: 'Custom expiry cannot exceed 30 days.',
+              error: `Custom expiry cannot exceed ${maxDaysAllowed} days.`,
             });
           }
         }
@@ -5921,19 +6179,21 @@ export default async function handler(req: any, res: any) {
         }
 
         const now = Date.now();
-        const planLimit = PLAN_DEFINITIONS[targetPlan].analysesLimit;
+        const planLimit = getBillingPlanTerms(targetPlan, targetPeriod).analyses;
         const extraCredits = Math.max(0, Number(existingUser.extra_credits || 0));
         const { user: activated } = await updatePlanInStore({
           emailOrUserId: targetEmail,
           newPlan: targetPlan,
+          period: targetPeriod,
           reason,
           adminEmail: adminAuth.user.email,
           licenseStart: now,
-          licenseEnd: now + THIRTY_DAYS_MS,
+          licenseEnd: now + durationMs,
           analysesTotal: planLimit + extraCredits,
           analysesUsed: 0,
           analysesLeft: planLimit + extraCredits,
           patch: {
+            billing_period: targetPeriod,
             admin_locked: false,
             admin_lock_reason: null,
             cancel_status: 'none',
@@ -5949,14 +6209,17 @@ export default async function handler(req: any, res: any) {
 
         await invalidateAdminStatsCache();
 
+        const expiryIso = activated.license_end
+          ? new Date(activated.license_end).toISOString()
+          : null;
         return res.status(200).json({
           success: true,
           email: activated.email,
           plan: PLAN_DEFINITIONS[targetPlan].displayName,
           planKey: targetPlan,
-          planExpiresAt: activated.license_end
-            ? new Date(activated.license_end).toISOString()
-            : null,
+          period: targetPeriod,
+          planExpiresAt: expiryIso,
+          expiryDate: expiryIso,
           analysesCount: Number(activated.analyses_used || 0),
           totalAnalyses: Number(activated.analyses_total || 0),
           analysesLeft: Number(activated.analyses_left || 0),
@@ -6514,6 +6777,7 @@ export default async function handler(req: any, res: any) {
             email: dbUser.email,
             name: dbUser.name,
             plan: ent.plan,
+            period: ent.period,
             paymentTimestamp: ent.licenseStart,
             orderId: ent.orderId,
             amountUSD: ent.amountUSD,
@@ -6817,6 +7081,9 @@ export default async function handler(req: any, res: any) {
           plan: license.displayName,
           plan_name: license.displayName,
           planKey: license.planKey,
+          period: isFreePlan ? null : license.period,
+          billing_period: isFreePlan ? null : license.period,
+          days_total: license.daysTotal,
           status: lockState.status,
           locked: lockState.locked,
           lockReason: lockState.reason,
@@ -6827,6 +7094,10 @@ export default async function handler(req: any, res: any) {
           license_start: dbUser.license_start,
           license_end: effectiveExpiryMs,
           days_left: isFreePlan || lockState.packageExpired ? 0 : license.daysLeft,
+          expiryDate:
+            isFreePlan || !effectiveExpiryMs || !Number.isFinite(effectiveExpiryMs)
+              ? null
+              : new Date(effectiveExpiryMs).toISOString(),
           analyses_total: license.analysesLimit,
           analyses_limit: license.analysesLimit,
           analyses_used: license.analysesUsed,
@@ -6875,6 +7146,9 @@ export default async function handler(req: any, res: any) {
             payment_customer_email: dbUser.payment_customer_email || null,
             name: dbUser.name,
             plan: dbUser.plan,
+            period: isFreePlan ? null : license.period,
+            billing_period: isFreePlan ? null : license.period,
+            days_total: license.daysTotal,
             status: lockState.status,
             locked: lockState.locked,
             lockReason: lockState.reason,
@@ -7048,13 +7322,15 @@ export default async function handler(req: any, res: any) {
             if (
               existingUser.cancel_status !== 'refunded' &&
               (existingUser.plan === 'free' ||
-                (existingUser.plan !== existingUsedOrder.plan &&
+                ((existingUser.plan !== existingUsedOrder.plan ||
+                  (existingUsedOrder.period && existingUsedOrder.period !== (existingUser.billing_period || 'monthly'))) &&
                   (existingUsedOrder.used_at || 0) >= (existingUser.license_start || 0)))
             ) {
               existingUser = await activatePaidPlanOnServer({
                 email: loginEmail,
                 name: existingUser.name,
                 plan: existingUsedOrder.plan,
+                period: existingUsedOrder.period || 'monthly',
                 paymentTimestamp: existingUsedOrder.used_at || Date.now(),
                 orderId: existingUsedOrder.order_id,
                 amountUSD: existingUsedOrder.amount,
@@ -7067,6 +7343,8 @@ export default async function handler(req: any, res: any) {
             }
             const usedPlanKey = normalizePlanKey(existingUser.plan || existingUsedOrder.plan);
             const license = await computeServerLicenseStatus(existingUser, pricing);
+            const usedPeriod: BillingPeriod = license.period || existingUsedOrder.period || 'monthly';
+            const usedDays = license.daysTotal || (usedPeriod === 'yearly' ? 360 : 30);
             const features =
               findPlanPricing(pricing, usedPlanKey)?.features || PLAN_DEFINITIONS[usedPlanKey].features;
             const switchedFromPlan = existingUsedOrder.switched_from_plan || null;
@@ -7076,16 +7354,19 @@ export default async function handler(req: any, res: any) {
             const successMessage =
               switchMessage ||
               (usedPlanKey === 'pro'
-                ? 'One-time 30-day PRO access activated! Pro plan is now active.'
-                : `One-time 30-day access activated! ${license.displayName} plan is now active.`);
+                ? `One-time ${usedDays}-day PRO access activated! Pro plan is now active.`
+                : `One-time ${usedDays}-day access activated! ${license.displayName} plan is now active.`);
             try {
               if (existingUser.cancel_status !== 'refunded') {
                 setEntitlementCookie(res, {
                   email: existingUser.email,
                   plan: existingUsedOrder.plan,
+                  period: usedPeriod,
                   orderId: existingUsedOrder.order_id,
                   licenseStart: existingUser.license_start || Date.now(),
-                  licenseEnd: existingUser.license_end || Date.now() + THIRTY_DAYS_MS,
+                  licenseEnd:
+                    existingUser.license_end ||
+                    Date.now() + (usedPeriod === 'yearly' ? THREE_SIXTY_DAYS_MS : THIRTY_DAYS_MS),
                   amountUSD: existingUsedOrder.amount,
                   testMode: Boolean(existingUsedOrder.test_mode),
                   paymentCustomerEmail: existingUsedOrder.payment_email || null,
@@ -7099,6 +7380,7 @@ export default async function handler(req: any, res: any) {
               purchase_type: 'plan',
               switched: Boolean(switchedFromPlan),
               previousPlan: switchedFromPlan,
+              period: usedPeriod,
               message: successMessage,
               plan: license.displayName,
               plan_name: license.displayName,
@@ -7132,6 +7414,7 @@ export default async function handler(req: any, res: any) {
             variantId?: string;
             productId?: string;
             fallbackPlan?: PlanKey;
+            fallbackPeriod?: BillingPeriod;
             paymentEmail: string;
             paymentProvider?: string;
             testMode: boolean;
@@ -7143,15 +7426,18 @@ export default async function handler(req: any, res: any) {
               variantId: params.variantId,
               productId: params.productId,
               rawAmountCents: params.rawAmountCents,
+              period: params.fallbackPeriod,
             });
             const now = Date.now();
             let dbUser =
               (await getUserFromDb(loginEmail)) || (await getOrCreateServerUser(loginEmail));
 
-            const ruleCheck = evaluatePlanPurchaseRule(dbUser, tier.plan, now);
+            const ruleCheck = evaluatePlanPurchaseRule(dbUser, tier.plan, now, tier.period);
             const switchedFromPlan = ruleCheck.isSwitch ? ruleCheck.previousPlan : null;
             const switchMessage = switchedFromPlan
-              ? `Switched to ${getShortPlanName(tier.plan)}. ${getShortPlanName(switchedFromPlan)} features closed.`
+              ? switchedFromPlan === tier.plan && ruleCheck.previousPeriod === 'monthly' && tier.period === 'yearly'
+                ? `Upgraded ${getShortPlanName(tier.plan)} to Yearly (360 days).`
+                : `Switched to ${getShortPlanName(tier.plan)}. ${getShortPlanName(switchedFromPlan)} features closed.`
               : null;
 
             // Atomically claim payment order BEFORE activating plan (prevents replay / race)
@@ -7161,6 +7447,7 @@ export default async function handler(req: any, res: any) {
               payment_email: params.paymentEmail || 'unknown',
               plan: tier.plan,
               plan_display: tier.planDisplay,
+              period: tier.period,
               purchase_type: 'plan',
               switched_from_plan: switchedFromPlan,
               switched_message: switchMessage,
@@ -7177,6 +7464,7 @@ export default async function handler(req: any, res: any) {
               email: loginEmail,
               name: dbUser?.name,
               plan: tier.plan,
+              period: tier.period,
               paymentTimestamp: now,
               orderId: params.resolvedOrderId,
               amountUSD: params.amountUSD,
@@ -7209,9 +7497,12 @@ export default async function handler(req: any, res: any) {
               setEntitlementCookie(res, {
                 email: dbUser.email,
                 plan: tier.plan,
+                period: tier.period,
                 orderId: params.resolvedOrderId,
                 licenseStart: dbUser.license_start || now,
-                licenseEnd: dbUser.license_end || now + THIRTY_DAYS_MS,
+                licenseEnd:
+                  dbUser.license_end ||
+                  now + (tier.period === 'yearly' ? THREE_SIXTY_DAYS_MS : THIRTY_DAYS_MS),
                 amountUSD: params.amountUSD,
                 testMode: params.testMode,
                 paymentCustomerEmail: params.paymentEmail || null,
@@ -7221,11 +7512,12 @@ export default async function handler(req: any, res: any) {
             const license = await computeServerLicenseStatus(dbUser, pricing);
             const features =
               findPlanPricing(pricing, tier.plan)?.features || PLAN_DEFINITIONS[tier.plan].features;
+            const passDays = tier.period === 'yearly' ? 360 : 30;
             const successMessage =
               switchMessage ||
               (tier.plan === 'pro'
-                ? 'One-time 30-day PRO access activated! Pro plan is now active.'
-                : `One-time 30-day access activated! ${tier.planDisplay} plan is now active.`);
+                ? `One-time ${passDays}-day PRO access activated! Pro plan is now active.`
+                : `One-time ${passDays}-day access activated! ${tier.planDisplay} plan is now active.`);
 
             return res.status(200).json({
               success: true,
@@ -7233,6 +7525,7 @@ export default async function handler(req: any, res: any) {
               purchase_type: 'plan',
               switched: Boolean(switchedFromPlan),
               previousPlan: switchedFromPlan,
+              period: tier.period,
               message: successMessage,
               plan: tier.planDisplay,
               plan_name: tier.planDisplay,
@@ -7448,6 +7741,12 @@ export default async function handler(req: any, res: any) {
           let resolvedServerPlan: PlanKey | null =
             serverItemMatch?.type === 'plan'
               ? serverItemMatch.plan
+              : prices.proYearly && itemPriceId === prices.proYearly
+              ? 'pro'
+              : prices.starterYearly && itemPriceId === prices.starterYearly
+              ? 'starter'
+              : prices.sovereignYearly && itemPriceId === prices.sovereignYearly
+              ? 'enterprise'
               : prices.pro && itemPriceId === prices.pro
               ? 'pro'
               : prices.starter && itemPriceId === prices.starter
@@ -7465,6 +7764,19 @@ export default async function handler(req: any, res: any) {
                 )
               : null;
 
+          const resolvedServerPeriod: BillingPeriod | undefined =
+            serverItemMatch?.type === 'plan'
+              ? serverItemMatch.period
+              : prices.proYearly && itemPriceId === prices.proYearly
+              ? 'yearly'
+              : prices.starterYearly && itemPriceId === prices.starterYearly
+              ? 'yearly'
+              : prices.sovereignYearly && itemPriceId === prices.sovereignYearly
+              ? 'yearly'
+              : txnData?.custom_data?.period
+              ? normalizeBillingPeriod(txnData.custom_data.period)
+              : undefined;
+
           if (!resolvedServerPlan || resolvedServerPlan === 'free') {
             return res.status(400).json({
               success: false,
@@ -7474,11 +7786,15 @@ export default async function handler(req: any, res: any) {
 
           return await completeActivation({
             resolvedOrderId: String(txnData.id),
-            amountUSD: amountUSD > 0 ? amountUSD : PLAN_DEFINITIONS[resolvedServerPlan].launchPrice,
+            amountUSD:
+              amountUSD > 0
+                ? amountUSD
+                : getBillingPlanTerms(resolvedServerPlan, resolvedServerPeriod || 'monthly', pricing).price,
             rawAmountCents: Number.isFinite(rawGrandTotal) ? rawGrandTotal : undefined,
             productName: itemProductName || undefined,
             variantId: itemPriceId || undefined,
             fallbackPlan: resolvedServerPlan,
+            fallbackPeriod: resolvedServerPeriod,
             paymentEmail: paymentEmail || loginEmail,
             paymentProvider: 'paddle',
             testMode: verifiedBaseUrl.includes('sandbox'),
@@ -11012,6 +11328,21 @@ export default async function handler(req: any, res: any) {
             });
           }
 
+          const rawPeriodInput =
+            body.period !== undefined
+              ? body.period
+              : body.billingPeriod !== undefined
+              ? body.billingPeriod
+              : body.billing_period;
+          const billingPeriod = parseStrictBillingPeriod(rawPeriodInput);
+          if (billingPeriod === null) {
+            return res.status(400).json({
+              success: false,
+              error: `Invalid billing period '${String(rawPeriodInput)}'. Allowed values: monthly, yearly.`,
+              code: 'INVALID_PERIOD',
+            });
+          }
+
           const creds = validatePaddleServerCredentials();
           if (!creds.ok) {
             const rawApiKeyType = classifyPaddleApiKeyHealthType(getEnv('PADDLE_API_KEY'));
@@ -11055,13 +11386,23 @@ export default async function handler(req: any, res: any) {
 
           const validPlan: 'starter' | 'pro' | 'enterprise' = allowlistedPlan;
           const planPriceEnvName =
-            validPlan === 'starter'
+            billingPeriod === 'yearly'
+              ? validPlan === 'starter'
+                ? 'PADDLE_PRICE_ID_STARTER_YEARLY'
+                : validPlan === 'pro'
+                ? 'PADDLE_PRICE_ID_PRO_YEARLY'
+                : 'PADDLE_PRICE_ID_SOVEREIGN_YEARLY'
+              : validPlan === 'starter'
               ? 'PADDLE_PRICE_ID_STARTER'
               : validPlan === 'pro'
               ? 'PADDLE_PRICE_ID_PRO'
               : 'PADDLE_PRICE_ID_SOVEREIGN';
           const rawPlanPriceEnv = String(process.env[planPriceEnvName] || '').trim();
-          const resolvedPriceId = serverCatalog.plans[validPlan].priceId;
+          const serverPlanConfig =
+            billingPeriod === 'yearly'
+              ? serverCatalog.yearlyPlans[validPlan]
+              : serverCatalog.plans[validPlan];
+          const resolvedPriceId = serverPlanConfig.priceId;
 
           if (
             !creds.isSandbox &&
@@ -11076,11 +11417,23 @@ export default async function handler(req: any, res: any) {
             });
           }
 
-          if (!resolvedPriceId || !resolvedPriceId.startsWith('pri_')) {
-            console.error(`[createCheckout] Missing Paddle priceId for plan=${validPlan} sandbox=${creds.isSandbox}`);
+          if (
+            !resolvedPriceId ||
+            isPlaceholderPriceId(resolvedPriceId) ||
+            !isValidPaddlePriceId(resolvedPriceId)
+          ) {
+            console.error(
+              `[createCheckout] Missing or placeholder Paddle priceId for plan=${validPlan} period=${billingPeriod} sandbox=${creds.isSandbox}`
+            );
             return res.status(400).json({
               success: false,
-              error: publicError('Checkout unavailable, please try again', `Missing Paddle config: Price ID (${validPlan})`),
+              error:
+                billingPeriod === 'yearly'
+                  ? `Yearly Paddle Price ID for ${PLAN_DEFINITIONS[validPlan].displayName} is not configured yet.`
+                  : publicError(
+                      'Checkout unavailable, please try again',
+                      `Missing Paddle config: Price ID (${validPlan} ${billingPeriod})`
+                    ),
               code: 'PADDLE_CONFIG_ERROR',
             });
           }
@@ -11094,7 +11447,7 @@ export default async function handler(req: any, res: any) {
           const serverKeyType = classifyPaddleApiKeyHealthType(creds.apiKey);
           const serverKeyStartsWithPdlLive = creds.apiKey.startsWith('pdl_live_apikey_');
           const priceIdPrefix = resolvedPriceId.slice(0, 8);
-          const priceIdSource = rawPlanPriceEnv && rawPlanPriceEnv.startsWith('pri_') ? 'env' : 'fallback';
+          const priceIdSource = rawPlanPriceEnv && isValidPaddlePriceId(rawPlanPriceEnv) ? 'env' : 'fallback';
           const clientTokForLog = cleanEnvValue(
             getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
               getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
@@ -11119,27 +11472,28 @@ export default async function handler(req: any, res: any) {
             apiKeyLen: creds.apiKey.length,
             clientTokenType,
             plan: validPlan,
+            period: billingPeriod,
             priceIdPrefix,
             priceIdSource,
           });
 
-          const planPricing = findPlanPricing(pricing, validPlan) || {
-            originalPrice: PLAN_DEFINITIONS[validPlan].originalPrice,
-            launchPrice: PLAN_DEFINITIONS[validPlan].launchPrice,
-          };
-          const originalPrice = planPricing.originalPrice;
-          const launchPrice = planPricing.launchPrice;
-          const activePriceUSD = isLaunchPrice ? planPricing.launchPrice : planPricing.originalPrice;
+          const periodTerms = getBillingPlanTerms(validPlan, billingPeriod, pricing);
+          const originalPrice = periodTerms.regularPrice;
+          const launchPrice = periodTerms.price;
+          const activePriceUSD = periodTerms.price;
+          const licensingDays = periodTerms.days;
+          const analysesLimit = periodTerms.analyses;
 
           const { user: hydratedDb } = await readUserFromDbStatus(email);
           const existingUser = hydratedDb || (await getServerUserByEmail(email));
-          const ruleCheck = evaluatePlanPurchaseRule(existingUser, validPlan);
+          const ruleCheck = evaluatePlanPurchaseRule(existingUser, validPlan, Date.now(), billingPeriod);
           if (!ruleCheck.allowed) {
             return res.status(400).json({
               success: false,
               blocked: true,
               code: ruleCheck.code,
               currentPlan: ruleCheck.previousPlan,
+              currentPeriod: ruleCheck.previousPeriod,
               expiryDateFormatted: ruleCheck.untilDate || null,
               error: ruleCheck.error,
             });
@@ -11149,6 +11503,7 @@ export default async function handler(req: any, res: any) {
             await recordPendingCheckout({
               email,
               plan: validPlan,
+              period: billingPeriod,
               amountUSD: activePriceUSD,
               isLaunchPrice,
               testMode: creds.isSandbox,
@@ -11162,6 +11517,8 @@ export default async function handler(req: any, res: any) {
           const customData: Record<string, any> = {
             purchase_type: 'plan',
             plan: validPlan,
+            period: billingPeriod,
+            one_time_only: true,
           };
 
           const txnRes = await createPaddleServerTransaction({
@@ -11188,7 +11545,7 @@ export default async function handler(req: any, res: any) {
               env: creds.environment,
             });
             console.error(
-              `[createCheckout] Paddle API failed: status=${txnRes.status} code=${txnRes.code || 'none'} plan=${validPlan} startsWithPdlLiveApiKey=${serverKeyStartsWithPdlLive} priceIdPrefix=${priceIdPrefix} priceIdSource=${priceIdSource} clientTokenType=${clientTokenType} detail=${safeDetail}`
+              `[createCheckout] Paddle API failed: status=${txnRes.status} code=${txnRes.code || 'none'} plan=${validPlan} period=${billingPeriod} startsWithPdlLiveApiKey=${serverKeyStartsWithPdlLive} priceIdPrefix=${priceIdPrefix} priceIdSource=${priceIdSource} clientTokenType=${clientTokenType} detail=${safeDetail}`
             );
             await logErrorAudit({
               action: 'createCheckout',
@@ -11229,6 +11586,11 @@ export default async function handler(req: any, res: any) {
             testMode: creds.isSandbox,
             durationMs: Date.now() - startTime,
             plan: validPlan,
+            period: billingPeriod,
+            licensingDays,
+            analysesLimit,
+            quantity: 1,
+            oneTimeOnly: true,
             activePriceUSD,
             originalPrice,
             launchPrice,
@@ -11723,11 +12085,14 @@ export default async function handler(req: any, res: any) {
             ? serverMatchedItem.plan
             : prices.enterprise && firstPriceId === prices.enterprise
             ? 'institutional'
-            : prices.sovereign && firstPriceId === prices.sovereign
+            : (prices.sovereignYearly && firstPriceId === prices.sovereignYearly) ||
+              (prices.sovereign && firstPriceId === prices.sovereign)
             ? 'enterprise'
-            : prices.pro && firstPriceId === prices.pro
+            : (prices.proYearly && firstPriceId === prices.proYearly) ||
+              (prices.pro && firstPriceId === prices.pro)
             ? 'pro'
-            : prices.starter && firstPriceId === prices.starter
+            : (prices.starterYearly && firstPriceId === prices.starterYearly) ||
+              (prices.starter && firstPriceId === prices.starter)
             ? 'starter'
             : dataObj?.custom_data?.plan && parseAllowlistedCheckoutPlan(String(dataObj.custom_data.plan))
             ? parseAllowlistedCheckoutPlan(String(dataObj.custom_data.plan))!
@@ -11739,6 +12104,30 @@ export default async function handler(req: any, res: any) {
                 },
                 'pro'
               );
+
+        const resolvedPeriod: BillingPeriod = (() => {
+          if (serverMatchedItem?.type === 'plan') return serverMatchedItem.period;
+          if (
+            (prices.starterYearly && firstPriceId === prices.starterYearly) ||
+            (prices.proYearly && firstPriceId === prices.proYearly) ||
+            (prices.sovereignYearly && firstPriceId === prices.sovereignYearly)
+          ) {
+            return 'yearly';
+          }
+          if (dataObj?.custom_data?.period) {
+            return normalizeBillingPeriod(dataObj.custom_data.period);
+          }
+          const byAmount = planFromAmount(Number(rawTotalField || amountUSD));
+          if (byAmount?.period === 'yearly') return 'yearly';
+          if (
+            firstProductName.toLowerCase().includes('yearly') ||
+            firstProductName.toLowerCase().includes('annual') ||
+            firstProductName.toLowerCase().includes('360')
+          ) {
+            return 'yearly';
+          }
+          return 'monthly';
+        })();
 
         await appendWebhookLogToDb({
           order_id: orderId,
@@ -12085,7 +12474,7 @@ export default async function handler(req: any, res: any) {
             }
           } else if (resolvedPlan !== 'free') {
             const purchaseNow = Date.now();
-            const ruleCheck = evaluatePlanPurchaseRule(existingDb, resolvedPlan, purchaseNow);
+            const ruleCheck = evaluatePlanPurchaseRule(existingDb, resolvedPlan, purchaseNow, resolvedPeriod);
             if (!ruleCheck.allowed) {
               samePlanBlocked = true;
               samePlanBlockedError = ruleCheck.error;
@@ -12093,8 +12482,11 @@ export default async function handler(req: any, res: any) {
             } else {
               switchedFromPlan = ruleCheck.isSwitch ? ruleCheck.previousPlan : null;
               switchMessage = switchedFromPlan
-                ? `Switched to ${getShortPlanName(resolvedPlan)}. ${getShortPlanName(switchedFromPlan)} features closed.`
+                ? switchedFromPlan === resolvedPlan && ruleCheck.previousPeriod === 'monthly' && resolvedPeriod === 'yearly'
+                  ? `Upgraded ${getShortPlanName(resolvedPlan)} to Yearly (360 days).`
+                  : `Switched to ${getShortPlanName(resolvedPlan)}. ${getShortPlanName(switchedFromPlan)} features closed.`
                 : null;
+              const periodTerms = getBillingPlanTerms(resolvedPlan, resolvedPeriod);
               // Atomically claim orderId BEFORE activating plan
               const payRes = await savePayment(orderId, {
                 order_id: orderId,
@@ -12102,11 +12494,12 @@ export default async function handler(req: any, res: any) {
                 payment_email: customerEmail || targetEmail,
                 plan: resolvedPlan,
                 plan_display: PLAN_DEFINITIONS[resolvedPlan].displayName,
+                period: resolvedPeriod,
                 purchase_type: 'plan',
                 switched_from_plan: switchedFromPlan,
                 switched_message: switchMessage,
-                analyses: PLAN_DEFINITIONS[resolvedPlan].analysesLimit,
-                amount: amountUSD > 0 ? amountUSD : PLAN_DEFINITIONS[resolvedPlan].launchPrice,
+                analyses: periodTerms.analyses,
+                amount: amountUSD > 0 ? amountUSD : periodTerms.price,
                 test_mode: isTestEnv,
                 used_at: purchaseNow,
               });
@@ -12117,6 +12510,7 @@ export default async function handler(req: any, res: any) {
                 finalUserRecord = await activatePaidPlanOnServer({
                   email: targetEmail,
                   plan: resolvedPlan,
+                  period: resolvedPeriod,
                   paymentTimestamp: purchaseNow,
                   orderId,
                   amountUSD: amountUSD > 0 ? amountUSD : undefined,
@@ -12133,7 +12527,8 @@ export default async function handler(req: any, res: any) {
                     transactionId: orderId,
                     purchaseType: 'plan',
                     plan: resolvedPlan,
-                    amount: amountUSD > 0 ? amountUSD : PLAN_DEFINITIONS[resolvedPlan].launchPrice,
+                    period: resolvedPeriod,
+                    amount: amountUSD > 0 ? amountUSD : periodTerms.price,
                   },
                   ip: getClientIp(req),
                 }).catch(() => {});
@@ -12165,6 +12560,7 @@ export default async function handler(req: any, res: any) {
             : {
                 purchase_type: 'plan',
                 plan: finalUserRecord ? normalizePlanKey(finalUserRecord.plan) : resolvedPlan,
+                period: finalUserRecord?.billing_period || resolvedPeriod,
                 switched: Boolean(switchedFromPlan),
                 previousPlan: switchedFromPlan,
                 ...(switchMessage ? { message: switchMessage } : {}),
@@ -15209,20 +15605,22 @@ Return JSON with:
         } else {
           const requestedPlan = normalizePlanKey(body.plan || 'pro');
           const planKey: PlanKey = requestedPlan === 'free' ? 'pro' : requestedPlan;
+          const requestedPeriod = parseStrictBillingPeriod(body.period) ?? 'monthly';
           const pricing = await getPricingPublicPayload();
-          const planPricing = findPlanPricing(pricing, planKey);
+          const terms = getBillingPlanTerms(planKey, requestedPeriod, pricing);
           const amountUSD =
             body.amount !== undefined && Number.isFinite(Number(body.amount))
               ? Number(body.amount)
-              : planPricing?.activePrice ?? PLAN_DEFINITIONS[planKey].launchPrice;
+              : terms.price;
           const payRes = await savePayment(orderId, {
             order_id: orderId,
             login_email: targetEmail,
             payment_email: targetEmail,
             plan: planKey,
             plan_display: PLAN_DEFINITIONS[planKey].displayName,
+            period: requestedPeriod,
             purchase_type: 'plan',
-            analyses: PLAN_DEFINITIONS[planKey].analysesLimit,
+            analyses: terms.analyses,
             amount: amountUSD,
             test_mode: false,
             used_at: Date.now(),
@@ -15237,6 +15635,7 @@ Return JSON with:
           updatedUser = await activatePaidPlanOnServer({
             email: targetEmail,
             plan: planKey,
+            period: requestedPeriod,
             paymentTimestamp: Date.now(),
             orderId,
             amountUSD,
@@ -15246,7 +15645,7 @@ Return JSON with:
             paymentProvider: 'paddle',
             paymentIntentId: orderId,
           });
-          appliedLabel = PLAN_DEFINITIONS[planKey].displayName;
+          appliedLabel = `${PLAN_DEFINITIONS[planKey].displayName} (${requestedPeriod})`;
         }
 
         await appendAdminAuditLogToDb({

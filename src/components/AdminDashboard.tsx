@@ -100,6 +100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [selectedUserAnalyses, setSelectedUserAnalyses] = useState<any[]>([]);
   const [selectedUserPayments, setSelectedUserPayments] = useState<any[]>([]);
   const [activatePlanChoice, setActivatePlanChoice] = useState<'STARTER' | 'PROFESSIONAL' | 'SOVEREIGN'>('STARTER');
+  const [activatePeriodChoice, setActivatePeriodChoice] = useState<'monthly' | 'yearly'>('monthly');
   const [planReason, setPlanReason] = useState('');
   const [deactivateReason, setDeactivateReason] = useState('');
   const [refundNotes, setRefundNotes] = useState('');
@@ -809,6 +810,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? 'SOVEREIGN'
             : 'STARTER'
         );
+        setActivatePeriodChoice(merged.period === 'yearly' ? 'yearly' : 'monthly');
         setPlanReason('');
         setDeactivateReason('');
         setRefundNotes('');
@@ -889,12 +891,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         body: JSON.stringify({
           email: selectedUser.email,
           plan: activatePlanChoice,
+          period: activatePeriodChoice,
           reason: planReason.trim(),
         }),
       });
       const data = await res.json();
       if (res.ok && data?.success) {
-        setActionMsg(`Activated ${activatePlanChoice} (30 days) & logged in Audit Log.`);
+        const daysLabel = activatePeriodChoice === 'yearly' ? '360 days' : '30 days';
+        setActionMsg(`Activated ${activatePlanChoice} (${activatePeriodChoice}, ${daysLabel}) & logged in Audit Log.`);
         setPlanReason('');
         await openUserDetail(selectedUser.email);
         await loadUsers(search, userSearchFilter, usersPage);
@@ -1429,39 +1433,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ) : users.length === 0 ? (
               <div className="py-8 text-center text-zinc-500">No matching user records found.</div>
             ) : (
-              users.map((u) => (
-                <button
-                  key={u.email}
-                  type="button"
-                  onClick={() => openUserDetail(u.email)}
-                  className="w-full text-left p-4 space-y-2 hover:bg-[#D4AF37]/10 transition cursor-pointer"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="font-bold text-white break-all">{u.email}</span>
-                    <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold shrink-0">
-                      {u.plan}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div>
-                      <span className="text-zinc-500">Status: </span>
-                      <span className="text-zinc-200 uppercase font-bold">{u.status}</span>
+              users.map((u) => {
+                const expStr = u.expiryDate || u.planExpiresAt;
+                const remAnalyses =
+                  typeof u.analysesLeft === 'number'
+                    ? u.analysesLeft
+                    : Math.max(0, Number(u.totalAnalyses || 0) - Number(u.analysesCount || 0));
+                const periodLabel = u.period ? String(u.period).toUpperCase() : '—';
+                return (
+                  <button
+                    key={u.email}
+                    type="button"
+                    onClick={() => openUserDetail(u.email)}
+                    className="w-full text-left p-4 space-y-2 hover:bg-[#D4AF37]/10 transition cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-bold text-white break-all">{u.email}</span>
+                      <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold shrink-0">
+                        {u.plan}
+                      </span>
                     </div>
-                    <div>
-                      <span className="text-zinc-500">Runs: </span>
-                      <span className="text-white font-bold">{u.analysesCount} / {u.totalAnalyses}</span>
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div>
+                        <span className="text-zinc-500">Period: </span>
+                        <span className="text-emerald-300 font-bold">{periodLabel}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Analyses Left: </span>
+                        <span className="text-white font-bold">{remAnalyses}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Status: </span>
+                        <span className="text-zinc-200 uppercase font-bold">{u.status}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Runs: </span>
+                        <span className="text-white font-bold">{u.analysesCount} / {u.totalAnalyses}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Expiry: </span>
+                        <span className="text-zinc-300">{expStr ? String(expStr).slice(0, 10) : '-'}</span>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500">Paid: </span>
+                        <span className="text-emerald-400 font-bold">${u.totalPaidUSD || 0}</span>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-zinc-500">Expires: </span>
-                      <span className="text-zinc-300">{u.planExpiresAt ? String(u.planExpiresAt).slice(0, 10) : '-'}</span>
-                    </div>
-                    <div>
-                      <span className="text-zinc-500">Paid: </span>
-                      <span className="text-emerald-400 font-bold">${u.totalPaidUSD || 0}</span>
-                    </div>
-                  </div>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
 
@@ -1471,8 +1491,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <tr>
                   <th className="py-3 px-4">Email</th>
                   <th className="py-3 px-4">Plan</th>
-                  <th className="py-3 px-4">Plan Expires</th>
-                  <th className="py-3 px-4">Analyses Used / Total</th>
+                  <th className="py-3 px-4">Period</th>
+                  <th className="py-3 px-4">Expiry Date</th>
+                  <th className="py-3 px-4">Analyses Left</th>
+                  <th className="py-3 px-4">Used / Total</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4">Last Active</th>
                   <th className="py-3 px-4">Total Paid ($)</th>
@@ -1481,56 +1503,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <tbody className="divide-y divide-white/[0.06] text-zinc-300">
                 {loading ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-zinc-500">
+                    <td colSpan={9} className="py-8 text-center text-zinc-500">
                       Loading forensic user database...
                     </td>
                   </tr>
                 ) : users.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-zinc-500">
+                    <td colSpan={9} className="py-8 text-center text-zinc-500">
                       No matching user records found.
                     </td>
                   </tr>
                 ) : (
-                  users.map((u) => (
-                    <tr
-                      key={u.email}
-                      onClick={() => openUserDetail(u.email)}
-                      className="hover:bg-[#D4AF37]/10 cursor-pointer transition"
-                    >
-                      <td className="py-3 px-4 font-bold text-white">{u.email}</td>
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold">
-                          {u.plan}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-zinc-400">
-                        {u.planExpiresAt ? String(u.planExpiresAt).slice(0, 10) : '-'}
-                      </td>
-                      <td className="py-3 px-4 font-bold text-white">
-                        {u.analysesCount} / {u.totalAnalyses}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            u.isExpired || u.status === 'expired' || u.status === 'locked'
-                              ? 'bg-rose-500/20 text-rose-300'
-                              : u.status === 'exhausted'
-                              ? 'bg-amber-500/20 text-amber-300'
-                              : 'bg-emerald-500/20 text-emerald-300'
-                          }`}
-                        >
-                          {u.status}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-zinc-400">
-                        {u.lastActive ? String(u.lastActive).slice(0, 10) : '-'}
-                      </td>
-                      <td className="py-3 px-4 text-emerald-400 font-bold">
-                        ${u.totalPaidUSD || 0}
-                      </td>
-                    </tr>
-                  ))
+                  users.map((u) => {
+                    const expStr = u.expiryDate || u.planExpiresAt;
+                    const remAnalyses =
+                      typeof u.analysesLeft === 'number'
+                        ? u.analysesLeft
+                        : Math.max(0, Number(u.totalAnalyses || 0) - Number(u.analysesCount || 0));
+                    const periodLabel = u.period ? String(u.period).toUpperCase() : '—';
+                    return (
+                      <tr
+                        key={u.email}
+                        onClick={() => openUserDetail(u.email)}
+                        className="hover:bg-[#D4AF37]/10 cursor-pointer transition"
+                      >
+                        <td className="py-3 px-4 font-bold text-white">{u.email}</td>
+                        <td className="py-3 px-4">
+                          <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold">
+                            {u.plan}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            periodLabel === 'YEARLY'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : periodLabel === 'MONTHLY'
+                              ? 'bg-sky-500/15 text-sky-300'
+                              : 'text-zinc-500'
+                          }`}>
+                            {periodLabel}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-zinc-400">
+                          {expStr ? String(expStr).slice(0, 10) : '-'}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-[#D4AF37]">
+                          {remAnalyses}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-white">
+                          {u.analysesCount} / {u.totalAnalyses}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              u.isExpired || u.status === 'expired' || u.status === 'locked'
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : u.status === 'exhausted'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-emerald-500/20 text-emerald-300'
+                            }`}
+                          >
+                            {u.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-zinc-400">
+                          {u.lastActive ? String(u.lastActive).slice(0, 10) : '-'}
+                        </td>
+                        <td className="py-3 px-4 text-emerald-400 font-bold">
+                          ${u.totalPaidUSD || 0}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -2854,10 +2898,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <h2 className="text-xl font-bold text-white mt-0.5">{selectedUser.email}</h2>
                 <div className="text-xs font-mono text-zinc-400 mt-1">
-                  Plan: <strong className="text-[#D4AF37]">{selectedUser.displayPlan}</strong> • Expires:{' '}
-                  {selectedUser.planExpiresAt ? String(selectedUser.planExpiresAt).slice(0, 10) : 'None'} •
-                  Analyses: {selectedUser.analysesCount ?? selectedUser.analyses_used ?? 0} /{' '}
-                  {selectedUser.totalAnalyses ?? selectedUser.analyses_total ?? 0} • Last Active:{' '}
+                  Plan: <strong className="text-[#D4AF37]">{selectedUser.displayPlan}</strong> • Period:{' '}
+                  <strong className="text-emerald-300 uppercase">{selectedUser.period || '—'}</strong> • Expiry Date:{' '}
+                  {(selectedUser.expiryDate || selectedUser.planExpiresAt)
+                    ? String(selectedUser.expiryDate || selectedUser.planExpiresAt).slice(0, 10)
+                    : 'None'}{' '}
+                  • Analyses Left:{' '}
+                  <strong className="text-white">
+                    {typeof selectedUser.analysesLeft === 'number'
+                      ? selectedUser.analysesLeft
+                      : Math.max(0, Number(selectedUser.totalAnalyses ?? selectedUser.analyses_total ?? 0) - Number(selectedUser.analysesCount ?? selectedUser.analyses_used ?? 0))}
+                  </strong>{' '}
+                  (Used {selectedUser.analysesCount ?? selectedUser.analyses_used ?? 0} /{' '}
+                  {selectedUser.totalAnalyses ?? selectedUser.analyses_total ?? 0}) • Last Active:{' '}
                   {selectedUser.lastActive ? String(selectedUser.lastActive).slice(0, 10) : '-'}
                 </div>
               </div>
@@ -3050,7 +3103,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
               <div className="space-y-2">
                 <div className="text-xs font-mono font-bold text-white uppercase">
-                  Activate Paid Plan (30-Day Expiry • Mandatory Audit Reason)
+                  Activate Paid Plan (30-Day Monthly / 360-Day Yearly • Mandatory Audit Reason)
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
                   <select
@@ -3061,6 +3114,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <option value="STARTER">STARTER</option>
                     <option value="PROFESSIONAL">PROFESSIONAL</option>
                     <option value="SOVEREIGN">SOVEREIGN</option>
+                  </select>
+                  <select
+                    value={activatePeriodChoice}
+                    onChange={(e) => setActivatePeriodChoice(e.target.value as 'monthly' | 'yearly')}
+                    className="px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-emerald-300 font-bold"
+                  >
+                    <option value="monthly">Monthly (30 Days)</option>
+                    <option value="yearly">Yearly (360 Days)</option>
                   </select>
                   <input
                     type="text"

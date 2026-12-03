@@ -6510,6 +6510,380 @@ test('Honest Benchmarks, Dynamic PRICING_CONFIG, AI/PDF Disclaimers, FAQ Truth, 
   assert.match(appSrc, /Referral & Coupon Program/);
 });
 
+test('Monthly + Yearly One-Time Billing (30d / 360d), Enterprise Contact-Only, Upgrade Rules, Admin & FAQ/UI Parity', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+  const {
+    PRICING_CONFIG,
+    THREE_SIXTY_DAYS_MS,
+    THIRTY_DAYS_MS,
+    getBillingPlanTerms,
+    formatDynamicFaqPricingAnswer,
+  } = await import('../lib/plans');
+  const { isPlaceholderPriceId, getServerPrices } = await import('../lib/paddle');
+
+  // 1. PRICING_CONFIG + getBillingPlanTerms cover Monthly (30d) + Yearly (360d) + Enterprise noPublicPrice/noCheckout
+  assert.equal(PRICING_CONFIG.starter.price, 79);
+  assert.equal(PRICING_CONFIG.starter.analyses, 30);
+  assert.equal(PRICING_CONFIG.starter.days, 30);
+  assert.equal(PRICING_CONFIG.starter.yearly.price, 790);
+  assert.equal(PRICING_CONFIG.starter.yearly.analyses, 300);
+  assert.equal(PRICING_CONFIG.starter.yearly.days, 360);
+  assert.equal(PRICING_CONFIG.starter.yearly.priceId, '[الصق هنا Starter Yearly pri_...]');
+
+  assert.equal(PRICING_CONFIG.professional.price, 199);
+  assert.equal(PRICING_CONFIG.professional.analyses, 100);
+  assert.equal(PRICING_CONFIG.professional.days, 30);
+  assert.equal(PRICING_CONFIG.professional.yearly.price, 1990);
+  assert.equal(PRICING_CONFIG.professional.yearly.analyses, 1000);
+  assert.equal(PRICING_CONFIG.professional.yearly.days, 360);
+  assert.equal(PRICING_CONFIG.professional.yearly.priceId, '[الصق هنا Professional Yearly pri_...]');
+
+  assert.equal(PRICING_CONFIG.sovereign.price, 599);
+  assert.equal(PRICING_CONFIG.sovereign.analyses, 300);
+  assert.equal(PRICING_CONFIG.sovereign.days, 30);
+  assert.equal(PRICING_CONFIG.sovereign.yearly.price, 5990);
+  assert.equal(PRICING_CONFIG.sovereign.yearly.analyses, 3000);
+  assert.equal(PRICING_CONFIG.sovereign.yearly.days, 360);
+  assert.equal(PRICING_CONFIG.sovereign.yearly.priceId, '[الصق هنا Sovereign Yearly pri_...]');
+
+  assert.equal(PRICING_CONFIG.institutional.noPublicPrice, true);
+  assert.equal(PRICING_CONFIG.institutional.noCheckout, true);
+  assert.equal(isPlaceholderPriceId('[الصق هنا Starter Yearly pri_...]'), true);
+  assert.equal(isPlaceholderPriceId('pri_01testyearlystarterlive'), false);
+
+  const starterMonthlyTerms = getBillingPlanTerms('starter', 'monthly');
+  assert.equal(starterMonthlyTerms.price, 79);
+  assert.equal(starterMonthlyTerms.analyses, 30);
+  assert.equal(starterMonthlyTerms.days, 30);
+
+  const starterYearlyTerms = getBillingPlanTerms('starter', 'yearly');
+  assert.equal(starterYearlyTerms.price, 790);
+  assert.equal(starterYearlyTerms.analyses, 300);
+  assert.equal(starterYearlyTerms.days, 360);
+
+  const proYearlyTerms = getBillingPlanTerms('pro', 'yearly');
+  assert.equal(proYearlyTerms.price, 1990);
+  assert.equal(proYearlyTerms.analyses, 1000);
+  assert.equal(proYearlyTerms.days, 360);
+
+  const sovYearlyTerms = getBillingPlanTerms('enterprise', 'yearly');
+  assert.equal(sovYearlyTerms.price, 5990);
+  assert.equal(sovYearlyTerms.analyses, 3000);
+  assert.equal(sovYearlyTerms.days, 360);
+
+  // 2. Dynamic FAQ answer includes Monthly + Yearly pricing, one-time payment disclosure, and Enterprise WhatsApp/Admin contact
+  const faqAnswer = formatDynamicFaqPricingAnswer();
+  assert.match(faqAnswer, /One-time 30-day passes.*Starter.*79.*30 analyses/i);
+  assert.match(faqAnswer, /Yearly 360-day.*Starter Yearly.*790.*300 analyses/i);
+  assert.match(faqAnswer, /One-time payment, no renewal/i);
+  assert.match(faqAnswer, /via WhatsApp or Admin only/i);
+
+  // 3. GET /api/app?action=pricing exposes yearly fields, strips pri_ IDs, and marks institutional noCheckout/noPublicPrice
+  const pricingRes = await invokeApi({ method: 'GET', action: 'pricing' });
+  assert.equal(pricingRes.statusCode, 200);
+  assert.equal(pricingRes.data.institutionalCheckoutAvailable, false);
+  const pricingJsonStr = JSON.stringify(pricingRes.data);
+  assert.equal(pricingJsonStr.includes('pri_'), false);
+  const starterPublic = (pricingRes.data.plans || []).find((p: any) => p.key === 'starter');
+  const institutionalPublic = (pricingRes.data.plans || []).find((p: any) => p.key === 'institutional');
+  assert.equal(starterPublic?.yearlyPrice, 790);
+  assert.equal(starterPublic?.yearlyAnalysesLimit, 300);
+  assert.equal(starterPublic?.yearlyLicensingDays, 360);
+  assert.equal(institutionalPublic?.noPublicPrice, true);
+  assert.equal(institutionalPublic?.noCheckout, true);
+
+  // 4. Checkout validation & purchase rules + Paddle one-time quantity:1
+  const ts = Date.now();
+  const buyerEmail = `yearly_buyer_${ts}@aqari.test`;
+  const adminEmail = `yearly_admin_${ts}@aqari.test`;
+
+  await seedTestStoreUser(buyerEmail, {
+    email: buyerEmail,
+    plan: 'free',
+    analyses_total: 3,
+    analyses_left: 3,
+    status: 'active',
+  });
+  await seedTestStoreUser(adminEmail, {
+    email: adminEmail,
+    role: 'ADMIN',
+    plan: 'enterprise',
+    analyses_total: 300,
+    analyses_left: 300,
+    license_end: ts + THIRTY_DAYS_MS,
+    status: 'active',
+  });
+
+  const buyerCookie = await createTestSessionCookie(buyerEmail);
+  const adminCookie = await createTestSessionCookie(adminEmail);
+
+  const prevFetch = globalThis.fetch;
+  const prevAdminEmail = process.env.ADMIN_EMAIL;
+  const prevApiKey = process.env.PADDLE_API_KEY;
+  const prevEnv = process.env.PADDLE_ENVIRONMENT;
+  const prevViteEnv = process.env.VITE_PADDLE_ENVIRONMENT;
+  const prevClientTok = process.env.VITE_PADDLE_CLIENT_TOKEN;
+  const prevStarterYearly = process.env.PADDLE_PRICE_ID_STARTER_YEARLY;
+  const prevProYearly = process.env.PADDLE_PRICE_ID_PRO_YEARLY;
+  const prevWhSecret = process.env.PADDLE_WEBHOOK_SECRET;
+
+  t.after(async () => {
+    globalThis.fetch = prevFetch;
+    if (prevAdminEmail === undefined) delete process.env.ADMIN_EMAIL;
+    else process.env.ADMIN_EMAIL = prevAdminEmail;
+    if (prevApiKey === undefined) delete process.env.PADDLE_API_KEY;
+    else process.env.PADDLE_API_KEY = prevApiKey;
+    if (prevEnv === undefined) delete process.env.PADDLE_ENVIRONMENT;
+    else process.env.PADDLE_ENVIRONMENT = prevEnv;
+    if (prevViteEnv === undefined) delete process.env.VITE_PADDLE_ENVIRONMENT;
+    else process.env.VITE_PADDLE_ENVIRONMENT = prevViteEnv;
+    if (prevClientTok === undefined) delete process.env.VITE_PADDLE_CLIENT_TOKEN;
+    else process.env.VITE_PADDLE_CLIENT_TOKEN = prevClientTok;
+    if (prevStarterYearly === undefined) delete process.env.PADDLE_PRICE_ID_STARTER_YEARLY;
+    else process.env.PADDLE_PRICE_ID_STARTER_YEARLY = prevStarterYearly;
+    if (prevProYearly === undefined) delete process.env.PADDLE_PRICE_ID_PRO_YEARLY;
+    else process.env.PADDLE_PRICE_ID_PRO_YEARLY = prevProYearly;
+    if (prevWhSecret === undefined) delete process.env.PADDLE_WEBHOOK_SECRET;
+    else process.env.PADDLE_WEBHOOK_SECRET = prevWhSecret;
+    await deleteTestUsers(buyerEmail, adminEmail);
+  });
+
+  process.env.ADMIN_EMAIL = adminEmail;
+  process.env.PADDLE_ENVIRONMENT = 'production';
+  process.env.VITE_PADDLE_ENVIRONMENT = 'production';
+  process.env.PADDLE_API_KEY = 'pdl_live_apikey_test_yearly_server_key';
+  process.env.VITE_PADDLE_CLIENT_TOKEN = 'live_test_yearly_client_token';
+  delete process.env.PADDLE_PRICE_ID_STARTER_YEARLY;
+  process.env.PADDLE_PRICE_ID_PRO_YEARLY = 'pri_01testyearlyprolive';
+  const testWhSecret = 'pdl_ntfset_test_yearly_secret';
+  process.env.PADDLE_WEBHOOK_SECRET = testWhSecret;
+
+  // 4a. Institutional / Enterprise is strictly blocked from self-serve checkout
+  const enterpriseBlocked = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'institutional', period: 'yearly' },
+  });
+  assert.equal(enterpriseBlocked.statusCode, 400);
+  assert.equal(enterpriseBlocked.data.code, 'INVALID_PLAN');
+
+  // 4b. Placeholder yearly priceId fails cleanly with 400 PADDLE_CONFIG_ERROR (never 500)
+  const placeholderRes = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter', period: 'yearly' },
+  });
+  assert.equal(placeholderRes.statusCode, 400);
+  assert.equal(placeholderRes.data.code, 'PADDLE_CONFIG_ERROR');
+
+  // 4c. Configured live yearly priceId succeeds with quantity=1, period='yearly', licensingDays=360, oneTimeOnly=true
+  process.env.PADDLE_PRICE_ID_STARTER_YEARLY = 'pri_01testyearlystarterlive';
+  assert.equal(getServerPrices(false).yearlyPlans.starter.priceId, 'pri_01testyearlystarterlive');
+
+  const paddlePayloads: any[] = [];
+  globalThis.fetch = (async (url: any, opts?: any) => {
+    if (String(url).includes('paddle.com/transactions')) {
+      const sent = JSON.parse(String(opts?.body || '{}'));
+      paddlePayloads.push(sent);
+      return new Response(
+        JSON.stringify({
+          data: {
+            id: `txn_yearly_${paddlePayloads.length}`,
+            checkout: { url: `https://checkout.paddle.com/txn_yearly_${paddlePayloads.length}` },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return prevFetch(url, opts);
+  }) as typeof fetch;
+
+  const starterMonthlyCheckout = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter', period: 'monthly' },
+  });
+  assert.equal(starterMonthlyCheckout.statusCode, 200);
+  assert.equal(starterMonthlyCheckout.data.period, 'monthly');
+  assert.equal(starterMonthlyCheckout.data.licensingDays, 30);
+  assert.equal(starterMonthlyCheckout.data.quantity, 1);
+  assert.equal(starterMonthlyCheckout.data.oneTimeOnly, true);
+  assert.equal(paddlePayloads[0]?.items?.[0]?.quantity, 1);
+
+  // 5. Webhook activates Starter Monthly, then check Monthly->Monthly block vs Monthly->Yearly upgrade ALLOWED
+  const sign = (body: string) => {
+    const tSec = String(Math.floor(Date.now() / 1000));
+    const h1 = crypto.createHmac('sha256', testWhSecret).update(`${tSec}:${body}`).digest('hex');
+    return `ts=${tSec};h1=${h1}`;
+  };
+
+  const monthlyWhBody = JSON.stringify({
+    event_type: 'transaction.completed',
+    data: {
+      id: `txn_m_starter_${ts}`,
+      currency_code: 'USD',
+      customer: { email: buyerEmail },
+      items: [{ price: { id: PRICING_CONFIG.starter.priceId, name: 'AQARI STARTER' }, quantity: 1 }],
+      details: { totals: { total: '7900' } },
+      custom_data: { email: buyerEmail, login_email: buyerEmail, plan: 'starter', period: 'monthly' },
+    },
+  });
+  const monthlyWhRes = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': sign(monthlyWhBody) },
+    body: monthlyWhBody,
+  });
+  assert.equal(monthlyWhRes.statusCode, 200);
+  assert.equal(monthlyWhRes.data.plan, 'starter');
+  assert.equal(monthlyWhRes.data.period, 'monthly');
+
+  // Same tier + same period (Starter Monthly -> Starter Monthly) -> BLOCKED (400 SAME_PLAN_ACTIVE)
+  const samePeriodBlock = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter', period: 'monthly' },
+  });
+  assert.equal(samePeriodBlock.statusCode, 400);
+  assert.equal(samePeriodBlock.data.code, 'SAME_PLAN_ACTIVE');
+
+  // Same tier Monthly -> Yearly (Starter Monthly -> Starter Yearly) -> ALLOWED!
+  const upgradeToYearlySameTier = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter', period: 'yearly' },
+  });
+  assert.equal(upgradeToYearlySameTier.statusCode, 200);
+  assert.equal(upgradeToYearlySameTier.data.period, 'yearly');
+  assert.equal(upgradeToYearlySameTier.data.licensingDays, 360);
+  assert.equal(upgradeToYearlySameTier.data.analysesLimit, 300);
+  assert.equal(upgradeToYearlySameTier.data.oneTimeOnly, true);
+
+  // Higher tier Monthly -> Pro Monthly -> ALLOWED!
+  const upgradeToHigherTier = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'pro', period: 'monthly' },
+  });
+  assert.equal(upgradeToHigherTier.statusCode, 200);
+
+  // Activate Starter Yearly via webhook -> sets 360 days + 300 analyses + period='yearly'
+  const yearlyWhBody = JSON.stringify({
+    event_type: 'transaction.completed',
+    data: {
+      id: `txn_y_starter_${ts}`,
+      currency_code: 'USD',
+      customer: { email: buyerEmail },
+      items: [{ price: { id: 'pri_01testyearlystarterlive', name: 'AQARI STARTER YEARLY' }, quantity: 1 }],
+      details: { totals: { total: '79000' } },
+      custom_data: { email: buyerEmail, login_email: buyerEmail, plan: 'starter', period: 'yearly' },
+    },
+  });
+  const yearlyWhRes = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': sign(yearlyWhBody) },
+    body: yearlyWhBody,
+  });
+  assert.equal(yearlyWhRes.statusCode, 200);
+  assert.equal(yearlyWhRes.data.plan, 'starter');
+  assert.equal(yearlyWhRes.data.period, 'yearly');
+  const yearlyExpiryMs = Date.parse(String(yearlyWhRes.data.expiry_date));
+  assert.ok(yearlyExpiryMs > Date.now() + 350 * 86_400_000, 'Yearly webhook must set ~360 day expiry');
+  assert.ok(yearlyExpiryMs <= Date.now() + THREE_SIXTY_DAYS_MS + 120_000);
+
+  const meAfterYearly = await invokeApi({
+    action: 'me',
+    method: 'GET',
+    headers: { cookie: buyerCookie },
+  });
+  assert.equal(meAfterYearly.statusCode, 200);
+  assert.equal(meAfterYearly.data.period, 'yearly');
+  assert.equal(meAfterYearly.data.user.period, 'yearly');
+  assert.equal(meAfterYearly.data.license.period, 'yearly');
+  assert.equal(meAfterYearly.data.license.analysesLeft, 300);
+  assert.equal(meAfterYearly.data.license.analysesLimit, 300);
+  assert.equal(meAfterYearly.data.license.daysTotal, 360);
+
+  // Same tier Yearly -> Yearly -> BLOCKED
+  const sameYearlyBlock = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter', period: 'yearly' },
+  });
+  assert.equal(sameYearlyBlock.statusCode, 400);
+  assert.equal(sameYearlyBlock.data.code, 'SAME_PLAN_ACTIVE');
+
+  // Downgrade Yearly -> Monthly of same tier -> BLOCKED
+  const downgradePeriodBlock = await invokeApi({
+    action: 'createCheckout',
+    method: 'POST',
+    headers: { cookie: buyerCookie },
+    body: { plan: 'starter', period: 'monthly' },
+  });
+  assert.equal(downgradePeriodBlock.statusCode, 400);
+  assert.equal(downgradePeriodBlock.data.code, 'SAME_PLAN_ACTIVE');
+
+  // 6. Admin search/detail & adminActivatePlan yearly support (plan, period, analysesLeft, expiryDate)
+  const adminActivateYearly = await invokeApi({
+    method: 'POST',
+    action: 'adminActivatePlan',
+    headers: { cookie: adminCookie },
+    body: { email: buyerEmail, plan: 'PROFESSIONAL', period: 'yearly', reason: 'Yearly wire upgrade' },
+  });
+  assert.equal(adminActivateYearly.statusCode, 200);
+  assert.equal(adminActivateYearly.data.plan, 'PROFESSIONAL');
+  assert.equal(adminActivateYearly.data.period, 'yearly');
+  assert.equal(adminActivateYearly.data.totalAnalyses, 1000);
+  assert.ok(Date.parse(String(adminActivateYearly.data.planExpiresAt)) > Date.now() + 350 * 86_400_000);
+
+  const searchRes = await invokeApi({
+    method: 'GET',
+    action: 'adminSearchUsers',
+    headers: { cookie: adminCookie },
+    query: { query: buyerEmail, filter: 'all', page: '1' },
+  });
+  assert.equal(searchRes.statusCode, 200);
+  assert.equal(searchRes.data.users.length, 1);
+  assert.equal(searchRes.data.users[0].plan, 'PROFESSIONAL');
+  assert.equal(searchRes.data.users[0].period, 'yearly');
+  assert.equal(searchRes.data.users[0].analysesLeft, 1000);
+  assert.ok(searchRes.data.users[0].expiryDate);
+
+  const detailRes = await invokeApi({
+    method: 'GET',
+    action: 'adminGetUser',
+    headers: { cookie: adminCookie },
+    query: { email: buyerEmail },
+  });
+  assert.equal(detailRes.statusCode, 200);
+  assert.equal(detailRes.data.user.period, 'yearly');
+  assert.equal(detailRes.data.user.analysesLeft, 1000);
+  assert.ok(detailRes.data.user.expiryDate);
+
+  // 7. Frontend components parity & security scan
+  const pricingSrc = fs.readFileSync(path.resolve('src/components/PricingSection.tsx'), 'utf8');
+  const adminSrc = fs.readFileSync(path.resolve('src/components/AdminDashboard.tsx'), 'utf8');
+  assert.match(pricingSrc, /Contact via WhatsApp \/ Admin/);
+  assert.match(pricingSrc, /One-time payment, no renewal/);
+  assert.match(pricingSrc, /Save 2 months/);
+  assert.match(pricingSrc, /Monthly \(30d\)/);
+  assert.match(pricingSrc, /Yearly \(360d\)/);
+  assert.equal(/pri_/.test(pricingSrc), false, 'PricingSection must never expose Paddle price IDs');
+  assert.match(adminSrc, /activatePeriodChoice/);
+  assert.match(adminSrc, /Period/);
+});
+
+
 
 
 

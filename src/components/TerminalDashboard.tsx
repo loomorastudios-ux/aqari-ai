@@ -29,6 +29,8 @@ import {
   findPlanPricing,
   getPlanPricingSnapshot,
   normalizePlanKey,
+  normalizeBillingPeriod,
+  getBillingPlanTerms,
   computeLicenseStatus,
   canUseFeature,
 } from '../../lib/plans';
@@ -507,16 +509,23 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     typeof user.freeAnalysesLeft === 'number' ||
     typeof user.freeAnalyses === 'number';
 
+  const billingPeriod = normalizeBillingPeriod(
+    user.period ??
+      user.billingPeriod ??
+      (endsAt && user.subscriptionStartAt && endsAt - user.subscriptionStartAt >= 180 * 24 * 60 * 60 * 1000
+        ? 'yearly'
+        : 'monthly')
+  );
   const dynamicPlanPricing = findPlanPricing(pricingData, normalizePlanKey(user.plan));
   const pricingSnap = getPlanPricingSnapshot(pricingData);
   const starterPriceStr = `$${pricingSnap.starter.activePrice.toLocaleString('en-US')}`;
   const proPriceStr = `$${pricingSnap.pro.activePrice.toLocaleString('en-US')}`;
   const sovereignPriceStr = `$${pricingSnap.enterprise.activePrice.toLocaleString('en-US')}`;
-  const enterprisePriceStr = `$${pricingSnap.institutional.activePrice.toLocaleString('en-US')}`;
   const refundTiersStr = `${starterPriceStr} / ${proPriceStr} / ${sovereignPriceStr}`;
   const dubaiStaticBench = BENCHMARKS.find((b) => b.city === 'Dubai') || BENCHMARKS[1];
   const license = computeLicenseStatus({
     plan: user.plan,
+    period: billingPeriod,
     licenseStart: user.subscriptionStartAt,
     licenseEnd: endsAt,
     analysesUsed: user.analysesUsed,
@@ -601,11 +610,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
   const planDisplayName = user.planName || license.displayName;
   const planPriceUSD =
-    license.planKey === 'free'
+    license.planKey === 'free' || license.planKey === 'institutional'
       ? 0
-      : typeof user.planPrice === 'number'
+      : typeof user.planPrice === 'number' && user.planPrice > 0
       ? user.planPrice
-      : dynamicPlanPricing?.activePrice ?? PLANS[license.planKey].priceUSD;
+      : getBillingPlanTerms(license.planKey, license.period, pricingData).price;
 
   const lockBannerMessage =
     user.lockError ||
@@ -4657,7 +4666,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               {/* Live 30-Day Licensing Countdown & Credits Summary */}
               <div className="px-3.5 py-3 rounded-xl bg-white/[0.02] border border-white/[0.08] font-mono text-[11px] space-y-2 tabular-nums">
                 <div className="text-zinc-400 uppercase text-[9px] font-bold tracking-wider flex items-center justify-between">
-                  <span>{isFreePlan ? 'FREE TRIAL QUOTA' : '30-DAY ONE-TIME PASS'}</span>
+                  <span>
+                    {isFreePlan
+                      ? 'FREE TRIAL QUOTA'
+                      : `${license.daysTotal}-DAY ONE-TIME PASS (${license.period.toUpperCase()})`}
+                  </span>
                   <span className={`w-1.5 h-1.5 rounded-full ${isExpired ? 'bg-rose-500' : 'bg-emerald-400 animate-pulse'}`} />
                 </div>
                 {isExpired ? (
@@ -4950,7 +4963,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               <span>Upgrade / Renew Plan</span>
             </Button>
             <div className="text-[11px] text-center text-zinc-500 font-mono">
-              30-day licensing • Secure Paddle Checkout
+              {license.daysTotal}-day one-time payment, no renewal • Secure Paddle Checkout
             </div>
           </SidebarFooter>
         </Sidebar>
@@ -10385,7 +10398,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <AlertTriangle className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="text-sm font-bold text-white">Day 29 Plan Expiry Notice</div>
+                      <div className="text-sm font-bold text-white">Pre-Expiry Plan Notice</div>
                       <div className="text-xs text-amber-200 font-mono mt-0.5">
                         Your {planDisplayName} expires tomorrow {expiryDateFormatted}. Renew now to keep access. No auto-charge will happen.
                       </div>
@@ -10414,7 +10427,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           ? `${planDisplayName} Plan Expired • ${creditsBalance} Credits Ready`
                           : isFreePlan
                           ? 'Free Trial Analyses Exhausted'
-                          : `${planDisplayName} 30-Day Pass Expired`}
+                          : `${planDisplayName} ${license.daysTotal}-Day Pass Expired`}
                       </div>
                       <div className="text-xs font-mono mt-0.5">
                         {isFreePlan
@@ -10444,7 +10457,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         <h3 className="text-xl font-bold text-white mt-1">
                           {planDisplayName}
                           <span className="text-xs font-mono font-normal text-zinc-400 ml-2">
-                            {isFreePlan ? '(Free Tier)' : `($${planPriceUSD} / 30d one-time)`}
+                            {isFreePlan
+                              ? '(Free Tier)'
+                              : license.planKey === 'institutional'
+                              ? `(${license.daysTotal}d Custom Contract)`
+                              : `($${planPriceUSD.toLocaleString('en-US')} / ${license.daysTotal}d ${license.period} • One-time payment, no renewal)`}
                           </span>
                         </h3>
                       </div>
@@ -10481,7 +10498,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1 text-[11px] font-mono text-zinc-400">
-                      <span>{isFreePlan ? 'Locks after 3 free analyses unless upgraded.' : 'No auto-renew • Manual 30-day renewal.'}</span>
+                      <span>{isFreePlan ? 'Locks after 3 free analyses unless upgraded.' : `One-time payment, no renewal • Manual ${license.daysTotal}-day renewal.`}</span>
                       <Button variant="solidGold" size="sm" onClick={onOpenRenewal}>
                         <Zap className="w-3.5 h-3.5 fill-black" />
                         <span>{isExpired ? 'Renew Plan' : 'Buy / Upgrade Plan'}</span>
@@ -10766,7 +10783,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               <div className="border-b border-white/[0.08] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-2xl font-bold text-white tracking-tight">Account & Entitlements</h2>
-                  <p className="text-xs text-zinc-400 font-mono mt-0.5">Manage your active 30-day licensing, plan limits, and payment audit logs.</p>
+                  <p className="text-xs text-zinc-400 font-mono mt-0.5">Manage your active {license.daysTotal}-day licensing (One-time payment, no renewal), plan limits, and payment audit logs.</p>
                 </div>
                 {isTestMode && (
                   <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 font-mono text-xs flex items-center gap-2">
@@ -10781,7 +10798,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
                   <div className="flex items-center gap-2 text-base font-mono font-bold uppercase text-white">
                     <Calendar className="w-5 h-5 text-[#D4AF37]" />
-                    <span>Subscription &amp; 30-Day Licensing</span>
+                    <span>One-Time {license.daysTotal}-Day Licensing ({license.period.toUpperCase()})</span>
                   </div>
                   <span className="text-xs font-mono font-bold uppercase px-3 py-1 rounded-full bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37]">
                     {license.displayName}
@@ -10802,7 +10819,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <div className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.06]">
                     <span className="text-xs text-zinc-400 uppercase block mb-1">Expires On</span>
                     <strong className="text-sm font-bold text-white">
-                      {isFreePlan ? 'Never (Free Plan)' : expiryDateFormatted || '30-Day Pass'}
+                      {isFreePlan ? 'Never (Free Plan)' : expiryDateFormatted || `${license.daysTotal}-Day Pass`}
                     </strong>
                   </div>
                   <div className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.06]">
@@ -10817,14 +10834,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <p className="text-sm font-mono text-zinc-300 tabular-nums">
                     {isFreePlan
                       ? 'Free plan has no time expiry (locks after 3 analyses). Purchased credits never expire.'
-                      : `One-time 30-day pass ends ${expiryDateFormatted || 'after 30 days'}. No auto-charge. Extra Credits: ${creditsBalance} (Never expire).`}
+                      : `One-time payment, no renewal — ends ${expiryDateFormatted || `after ${license.daysTotal} days`}. Extra Credits: ${creditsBalance} (Never expire).`}
                   </p>
                   <button
                     type="button"
                     onClick={() => (onGoToPricing ? onGoToPricing() : onOpenRenewal())}
                     className="w-full sm:w-auto px-5 py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#C99D28] hover:brightness-110 text-black font-black text-sm font-mono transition cursor-pointer shadow-lg shrink-0 min-h-[44px]"
                   >
-                    Buy / Renew 30-Day Pass
+                    Buy / Upgrade One-Time Pass
                   </button>
                 </div>
               </div>
@@ -11159,7 +11176,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </form>
                 ) : (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono text-zinc-300">
-                    <span>Upgrade to SOVEREIGN ({sovereignPriceStr}) or ENTERPRISE ({enterprisePriceStr}) to customize PDF headers, firm name, accent color &amp; remove default AQARI branding.</span>
+                    <span>Upgrade to SOVEREIGN ({sovereignPriceStr}) or ENTERPRISE (Contact via WhatsApp / Admin) to customize PDF headers, firm name, accent color &amp; remove default AQARI branding.</span>
                     <button
                       type="button"
                       onClick={onOpenRenewal}

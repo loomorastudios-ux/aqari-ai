@@ -2,15 +2,19 @@
 import crypto from 'crypto';
 import { Redis } from '@upstash/redis';
 import {
+  BillingPeriod,
   PlanKey,
   PLANS,
   THIRTY_DAYS_MS,
+  THREE_SIXTY_DAYS_MS,
   DEFAULT_LAUNCH_BADGE,
   DynamicPlanPublic,
   PricingPublicPayload,
   ComputedLicenseStatus,
   computeLicenseStatus,
   normalizePlanKey,
+  normalizeBillingPeriod,
+  getBillingPlanTerms,
 } from './plans.js';
 import {
   MarketBenchmarkRecord,
@@ -109,8 +113,10 @@ export interface ServerUserRecord {
   email: string;
   name: string;
   plan: PlanKey;
+  billing_period?: BillingPeriod;
   license_start: number | null;
   license_end: number | null;
+  expiry_date?: string | null;
   analyses_used: number;
   saved_analyses: any[];
   custom_cities: CustomCityRecord[];
@@ -254,6 +260,7 @@ export interface UsedOrderRecord {
   payment_email: string;
   plan: PlanKey;
   plan_display: string;
+  period?: BillingPeriod;
   purchase_type?: 'plan' | 'credit_pack';
   pack_id?: 'pack_25' | 'pack_100' | 'pack_500';
   credits?: number;
@@ -298,6 +305,13 @@ export interface StoredPlanConfig {
   monteCarloMaxCycles?: number;
   whiteLabelMode?: 'none' | 'reports' | 'full';
   isContractPricing?: boolean;
+  licensingDays?: number;
+  yearlyPrice?: number;
+  yearlyRegularPrice?: number;
+  yearlyAnalysesLimit?: number;
+  yearlyLicensingDays?: number;
+  noPublicPrice?: boolean;
+  noCheckout?: boolean;
 }
 
 export interface StoredPricingConfig {
@@ -312,6 +326,7 @@ export interface StoredPricingConfig {
 export interface PendingCheckoutEntry {
   email: string;
   plan: PlanKey;
+  period?: BillingPeriod;
   amountUSD: number;
   isLaunchPrice: boolean;
   testMode: boolean;
@@ -625,6 +640,7 @@ export function createDefaultPricingConfig(): StoredPricingConfig {
         launchPrice: PLANS.free.launchPrice,
         analysesLimit: PLANS.free.analysesLimit,
         savedLimit: PLANS.free.savedLimit,
+        licensingDays: PLANS.free.licensingDays,
         features: [...PLANS.free.features],
       },
       starter: {
@@ -634,6 +650,11 @@ export function createDefaultPricingConfig(): StoredPricingConfig {
         launchPrice: PLANS.starter.launchPrice,
         analysesLimit: PLANS.starter.analysesLimit,
         savedLimit: PLANS.starter.savedLimit,
+        licensingDays: PLANS.starter.licensingDays,
+        yearlyPrice: PLANS.starter.yearlyPrice,
+        yearlyRegularPrice: PLANS.starter.yearlyRegularPrice,
+        yearlyAnalysesLimit: PLANS.starter.yearlyAnalysesLimit,
+        yearlyLicensingDays: PLANS.starter.yearlyLicensingDays,
         features: [...PLANS.starter.features],
       },
       pro: {
@@ -643,6 +664,11 @@ export function createDefaultPricingConfig(): StoredPricingConfig {
         launchPrice: PLANS.pro.launchPrice,
         analysesLimit: PLANS.pro.analysesLimit,
         savedLimit: PLANS.pro.savedLimit,
+        licensingDays: PLANS.pro.licensingDays,
+        yearlyPrice: PLANS.pro.yearlyPrice,
+        yearlyRegularPrice: PLANS.pro.yearlyRegularPrice,
+        yearlyAnalysesLimit: PLANS.pro.yearlyAnalysesLimit,
+        yearlyLicensingDays: PLANS.pro.yearlyLicensingDays,
         features: [...PLANS.pro.features],
       },
       enterprise: {
@@ -652,6 +678,11 @@ export function createDefaultPricingConfig(): StoredPricingConfig {
         launchPrice: PLANS.enterprise.launchPrice,
         analysesLimit: PLANS.enterprise.analysesLimit,
         savedLimit: PLANS.enterprise.savedLimit,
+        licensingDays: PLANS.enterprise.licensingDays,
+        yearlyPrice: PLANS.enterprise.yearlyPrice,
+        yearlyRegularPrice: PLANS.enterprise.yearlyRegularPrice,
+        yearlyAnalysesLimit: PLANS.enterprise.yearlyAnalysesLimit,
+        yearlyLicensingDays: PLANS.enterprise.yearlyLicensingDays,
         features: [...PLANS.enterprise.features],
       },
       institutional: {
@@ -661,8 +692,11 @@ export function createDefaultPricingConfig(): StoredPricingConfig {
         launchPrice: PLANS.institutional.launchPrice,
         analysesLimit: PLANS.institutional.analysesLimit,
         savedLimit: PLANS.institutional.savedLimit,
+        licensingDays: PLANS.institutional.licensingDays,
         features: [...PLANS.institutional.features],
         isContractPricing: true,
+        noPublicPrice: true,
+        noCheckout: true,
       },
     },
   };
@@ -699,6 +733,18 @@ export function hydratePricingConfig(raw: any): StoredPricingConfig {
           : def.plans[k].originalPrice,
         launchPrice: normalizedLaunchPrice,
         analysesLimit,
+        yearlyPrice: Number.isFinite(Number(r.yearlyPrice))
+          ? Number(r.yearlyPrice)
+          : def.plans[k].yearlyPrice,
+        yearlyRegularPrice: Number.isFinite(Number(r.yearlyRegularPrice))
+          ? Number(r.yearlyRegularPrice)
+          : def.plans[k].yearlyRegularPrice,
+        yearlyAnalysesLimit: Number.isFinite(Number(r.yearlyAnalysesLimit)) && Number(r.yearlyAnalysesLimit) > 0
+          ? Number(r.yearlyAnalysesLimit)
+          : def.plans[k].yearlyAnalysesLimit,
+        yearlyLicensingDays: Number.isFinite(Number(r.yearlyLicensingDays)) && Number(r.yearlyLicensingDays) > 0
+          ? Number(r.yearlyLicensingDays)
+          : def.plans[k].yearlyLicensingDays,
         savedLimit:
           k === 'institutional'
             ? 0
@@ -742,8 +788,31 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
   const whiteLabelEnabled = Boolean(raw?.white_label_enabled);
   const customApiEnabled = Boolean(raw?.custom_api_enabled);
 
+  const licenseStartVal =
+    raw?.license_start === null
+      ? null
+      : typeof raw?.license_start === 'number' && Number.isFinite(raw.license_start)
+      ? raw.license_start
+      : now;
+
+  let billingPeriod: BillingPeriod = 'monthly';
+  if (!isFreePlan) {
+    if (raw?.billing_period) {
+      billingPeriod = normalizeBillingPeriod(raw.billing_period);
+    } else if (
+      typeof licenseStartVal === 'number' &&
+      typeof raw?.license_end === 'number' &&
+      Number.isFinite(raw.license_end) &&
+      raw.license_end - licenseStartVal >= 180 * 24 * 60 * 60 * 1000
+    ) {
+      billingPeriod = 'yearly';
+    }
+  }
+
   const basePlanAnalyses =
-    plan === 'institutional' ? (customAnalysesLimit ?? 0) : planCfg.analysesLimit;
+    plan === 'institutional'
+      ? customAnalysesLimit ?? 0
+      : getBillingPlanTerms(plan, billingPeriod).analyses;
   const rawExplicitTotal =
     raw?.analyses_total !== undefined && raw?.analyses_total !== null
       ? Number(raw.analyses_total)
@@ -779,18 +848,13 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
   const savedCount =
     savedList.length > 0 ? savedList.length : Math.max(0, Number(raw?.saved_count ?? 0));
 
-  const licenseStartVal =
-    raw?.license_start === null
-      ? null
-      : typeof raw?.license_start === 'number' && Number.isFinite(raw.license_start)
-      ? raw.license_start
-      : now;
   const licenseEndVal =
     raw?.license_end === null
       ? null
       : typeof raw?.license_end === 'number' && Number.isFinite(raw.license_end)
       ? raw.license_end
-      : (licenseStartVal ?? now) + THIRTY_DAYS_MS;
+      : (licenseStartVal ?? now) +
+        (billingPeriod === 'yearly' ? THREE_SIXTY_DAYS_MS : THIRTY_DAYS_MS);
 
   const expiredFromPlanRaw = raw?.expired_from_plan
     ? normalizePlanKey(raw.expired_from_plan)
@@ -837,9 +901,14 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
     email,
     name: raw?.name || email.split('@')[0],
     plan,
+    billing_period: billingPeriod,
     expired_from_plan: expiredFromPlan,
     license_start: licenseStartVal,
     license_end: licenseEndVal,
+    expiry_date:
+      isFreePlan || !effectiveEnd || !Number.isFinite(effectiveEnd)
+        ? null
+        : new Date(effectiveEnd).toISOString(),
     analyses_used: analysesUsed,
     analyses_left: effectiveLeft,
     analyses_total: analysesTotal,
@@ -1528,6 +1597,7 @@ export async function findUsersByOrderId(orderId: string): Promise<string[]> {
 export async function updatePlan(params: {
   emailOrUserId: string;
   newPlan: PlanKey;
+  period?: BillingPeriod;
   reason?: string;
   adminEmail: string;
   licenseStart?: number | null;
@@ -1544,6 +1614,10 @@ export async function updatePlan(params: {
   const iso = new Date(now).toISOString();
   const prevPlan = normalizePlanKey(existing.plan);
   const nextPlan = normalizePlanKey(params.newPlan);
+  const resolvedPeriod: BillingPeriod =
+    nextPlan === 'free' || nextPlan === 'institutional'
+      ? 'monthly'
+      : normalizeBillingPeriod(params.period ?? params.patch?.billing_period ?? 'monthly');
   const prevPlanDisplay = PLANS[prevPlan].displayName;
   const nextPlanDisplay = PLANS[nextPlan].displayName;
   const uid = existing.userId || getUserIdForEmail(existing.email);
@@ -1560,7 +1634,7 @@ export async function updatePlan(params: {
             params.patch?.custom_analyses_limit ?? existing.custom_analyses_limit ?? 0
           )
         )
-      : PLANS[nextPlan].analysesLimit;
+      : getBillingPlanTerms(nextPlan, resolvedPeriod).analyses;
   const nextAnalysesTotal =
     typeof params.analysesTotal === 'number'
       ? Math.max(0, params.analysesTotal)
@@ -1572,11 +1646,16 @@ export async function updatePlan(params: {
       ? Math.max(0, params.analysesLeft)
       : Math.max(0, nextAnalysesTotal - nextAnalysesUsed);
 
+  const defaultEndMs =
+    nextPlan === 'free'
+      ? null
+      : now + (resolvedPeriod === 'yearly' ? THREE_SIXTY_DAYS_MS : THIRTY_DAYS_MS);
+
   const timelineEntry: ForensicTimelineEntry = {
     id: `tl_${now}_${crypto.randomBytes(3).toString('hex')}`,
     timestamp: iso,
     type: 'admin_plan_change',
-    message: `Plan changed from ${prevPlanDisplay} to ${nextPlanDisplay}${params.reason ? ` - Reason: ${params.reason}` : ''} - By: ${params.adminEmail} - At: ${iso}`,
+    message: `Plan changed from ${prevPlanDisplay} to ${nextPlanDisplay} (${resolvedPeriod})${params.reason ? ` - Reason: ${params.reason}` : ''} - By: ${params.adminEmail} - At: ${iso}`,
     actor: params.adminEmail,
   };
 
@@ -1587,9 +1666,10 @@ export async function updatePlan(params: {
       userId: uid,
       email: existing.email,
       plan: nextPlan,
+      billing_period: resolvedPeriod,
       expired_from_plan: params.patch?.expired_from_plan ?? null,
       license_start: params.licenseStart !== undefined ? params.licenseStart : now,
-      license_end: params.licenseEnd !== undefined ? params.licenseEnd : now + THIRTY_DAYS_MS,
+      license_end: params.licenseEnd !== undefined ? params.licenseEnd : defaultEndMs,
       analyses_total: nextAnalysesTotal,
       analyses_used: nextAnalysesUsed,
       analyses_left: nextAnalysesLeft,
@@ -1609,11 +1689,13 @@ export async function updatePlan(params: {
     details: JSON.stringify({
       previousPlan: prevPlan,
       newPlan: nextPlan,
+      period: resolvedPeriod,
       previousPlanDisplay: prevPlanDisplay,
       newPlanDisplay: nextPlanDisplay,
       reason: params.reason || 'Admin plan update',
       analyses_total: nextAnalysesTotal,
       analyses_left: nextAnalysesLeft,
+      expiryDate: nextUser.expiry_date || null,
     }),
     ip: String(params.ip || '127.0.0.1').trim(),
   };
@@ -1812,7 +1894,9 @@ export interface AdminUserSummary {
   name: string;
   plan: string;
   planKey: PlanKey;
+  period: BillingPeriod | null;
   planExpiresAt: string | null;
+  expiryDate: string | null;
   analysesCount: number;
   totalAnalyses: number;
   analysesLeft: number;
@@ -1831,7 +1915,12 @@ function projectAdminUserSummary(u: ServerUserRecord, now = Date.now()): AdminUs
   const expiredFromPlan = isFree && u.expired_from_plan && u.expired_from_plan !== 'free'
     ? normalizePlanKey(u.expired_from_plan)
     : null;
-  const effectiveEnd = isFree && !expiredFromPlan ? null : u.license_end;
+  const contractEndParsed = u.contract_end_date ? Date.parse(String(u.contract_end_date)) : NaN;
+  const effectiveEnd = isFree && !expiredFromPlan
+    ? null
+    : pk === 'institutional' && Number.isFinite(contractEndParsed)
+    ? contractEndParsed
+    : u.license_end;
   const isExpired = Boolean(
     u.admin_locked ||
       u.locked ||
@@ -1844,6 +1933,26 @@ function projectAdminUserSummary(u: ServerUserRecord, now = Date.now()): AdminUs
     : Number(u.analyses_left || 0) <= 0 && Number(u.extra_credits || 0) <= 0
     ? 'exhausted'
     : 'active';
+
+  let resolvedPeriod: BillingPeriod | null = null;
+  if (!isFree) {
+    if (u.billing_period) {
+      resolvedPeriod = normalizeBillingPeriod(u.billing_period);
+    } else if (
+      typeof u.license_start === 'number' &&
+      typeof u.license_end === 'number' &&
+      u.license_end - u.license_start >= 180 * 24 * 60 * 60 * 1000
+    ) {
+      resolvedPeriod = 'yearly';
+    } else {
+      resolvedPeriod = 'monthly';
+    }
+  }
+
+  const expiryIso =
+    isFree || !effectiveEnd || !Number.isFinite(effectiveEnd)
+      ? null
+      : new Date(effectiveEnd).toISOString();
 
   const rawCreated = u.created_at ?? u.license_start ?? u.updated_at ?? null;
   const createdIso =
@@ -1859,10 +1968,9 @@ function projectAdminUserSummary(u: ServerUserRecord, now = Date.now()): AdminUs
     name: String(u.name || normalizeEmail(u.email).split('@')[0]),
     plan: PLANS[pk].displayName,
     planKey: pk,
-    planExpiresAt:
-      isFree || !u.license_end || !Number.isFinite(u.license_end)
-        ? null
-        : new Date(u.license_end).toISOString(),
+    period: resolvedPeriod,
+    planExpiresAt: expiryIso,
+    expiryDate: expiryIso,
     analysesCount: Math.max(0, Number(u.analyses_used || 0)),
     totalAnalyses: Math.max(0, Number(u.analyses_total || 0)),
     analysesLeft: Math.max(0, Number(u.analyses_left || 0)),
@@ -2802,6 +2910,7 @@ export async function getPricingPublicPayloadFromDb(): Promise<PricingPublicPayl
 
   for (const k of ['free', 'starter', 'pro', 'enterprise', 'institutional'] as PlanKey[]) {
     const p = cfg.plans[k];
+    const basePlan = PLANS[k];
     const entry: DynamicPlanPublic = {
       id: k,
       key: k,
@@ -2811,6 +2920,14 @@ export async function getPricingPublicPayloadFromDb(): Promise<PricingPublicPayl
       activePrice: k === 'free' ? 0 : cfg.launchDiscountActive ? p.launchPrice : p.originalPrice,
       analyses: p.analysesLimit,
       analysesLimit: p.analysesLimit,
+      licensingDays: p.licensingDays ?? basePlan.licensingDays,
+      yearlyPrice: p.yearlyPrice ?? basePlan.yearlyPrice,
+      yearlyRegularPrice: p.yearlyRegularPrice ?? basePlan.yearlyRegularPrice,
+      yearlyAnalysesLimit: p.yearlyAnalysesLimit ?? basePlan.yearlyAnalysesLimit,
+      yearlyLicensingDays: p.yearlyLicensingDays ?? basePlan.yearlyLicensingDays,
+      isContractPricing: p.isContractPricing ?? basePlan.isContractPricing,
+      noPublicPrice: p.noPublicPrice ?? basePlan.noPublicPrice,
+      noCheckout: p.noCheckout ?? basePlan.noCheckout,
       saved: p.savedLimit,
       savedLimit: p.savedLimit,
       features: [...p.features],
@@ -2828,6 +2945,7 @@ export async function getPricingPublicPayloadFromDb(): Promise<PricingPublicPayl
     updatedAt: cfg.updatedAt,
     plans: plansList,
     plansMap,
+    institutionalCheckoutAvailable: false,
   };
 }
 
@@ -2862,12 +2980,26 @@ export async function computeServerLicenseStatusFromDb(
   const pricing = await getPricingPublicPayloadFromDb();
   const planKey = normalizePlanKey(user.plan);
   const dynamicPlan = pricing.plansMap?.[planKey];
+  const resolvedPeriod: BillingPeriod =
+    planKey === 'free'
+      ? 'monthly'
+      : user.billing_period
+      ? normalizeBillingPeriod(user.billing_period)
+      : user.license_start && user.license_end && user.license_end - user.license_start >= 180 * 24 * 60 * 60 * 1000
+      ? 'yearly'
+      : 'monthly';
+  const periodAnalysesLimit =
+    resolvedPeriod === 'yearly'
+      ? dynamicPlan?.yearlyAnalysesLimit ?? PLANS[planKey].yearlyAnalysesLimit
+      : dynamicPlan?.analysesLimit;
+
   return computeLicenseStatus({
     plan: user.plan,
+    period: resolvedPeriod,
     licenseStart: user.license_start,
     licenseEnd: user.license_end,
     analysesUsed: user.analyses_used,
-    analysesLimitOverride: dynamicPlan?.analysesLimit,
+    analysesLimitOverride: periodAnalysesLimit,
     savedLimitOverride: dynamicPlan?.savedLimit === null ? Infinity : dynamicPlan?.savedLimit,
   });
 }

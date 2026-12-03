@@ -297,12 +297,12 @@ const getLandingFaqItems = (pricingData?: PricingPublicPayload | null) =>
     {
       question: 'One-time or subscription?',
       answer:
-        'One-time payment only via Paddle — there is no recurring subscription and no auto-renewal. Paid access runs for 30 days and expires automatically unless you decide to purchase again.',
+        'One-time payment, no renewal — Paddle checkout is locked to Quantity = 1 with zero recurring subscription or auto-renewal. Monthly passes grant 30 days of access and Yearly passes grant 360 days (saving 2 months), expiring automatically unless you purchase again. Enterprise contracts are arranged via WhatsApp or Admin only.',
     },
     {
       question: 'Can I refund?',
       answer:
-        'You can cancel and receive a full refund within 7 days of activation only if you have completed zero (0) successful analyses. Once 1 or more successful analyses are completed, the 30-day pass is non-refundable unless a reported tool issue goes unresolved for 7 days with 0 analyses completed.',
+        'You can cancel and receive a full refund within 7 days of activation only if you have completed zero (0) successful analyses. Once 1 or more successful analyses are completed, the one-time pass is non-refundable unless a reported tool issue goes unresolved for 7 days with 0 analyses completed.',
     },
     {
       question: 'Is my data private?',
@@ -785,6 +785,18 @@ function AppContent() {
       plan: verifiedPlan,
       planName: planDisplay,
       planPrice,
+      period:
+        meData?.period ??
+        meData?.billing_period ??
+        data?.period ??
+        data?.user?.billing_period ??
+        existing?.period ??
+        null,
+      daysTotal: Number(
+        meData?.days_total ??
+          data?.days_total ??
+          ((meData?.period ?? data?.period) === 'yearly' ? 360 : 30)
+      ),
       features: planFeatures,
       maxSaved: maxSavedVal,
       savedCount:
@@ -1010,21 +1022,26 @@ function AppContent() {
           )
           .catch(() => {});
 
+        const isYearlyUnlock =
+          String(data?.period || data?.user?.billing_period || '').toLowerCase() === 'yearly';
+        const unlockDaysLabel = isYearlyUnlock ? '360-day' : '30-day';
         const unlockBanner = isCreditPackCheckout
           ? data?.message ||
             `Added ${summaryLabel} — Credits Balance: ${updatedUser.creditsBalance ?? 0} (Never expires)`
           : data?.switched && data?.message
           ? String(data.message)
-          : verifiedPlan === 'pro'
+          : data?.message
+          ? String(data.message)
+          : verifiedPlan === 'pro' && !isYearlyUnlock
           ? 'One-time 30-day PRO access activated! PRO plan is now active.'
-          : data?.message || `Welcome to ${planDisplay} — Payment Successful!`;
+          : `One-time ${unlockDaysLabel} ${planDisplay} access activated! One-time payment, no renewal.`;
         const unlockToast = isCreditPackCheckout
           ? `${summaryLabel} added to your balance!`
           : data?.switched && data?.message
           ? String(data.message)
-          : verifiedPlan === 'pro'
+          : verifiedPlan === 'pro' && !isYearlyUnlock
           ? 'One-time 30-day PRO access activated!'
-          : `Welcome to AQARI ${planDisplay} - Unlocked for 30 Days!`;
+          : `Welcome to AQARI ${planDisplay} - Unlocked for ${isYearlyUnlock ? 360 : 30} Days!`;
         try {
           sessionStorage.setItem('aqari_unlock_msg', unlockBanner);
           sessionStorage.setItem('aqari_unlock_toast', unlockToast);
@@ -1284,6 +1301,11 @@ function AppContent() {
             plan: serverPlan,
             planName: data.plan_name || data.license?.displayName || serverCfg.displayName,
             planPrice: serverPlan === 'free' ? 0 : serverCfg.priceUSD,
+            period: data.period ?? data.billing_period ?? data.user?.billing_period ?? null,
+            daysTotal: Number(
+              data.days_total ??
+                ((data.period ?? data.billing_period ?? data.user?.billing_period) === 'yearly' ? 360 : 30)
+            ),
             features: Array.isArray(data.features) ? data.features : serverCfg.features,
             maxSaved: serverMaxSaved,
             savedCount:
@@ -1573,11 +1595,17 @@ function AppContent() {
         const serverDay29Reminder = Boolean(data.day29Reminder);
         const serverExpiryBanner = data.expiryBanner ?? null;
         const serverExpiryDateFormatted = data.expiryDateFormatted ?? null;
+        const serverPeriod = data.period ?? data.billing_period ?? data.user?.billing_period ?? null;
+        const serverDaysTotal = Number(
+          data.days_total ?? (serverPeriod === 'yearly' ? 360 : 30)
+        );
 
         const changed =
           !user ||
           typeof user.analysesLeft !== 'number' ||
           normalizePlanKey(user.plan) !== serverPlan ||
+          (user.period ?? null) !== serverPeriod ||
+          (user.daysTotal ?? 30) !== serverDaysTotal ||
           user.planName !== serverPlanName ||
           user.planPrice !== serverPlanPrice ||
           JSON.stringify(user.features || []) !== JSON.stringify(serverFeatures) ||
@@ -1646,6 +1674,8 @@ function AppContent() {
             plan: serverPlan,
             planName: serverPlanName,
             planPrice: serverPlanPrice,
+            period: serverPeriod,
+            daysTotal: serverDaysTotal,
             features: serverFeatures,
             maxSaved: serverMaxSaved,
             savedCount:
@@ -2687,7 +2717,7 @@ function AppContent() {
                               You used 3 free analyses. Upgrade to continue.
                             </h2>
                             <p className="text-xs text-zinc-400 mt-0.5">
-                              Your past analyses and reports remain available. Choose a one-time 30-day pass below:
+                              Your past analyses and reports remain available. Choose a one-time pass below (Monthly 30d or Yearly 360d on Pricing page):
                             </p>
                           </div>
                         </div>
@@ -2711,7 +2741,7 @@ function AppContent() {
                             >
                               7-Day Refund &amp; Issue Policy
                             </button>{' '}
-                            (one-time 30-day pass, no auto-renewal).
+                            (One-time payment, no renewal).
                           </span>
                         </label>
 
@@ -3514,7 +3544,7 @@ function AppContent() {
                 <ShieldCheck className="w-5 h-5 text-[#D4AF37]" />
                 <h3 className="text-base font-bold text-white">No Subscription</h3>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  One-time payment for 30-day access. Zero automatic renewals, hidden fees, or lock-in.
+                  One-time payment, no renewal (30-day Monthly or 360-day Yearly). Zero automatic renewals or lock-in.
                 </p>
               </div>
             </div>

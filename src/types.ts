@@ -6,6 +6,7 @@ import type {
 
 export type { BenchmarkComparisonResult, CityBenchmarkComparisonResult, MarketBenchmarkRecord };
 export type CurrencyCode = 'USD' | 'OMR' | 'AED' | 'GBP';
+export type BillingPeriod = 'monthly' | 'yearly';
 
 export interface SavedAnalysis {
   id: string;
@@ -167,6 +168,9 @@ export interface User {
   plan: 'free' | 'starter' | 'pro' | 'enterprise' | 'institutional';
   planName?: 'FREE' | 'STARTER' | 'PROFESSIONAL' | 'SOVEREIGN' | 'ENTERPRISE' | string;
   planPrice?: number;
+  period?: BillingPeriod | null;
+  billingPeriod?: BillingPeriod | null;
+  daysTotal?: number;
   features?: string[];
   subscriptionPlan?: 'free' | 'starter' | 'pro' | 'enterprise' | 'institutional' | string;
   subscriptionStatus?: 'active' | 'expired' | 'trial' | 'free' | 'cancelled' | 'past_due';

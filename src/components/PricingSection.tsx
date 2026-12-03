@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { CurrencyCode, RemoteConfig, User } from '../types';
+import { CurrencyCode, RemoteConfig, User, BillingPeriod } from '../types';
 import {
   PLANS,
   PricingPublicPayload,
@@ -10,6 +10,8 @@ import {
   DEFAULT_LAUNCH_END_DATE_MS,
   findPlanPricing,
   getShortPlanLabel,
+  getBillingPlanTerms,
+  normalizeBillingPeriod,
 } from '../../lib/plans';
 import { formatPrice } from '../utils/formatters';
 import {
@@ -54,6 +56,8 @@ interface PricingSectionProps {
   isStandalonePage?: boolean;
 }
 
+type PaidTierCardKey = 'starter' | 'pro' | 'enterprise';
+
 export const PricingSection: React.FC<PricingSectionProps> = ({
   currentCurrency,
   pricingData: externalPricing,
@@ -64,8 +68,16 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
   isStandalonePage = false,
 }) => {
   const [livePricing, setLivePricing] = useState<PricingPublicPayload | null>(externalPricing || null);
+  const [periodByPlan, setPeriodByPlan] = useState<Record<PaidTierCardKey, BillingPeriod>>({
+    starter: 'monthly',
+    pro: 'monthly',
+    enterprise: 'monthly',
+  });
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
-  const [lastFailedPlan, setLastFailedPlan] = useState<'starter' | 'pro' | 'enterprise' | 'institutional' | null>(null);
+  const [lastFailedChoice, setLastFailedChoice] = useState<{
+    plan: 'starter' | 'pro' | 'enterprise' | 'institutional';
+    period: BillingPeriod;
+  } | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [refundAccepted, setRefundAccepted] = useState<boolean>(false);
@@ -145,22 +157,71 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     day: 'numeric',
   });
 
-  const handlePayPaddle = async (planId: 'starter' | 'pro' | 'enterprise' | 'institutional') => {
+  const currentPlanKey: PlanKey | null = user
+    ? user.plan === 'starter' ||
+      user.plan === 'pro' ||
+      user.plan === 'enterprise' ||
+      user.plan === 'institutional' ||
+      user.plan === 'free'
+      ? user.plan
+      : 'free'
+    : null;
+  const expiryMs = user?.subscriptionEndsAt ?? user?.subscriptionExpiry ?? null;
+  const isPaidPlanExpired = Boolean(
+    user &&
+      currentPlanKey &&
+      currentPlanKey !== 'free' &&
+      (user.subscriptionStatus === 'expired' ||
+        user.packageExpired ||
+        (expiryMs !== null && Date.now() >= expiryMs))
+  );
+  const hasActivePaidPlan = Boolean(
+    user && currentPlanKey && currentPlanKey !== 'free' && !isPaidPlanExpired
+  );
+  const activePeriod: BillingPeriod = normalizeBillingPeriod(
+    user?.period ??
+      user?.billingPeriod ??
+      (expiryMs &&
+      user?.subscriptionStartAt &&
+      expiryMs - user.subscriptionStartAt >= 180 * 24 * 60 * 60 * 1000
+        ? 'yearly'
+        : 'monthly')
+  );
+  const activeUntilMMDD =
+    user?.expiryDateFormatted || (expiryMs ? formatPaddleDateMMDDYYYY(expiryMs) : '');
+
+  const handlePayPaddle = async (
+    planId: 'starter' | 'pro' | 'enterprise' | 'institutional',
+    period: BillingPeriod = 'monthly'
+  ) => {
+    if (planId === 'institutional') {
+      setShowEnterpriseModal(true);
+      return;
+    }
+
     if (!user) {
       onOpenAuth();
       return;
     }
 
-    if (hasActivePaidPlan && currentPlanKey === planId) {
-      setLastFailedPlan(null);
+    if (hasActivePaidPlan && currentPlanKey === planId && activePeriod === period) {
+      setLastFailedChoice(null);
       showError(
         `You already own ${getShortPlanLabel(planId)} until ${activeUntilMMDD || 'expiry'}. You can buy a different plan to switch, or wait until expiry.`
       );
       return;
     }
 
+    if (hasActivePaidPlan && currentPlanKey === planId && activePeriod === 'yearly' && period === 'monthly') {
+      setLastFailedChoice(null);
+      showError(
+        `You already own ${getShortPlanLabel(planId)} Yearly until ${activeUntilMMDD || 'expiry'}. You can upgrade to a higher tier or wait until expiry.`
+      );
+      return;
+    }
+
     if (!refundAccepted) {
-      setLastFailedPlan(null);
+      setLastFailedChoice(null);
       setHighlightPolicy(true);
       showError('Please agree to the "7-Day Refund & Issue Policy" checkbox below before checkout.');
       setTimeout(() => setHighlightPolicy(false), 3000);
@@ -169,25 +230,26 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
 
     const acceptedAt = new Date().toISOString();
     setLoadingPlan(planId);
-    setLastFailedPlan(null);
+    setLastFailedChoice(null);
     setErrorToast(null);
     setSuccessToast(null);
 
     try {
       await openPaddleCheckout({
         plan: planId,
+        period,
         email: user.email,
         userId: user.id || user.googleId,
         refundAcceptedAt: acceptedAt,
         onVerified: (verifyData) => {
           setLoadingPlan(null);
-          setLastFailedPlan(null);
+          setLastFailedChoice(null);
           showSuccess(verifyData?.message || PADDLE_PRO_SUCCESS_MESSAGE);
         },
         onError: (msg) => {
           console.error('[Paddle] Checkout failed in PricingSection:', msg);
           setLoadingPlan(null);
-          setLastFailedPlan(planId);
+          setLastFailedChoice({ plan: planId, period });
           const safeMsg = msg || 'Checkout unavailable, please try again in 1 minute';
           showError(safeMsg, true);
           if (/authentication required|sign in/i.test(safeMsg)) {
@@ -201,7 +263,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     } catch (err: any) {
       console.error('[Paddle] Checkout exception in PricingSection:', err);
       setLoadingPlan(null);
-      setLastFailedPlan(planId);
+      setLastFailedChoice({ plan: planId, period });
       const rawMsg = String(err?.message || '');
       const safeMsg = rawMsg || 'Checkout unavailable, please try again in 1 minute';
       showError(safeMsg, true);
@@ -211,7 +273,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     }
   };
 
-  const handleChoosePlan = async (planId: PlanKey) => {
+  const handleChoosePlan = async (planId: PlanKey, period: BillingPeriod = 'monthly') => {
     if (planId === 'free') {
       if (!user) {
         onOpenAuth();
@@ -228,7 +290,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       return;
     }
 
-    await handlePayPaddle(planId);
+    await handlePayPaddle(planId, period);
   };
 
   const handleSubmitEnterpriseInquiry = async (e: React.FormEvent) => {
@@ -267,77 +329,88 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     }
   };
 
-  const getTierData = (key: PlanKey) => {
+  const getTierData = (key: PlanKey, period: BillingPeriod = 'monthly') => {
     const dyn = findPlanPricing(livePricing, key);
     const fallback = PLANS[key];
-    const originalPrice = dyn ? dyn.originalPrice : fallback.originalPrice;
-    const launchPrice = dyn ? dyn.launchPrice : fallback.launchPrice;
-    const activePrice =
-      key === 'free'
-        ? 0
-        : dyn
-        ? dyn.activePrice
-        : launchActive
-        ? fallback.launchPrice
-        : fallback.originalPrice;
-    const analysesLimit = dyn ? dyn.analysesLimit : fallback.analysesLimit;
+    const terms = getBillingPlanTerms(key, period, livePricing);
     const features = dyn ? dyn.features : fallback.features;
-    return { originalPrice, launchPrice, activePrice, analysesLimit, features };
+    return {
+      originalPrice: terms.regularPrice,
+      activePrice: key === 'free' ? 0 : terms.price,
+      analysesLimit: terms.analyses,
+      days: terms.days,
+      features,
+    };
   };
 
-  const free = getTierData('free');
-  const starter = getTierData('starter');
-  const pro = getTierData('pro');
-  const enterprise = getTierData('enterprise');
-  const institutional = getTierData('institutional');
+  const free = getTierData('free', 'monthly');
+  const starterPeriod = periodByPlan.starter;
+  const proPeriod = periodByPlan.pro;
+  const sovereignPeriod = periodByPlan.enterprise;
 
-  const currentPlanKey: PlanKey | null = user
-    ? user.plan === 'starter' ||
-      user.plan === 'pro' ||
-      user.plan === 'enterprise' ||
-      user.plan === 'institutional' ||
-      user.plan === 'free'
-      ? user.plan
-      : 'free'
-    : null;
-  const expiryMs = user?.subscriptionEndsAt ?? user?.subscriptionExpiry ?? null;
-  const isPaidPlanExpired = Boolean(
-    user &&
-      currentPlanKey &&
-      currentPlanKey !== 'free' &&
-      (user.subscriptionStatus === 'expired' ||
-        user.packageExpired ||
-        (expiryMs !== null && Date.now() >= expiryMs))
-  );
-  const hasActivePaidPlan = Boolean(
-    user && currentPlanKey && currentPlanKey !== 'free' && !isPaidPlanExpired
-  );
-  const activeUntilMMDD =
-    user?.expiryDateFormatted || (expiryMs ? formatPaddleDateMMDDYYYY(expiryMs) : '');
+  const starter = getTierData('starter', starterPeriod);
+  const pro = getTierData('pro', proPeriod);
+  const enterprise = getTierData('enterprise', sovereignPeriod);
+  const institutional = getTierData('institutional', 'monthly');
+
+  const isPaidTierDisabled = (tierId: PaidTierCardKey, cardPeriod: BillingPeriod): boolean => {
+    if (!hasActivePaidPlan || currentPlanKey !== tierId) return false;
+    if (activePeriod === cardPeriod) return true;
+    if (activePeriod === 'yearly' && cardPeriod === 'monthly') return true;
+    return false;
+  };
+
+  const getPaidTierCtaLabel = (
+    tierId: PaidTierCardKey,
+    shortName: string,
+    cardPeriod: BillingPeriod,
+    activePrice: number
+  ): string => {
+    const priceLabel = formatPrice(activePrice, currentCurrency);
+    const periodSuffix = cardPeriod === 'yearly' ? ' Yearly' : '';
+    if (hasActivePaidPlan && currentPlanKey === tierId) {
+      if (activePeriod === cardPeriod) {
+        return activeUntilMMDD
+          ? `Current Plan - Active until ${activeUntilMMDD}`
+          : 'Current Plan';
+      }
+      if (activePeriod === 'monthly' && cardPeriod === 'yearly') {
+        return `Upgrade to Yearly (${priceLabel})`;
+      }
+      return 'Yearly Active';
+    }
+    if (hasActivePaidPlan) {
+      return `Switch to ${shortName}${periodSuffix} (${priceLabel})`;
+    }
+    return `Buy ${shortName}${periodSuffix} (${priceLabel})`;
+  };
 
   const tiers: Array<{
     id: PlanKey;
     name: string;
     subtitle: string;
     badge?: string;
+    selectedPeriod?: BillingPeriod;
     originalPrice: number;
-    launchPrice: number;
     activePrice: number;
+    days: number;
     popular?: boolean;
     highValue?: boolean;
     contractOnly?: boolean;
     analysesLimitText: string;
+    yearlyBannerText?: string;
     icon: React.ReactNode;
     features: string[];
     ctaLabel: string;
+    disabled?: boolean;
   }> = [
     {
       id: 'free',
       name: 'FREE',
       subtitle: 'Exploratory trial underwriting',
       originalPrice: free.originalPrice,
-      launchPrice: free.launchPrice,
       activePrice: 0,
+      days: 30,
       analysesLimitText: `${free.analysesLimit} Free Analyses (Never expires by days)`,
       icon: <Building2 className="w-5 h-5 text-zinc-400" />,
       features: free.features,
@@ -346,46 +419,45 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         : currentPlanKey === 'free'
         ? 'Current Plan'
         : 'Switch to FREE',
+      disabled: Boolean(user && currentPlanKey === 'free'),
     },
     {
       id: 'starter',
       name: 'STARTER',
       subtitle: 'Individual cross-border investors',
+      selectedPeriod: starterPeriod,
       originalPrice: starter.originalPrice,
-      launchPrice: starter.launchPrice,
       activePrice: starter.activePrice,
-      analysesLimitText: `${starter.analysesLimit} Analyses / 30 days`,
+      days: starter.days,
+      analysesLimitText: `${starter.analysesLimit.toLocaleString('en-US')} Analyses / ${starter.days} days`,
+      yearlyBannerText:
+        starterPeriod === 'yearly'
+          ? `Save 2 months - ${formatPrice(starter.activePrice, currentCurrency)} for ${starter.days} days`
+          : undefined,
       icon: <Building2 className="w-5 h-5 text-zinc-300" />,
       features: starter.features,
-      ctaLabel:
-        hasActivePaidPlan && currentPlanKey === 'starter'
-          ? activeUntilMMDD
-            ? `Current Plan - Active until ${activeUntilMMDD}`
-            : 'Current Plan'
-          : hasActivePaidPlan
-          ? `Switch to STARTER (${formatPrice(starter.activePrice, currentCurrency)})`
-          : `Buy STARTER (${formatPrice(starter.activePrice, currentCurrency)})`,
+      ctaLabel: getPaidTierCtaLabel('starter', 'STARTER', starterPeriod, starter.activePrice),
+      disabled: isPaidTierDisabled('starter', starterPeriod),
     },
     {
       id: 'pro',
       name: 'PROFESSIONAL',
       subtitle: 'Brokers, syndicators & family offices',
       badge: 'MAIN MARKETING PLAN',
+      selectedPeriod: proPeriod,
       originalPrice: pro.originalPrice,
-      launchPrice: pro.launchPrice,
       activePrice: pro.activePrice,
+      days: pro.days,
       popular: true,
-      analysesLimitText: `${pro.analysesLimit} Analyses / 30 days`,
+      analysesLimitText: `${pro.analysesLimit.toLocaleString('en-US')} Analyses / ${pro.days} days`,
+      yearlyBannerText:
+        proPeriod === 'yearly'
+          ? `Save 2 months - ${formatPrice(pro.activePrice, currentCurrency)} for ${pro.days} days`
+          : undefined,
       icon: <Zap className="w-5 h-5 text-[#D4AF37]" />,
       features: pro.features,
-      ctaLabel:
-        hasActivePaidPlan && currentPlanKey === 'pro'
-          ? activeUntilMMDD
-            ? `Current Plan - Active until ${activeUntilMMDD}`
-            : 'Current Plan'
-          : hasActivePaidPlan
-          ? `Switch to PRO (${formatPrice(pro.activePrice, currentCurrency)})`
-          : `Buy PRO (${formatPrice(pro.activePrice, currentCurrency)})`,
+      ctaLabel: getPaidTierCtaLabel('pro', 'PRO', proPeriod, pro.activePrice),
+      disabled: isPaidTierDisabled('pro', proPeriod),
     },
     {
       id: 'enterprise',
@@ -393,34 +465,34 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       subtitle: 'Funds, REITs & institutional desks',
       badge: 'HIGHEST INSTITUTIONAL VALUE',
       highValue: true,
+      selectedPeriod: sovereignPeriod,
       originalPrice: enterprise.originalPrice,
-      launchPrice: enterprise.launchPrice,
       activePrice: enterprise.activePrice,
-      analysesLimitText: `${enterprise.analysesLimit} Analyses / 30 days`,
+      days: enterprise.days,
+      analysesLimitText: `${enterprise.analysesLimit.toLocaleString('en-US')} Analyses / ${enterprise.days} days`,
+      yearlyBannerText:
+        sovereignPeriod === 'yearly'
+          ? `Save 2 months - ${formatPrice(enterprise.activePrice, currentCurrency)} for ${enterprise.days} days`
+          : undefined,
       icon: <Crown className="w-5 h-5 text-purple-400" />,
       features: enterprise.features,
-      ctaLabel:
-        hasActivePaidPlan && currentPlanKey === 'enterprise'
-          ? activeUntilMMDD
-            ? `Current Plan - Active until ${activeUntilMMDD}`
-            : 'Current Plan'
-          : hasActivePaidPlan
-          ? `Switch to SOVEREIGN (${formatPrice(enterprise.activePrice, currentCurrency)})`
-          : `Buy SOVEREIGN (${formatPrice(enterprise.activePrice, currentCurrency)})`,
+      ctaLabel: getPaidTierCtaLabel('enterprise', 'SOVEREIGN', sovereignPeriod, enterprise.activePrice),
+      disabled: isPaidTierDisabled('enterprise', sovereignPeriod),
     },
     {
       id: 'institutional',
       name: 'ENTERPRISE',
       subtitle: 'Custom SLA & contract pricing',
-      badge: 'CONTRACT PRICING',
+      badge: 'CONTRACT ONLY',
       contractOnly: true,
-      originalPrice: institutional.originalPrice,
-      launchPrice: institutional.launchPrice,
-      activePrice: institutional.activePrice,
+      originalPrice: 0,
+      activePrice: 0,
+      days: 360,
       analysesLimitText: 'Custom limits per contract',
       icon: <Briefcase className="w-5 h-5 text-sky-400" />,
       features: institutional.features,
-      ctaLabel: 'Contact Sales / Request Contract',
+      ctaLabel: 'Contact via WhatsApp / Admin',
+      disabled: false,
     },
   ];
 
@@ -456,13 +528,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         >
           <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
           <span className="flex-1">{errorToast}</span>
-          {lastFailedPlan && (
+          {lastFailedChoice && (
             <button
               type="button"
               onClick={() => {
-                const retryTarget = lastFailedPlan;
+                const retryTarget = lastFailedChoice;
                 setErrorToast(null);
-                void handlePayPaddle(retryTarget);
+                void handlePayPaddle(retryTarget.plan, retryTarget.period);
               }}
               className="px-3 py-1.5 rounded-lg bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs min-h-[44px] flex items-center justify-center shrink-0 cursor-pointer"
             >
@@ -473,7 +545,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
             type="button"
             onClick={() => {
               setErrorToast(null);
-              setLastFailedPlan(null);
+              setLastFailedChoice(null);
             }}
             aria-label="Dismiss error"
             className="text-zinc-400 hover:text-white ml-1 text-sm font-bold min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
@@ -487,13 +559,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       <div className="text-center max-w-3xl mx-auto mb-10">
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/25 text-xs font-mono text-[#D4AF37] mb-3">
           <Sparkles className="w-3.5 h-3.5" />
-          <span>30-DAY ONE-TIME ACCESS • NO AUTO-RENEW</span>
+          <span>ONE-TIME PAYMENT, NO RENEWAL • MONTHLY (30D) OR YEARLY (360D)</span>
         </div>
         <h2 className="text-3xl sm:text-5xl font-bold tracking-tight text-white">
           Transparent Terminal Pricing
         </h2>
         <p className="text-zinc-400 text-sm mt-3 leading-relaxed">
-          All plans are one-time 30-day access passes (no auto-renew, no automatic charges). Extra Credit Packs never expire and work independently after plan expiry.
+          All plans are One-time payment, no renewal (30-day Monthly or 360-day Yearly passes, Quantity = 1 locked, zero auto-renewal). Toggle Monthly or Yearly per plan below.
         </p>
 
         {launchActive && (
@@ -516,14 +588,16 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       {/* 5-Tier Pricing Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 items-stretch">
         {tiers.map((tier) => {
-          const isCurrentPlan = Boolean(
-            user &&
-              currentPlanKey === tier.id &&
-              (tier.id === 'free' || hasActivePaidPlan)
-          );
+          const isPaidSelectable =
+            tier.id === 'starter' || tier.id === 'pro' || tier.id === 'enterprise';
+          const selectedPeriod: BillingPeriod = tier.selectedPeriod || 'monthly';
+          const isCurrentPlan = Boolean(tier.disabled);
           const isLoadingThis = loadingPlan === tier.id;
           const showLaunchStrike =
-            launchActive && tier.id !== 'free' && tier.originalPrice > tier.activePrice;
+            !tier.contractOnly &&
+            tier.id !== 'free' &&
+            tier.originalPrice > tier.activePrice &&
+            (launchActive || selectedPeriod === 'yearly');
 
           return (
             <div
@@ -557,7 +631,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 <div className="absolute inset-0 bg-black/70 backdrop-blur-sm rounded-[24px] z-20 flex flex-col items-center justify-center p-6 text-center space-y-3">
                   <Loader2 className="w-8 h-8 animate-spin text-[#D4AF37]" />
                   <div className="text-xs font-mono font-bold text-white">Creating Secure Checkout...</div>
-                  <div className="text-[10px] font-mono text-zinc-400">Connecting with Paddle</div>
+                  <div className="text-[10px] font-mono text-zinc-400">One-time payment, no renewal • Qty 1</div>
                 </div>
               )}
 
@@ -572,42 +646,95 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                   </div>
                 </div>
 
-                {/* Price Block with Explicit Real + Launch + Renewal Disclosure */}
-                <div className="my-3.5 pb-3.5 border-b border-white/[0.08]">
-                  {showLaunchStrike && (
-                    <div className="flex items-center gap-2 mb-0.5">
-                      <span className="text-xs font-mono text-zinc-500 line-through">
-                        {formatPrice(tier.originalPrice, currentCurrency)}
-                      </span>
-                      <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        LAUNCH PRICE
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-3xl font-black font-mono text-white tracking-tight">
-                      {tier.activePrice === 0
-                        ? 'FREE'
-                        : formatPrice(tier.activePrice, currentCurrency)}
-                    </span>
-                    {tier.activePrice > 0 && (
-                      <span className="text-[11px] font-mono text-zinc-400">/ 30 days</span>
-                    )}
+                {/* Per-Plan Monthly / Yearly One-Time Toggle */}
+                {isPaidSelectable && (
+                  <div
+                    role="group"
+                    aria-label={`${tier.name} billing period`}
+                    className="mt-2.5 grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/60 border border-white/10"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPeriodByPlan((prev) => ({ ...prev, [tier.id as PaidTierCardKey]: 'monthly' }))
+                      }
+                      className={`py-1.5 px-2 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer ${
+                        selectedPeriod === 'monthly'
+                          ? 'bg-[#D4AF37] text-black'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Monthly (30d)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPeriodByPlan((prev) => ({ ...prev, [tier.id as PaidTierCardKey]: 'yearly' }))
+                      }
+                      className={`py-1.5 px-2 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer ${
+                        selectedPeriod === 'yearly'
+                          ? 'bg-emerald-400 text-black'
+                          : 'text-emerald-300/80 hover:text-emerald-200'
+                      }`}
+                    >
+                      Yearly (360d)
+                    </button>
                   </div>
+                )}
 
-                  {tier.id !== 'free' && (
-                    <div className="mt-1.5 text-[10px] font-mono text-amber-200/90 leading-snug">
-                      {tier.contractOnly ? (
-                        <span>
-                          Starting at {formatPrice(tier.originalPrice, currentCurrency)}/30 days standard, Launch ends {launchEndDateStr} - Final price per contract
+                {/* Price Block */}
+                <div className="my-3.5 pb-3.5 border-b border-white/[0.08]">
+                  {tier.contractOnly ? (
+                    <>
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-2xl font-black font-mono text-sky-300 tracking-tight">
+                          Custom Contract
                         </span>
-                      ) : (
-                        <span>
-                          One-time 30-day access (Std {formatPrice(tier.originalPrice, currentCurrency)}) • No auto-renew • Launch ends {launchEndDateStr}
-                        </span>
+                      </div>
+                      <div className="mt-1.5 text-[10px] font-mono text-sky-200/90 leading-snug">
+                        No self-serve checkout or public fee. Tailored multi-seat terms, SLA &amp; quotas arranged directly.
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {showLaunchStrike && (
+                        <div className="flex items-center gap-2 mb-0.5">
+                          <span className="text-xs font-mono text-zinc-500 line-through">
+                            {formatPrice(tier.originalPrice, currentCurrency)}
+                          </span>
+                          <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            {selectedPeriod === 'yearly' ? 'SAVE 2 MONTHS' : 'LAUNCH PRICE'}
+                          </span>
+                        </div>
                       )}
-                    </div>
+
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-3xl font-black font-mono text-white tracking-tight">
+                          {tier.id === 'free'
+                            ? 'FREE'
+                            : formatPrice(tier.activePrice, currentCurrency)}
+                        </span>
+                        {tier.id !== 'free' && (
+                          <span className="text-[11px] font-mono text-zinc-400">
+                            / {tier.days} days
+                          </span>
+                        )}
+                      </div>
+
+                      {tier.yearlyBannerText && (
+                        <div className="mt-1.5 px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-mono font-bold text-emerald-300 leading-snug">
+                          {tier.yearlyBannerText}
+                        </div>
+                      )}
+
+                      {tier.id !== 'free' && (
+                        <div className="mt-1.5 text-[10px] font-mono text-amber-200/90 leading-snug">
+                          <span>
+                            One-time payment, no renewal • {tier.days}-day pass (Qty 1) • Launch ends {launchEndDateStr}
+                          </span>
+                        </div>
+                      )}
+                    </>
                   )}
 
                   <div className="text-[11px] font-mono text-[#D4AF37] mt-2 font-semibold">
@@ -648,7 +775,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 <button
                   type="button"
                   disabled={isLoadingThis || isCurrentPlan}
-                  onClick={() => handleChoosePlan(tier.id)}
+                  onClick={() => handleChoosePlan(tier.id, selectedPeriod)}
                   className={`w-full py-3 px-3 rounded-xl text-[11px] font-bold font-mono tracking-wider transition-all duration-300 flex items-center justify-center gap-1.5 cursor-pointer shadow-lg min-h-[44px] ${
                     isCurrentPlan
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 cursor-default'
@@ -676,14 +803,14 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                     </>
                   )}
                 </button>
-                {tier.activePrice > 0 && !tier.contractOnly && (
+                {isPaidSelectable && (
                   <p className="text-[9px] font-mono text-zinc-400 text-center leading-snug">
-                    One-time 30-day payment • No auto-renew • 7-Day Refund
+                    One-time payment, no renewal • {tier.days} days • Qty 1 • 7-Day Refund
                   </p>
                 )}
                 {tier.contractOnly && (
                   <p className="text-[9px] font-mono text-sky-300/80 text-center leading-snug">
-                    Bounded contract terms • Dedicated SLA &amp; Onboarding
+                    Contact via WhatsApp / Admin • Dedicated SLA &amp; Onboarding
                   </p>
                 )}
               </div>
@@ -753,7 +880,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
             className="mt-0.5 w-4 h-4 accent-[#D4AF37] rounded cursor-pointer shrink-0"
           />
           <span className="text-xs font-mono text-zinc-200 leading-relaxed">
-            By purchasing, you agree to{' '}
+            By purchasing, you confirm a One-time payment, no renewal (Quantity: 1) and agree to{' '}
             <a
               href="/refund-policy"
               onClick={(e) => {
@@ -792,7 +919,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           <span>Secure Paddle 256-Bit SSL Checkout</span>
         </span>
         <span className="text-zinc-600">•</span>
-        <span>Server-Enforced Quotas &amp; Credits</span>
+        <span>One-time payment, no renewal (Qty 1 locked)</span>
         <span className="text-zinc-600">•</span>
         <span>Cited Benchmark Sources Only (No live exchange claims or legal/tax guarantees)</span>
       </div>
@@ -815,16 +942,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
               <Briefcase className="w-4 h-4" />
               <span>AQARI ENTERPRISE CONTRACT DESK</span>
             </div>
-            <h3 className="text-xl font-bold text-white">Request Enterprise Contract</h3>
+            <h3 className="text-xl font-bold text-white">Contact via WhatsApp / Admin</h3>
             <p className="text-xs text-zinc-400 mt-1">
-              Starting price:{' '}
-              <strong className="text-zinc-300 line-through">
-                ${institutional.originalPrice.toLocaleString('en-US')}/30 days
-              </strong>{' '}
-              <strong className="text-sky-300">
-                ${institutional.activePrice.toLocaleString('en-US')}/30 days Launch Starting Rate
-              </strong>{' '}
-              (One-time 30-day cycle • No auto-renew • Launch ends {launchEndDateStr}). Final pricing, analysis quotas, team seats, portfolio caps, API limits &amp; SLA are defined per written contract.
+              Enterprise access has no online self-serve checkout or public fee. Final pricing, analysis quotas, team seats, portfolio caps, API limits &amp; SLA are configured per written contract directly with our Admin desk.
             </p>
             {entSuccessMsg && (
               <div className="mt-4 p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-mono flex items-start gap-2">
@@ -907,35 +1027,15 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 {entSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
                 <span>Submit Enterprise Contract Request</span>
               </button>
-              {Boolean(livePricing?.institutionalCheckoutAvailable) && (
-                <button
-                  type="button"
-                  disabled={loadingPlan === 'institutional'}
-                  onClick={() => {
-                    setShowEnterpriseModal(false);
-                    void handlePayPaddle('institutional');
-                  }}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] hover:brightness-110 text-black font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {loadingPlan === 'institutional' ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <CreditCard className="w-4 h-4" />
-                  )}
-                  <span>
-                    Pay ${institutional.activePrice.toLocaleString('en-US')} One-Time Enterprise Launch via Paddle
-                  </span>
-                </button>
-              )}
             </form>
 
-            {/* Fixed Direct Contact AQARI Enterprise Desk Card (Uneditable) */}
+            {/* Fixed Direct Contact AQARI Enterprise Desk Card */}
             <div className="mt-5 p-4 rounded-2xl bg-black/70 border border-[#D4AF37]/35 space-y-2.5">
               <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#D4AF37]">
                 [CONTACT AQARI ENTERPRISE DESK]
               </div>
               <p className="text-xs text-zinc-300">
-                For Enterprise contract questions, contact us directly.
+                Contact via WhatsApp / Admin to finalize custom Enterprise terms.
               </p>
               <div className="space-y-2 text-xs font-mono">
                 <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/10">

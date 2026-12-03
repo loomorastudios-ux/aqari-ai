@@ -4,7 +4,7 @@ import {
   PLANS,
   PricingPublicPayload,
   normalizePlanKey,
-  getPlanPricingSnapshot,
+  normalizeBillingPeriod,
 } from '../../lib/plans';
 import {
   X,
@@ -31,15 +31,11 @@ export const LimitModal: React.FC<LimitModalProps> = ({
   isOpen,
   onClose,
   user,
-  pricingData,
   onOpenPricing,
   mode = 'quota',
   onRequestEnterpriseDemo,
 }) => {
   if (!isOpen) return null;
-
-  const pricingSnap = getPlanPricingSnapshot(pricingData);
-  const institutionalActivePriceStr = `$${pricingSnap.institutional.activePrice.toLocaleString('en-US')}`;
 
   const formatMMDDYYYY = (ms: number): string => {
     const d = new Date(ms);
@@ -80,7 +76,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
               className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 text-xs font-mono text-zinc-400"
               style={{ fontVariantNumeric: 'tabular-nums' }}
             >
-              Custom limits, ERP/CRM integrations, White Label platform, and dedicated SLA configured per contract ({institutionalActivePriceStr}/30-day one-time launch starting price &bull; No auto-renew).
+              Custom limits, ERP/CRM integrations, White Label platform, and dedicated SLA configured per contract. No public fee or online checkout — Contact via WhatsApp / Admin.
             </div>
 
             <div className="pt-2 flex flex-col sm:flex-row gap-3 justify-center">
@@ -97,7 +93,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
                 }}
                 className="px-6 py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] hover:brightness-110 text-black font-bold text-xs font-mono uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-lg"
               >
-                <span>Request Enterprise Demo</span>
+                <span>Contact via WhatsApp / Admin</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button
@@ -119,6 +115,8 @@ export const LimitModal: React.FC<LimitModalProps> = ({
 
   const planKey = normalizePlanKey(user?.plan || 'free');
   const planDisplay = PLANS[planKey].displayName;
+  const period = normalizeBillingPeriod(user?.period ?? user?.billingPeriod ?? 'monthly');
+  const daysTotal = Number(user?.daysTotal || (period === 'yearly' ? 360 : 30));
   const creditsBalance = Math.max(0, Number(user?.creditsBalance ?? user?.extraCredits ?? 0));
   const endsAt = user?.subscriptionEndsAt ?? user?.subscriptionExpiry ?? null;
   const isPackageExpired =
@@ -136,7 +134,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
     planKey === 'free' && creditsLeft <= 0
       ? 'You used your 3 free analyses. View our plans or Extra Credits on the homepage to continue.'
       : isCreditsOnly
-      ? `Your ${planDisplay} plan expired. You still have ${creditsBalance} Extra Credits. Extend a 30-day pass to unlock full tier features.`
+      ? `Your ${planDisplay} plan expired. You still have ${creditsBalance} Extra Credits. Extend a 30-day or 360-day pass to unlock full tier features.`
       : isPackageExpired
       ? `Your ${planDisplay} pass expired${expiryDateStr ? ` on ${expiryDateStr}` : ''}. Renew manually when ready — no auto-charge was made.`
       : `Balance on ${planDisplay}: ${creditsLeft} / ${creditsTotal} analyses remaining.`;
@@ -160,11 +158,11 @@ export const LimitModal: React.FC<LimitModalProps> = ({
           </div>
 
           <span className="inline-block px-3 py-1 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-mono font-bold uppercase tracking-wider">
-            {isPackageExpired ? `${planDisplay} 30-Day Pass Expired` : `${planDisplay} Quota / Access`}
+            {isPackageExpired ? `${planDisplay} ${daysTotal}-Day Pass Expired` : `${planDisplay} Quota / Access`}
           </span>
 
           <h3 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Extend Your 30-Day Terminal Access
+            Extend Your Terminal Access
           </h3>
 
           <p
@@ -175,7 +173,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
           </p>
 
           <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 text-xs font-mono text-zinc-300">
-            All plans are one-time 30-day passes. No auto-renew. Extra Credits never expire.
+            One-time payment, no renewal (30-day Monthly or 360-day Yearly passes). Extra Credits never expire.
           </div>
 
           <div className="pt-2">

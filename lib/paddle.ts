@@ -1,6 +1,13 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - Server-Only Paddle Billing Engine
 import crypto from 'crypto';
-import { PlanKey, PLANS, PRICING_CONFIG, EXTRA_CREDIT_PACKS, ExtraCreditPack } from './plans.js';
+import {
+  BillingPeriod,
+  PlanKey,
+  PLANS,
+  PRICING_CONFIG,
+  EXTRA_CREDIT_PACKS,
+  ExtraCreditPack,
+} from './plans.js';
 
 const LEGACY_SANDBOX_PRICE_ID = 'pri_01m7qwqceh520nd4we9pg90f8m';
 const WEBHOOK_TIMESTAMP_TOLERANCE_SEC = 300;
@@ -10,11 +17,13 @@ export type CreditPackKey = 'pack_25' | 'pack_100' | 'pack_500';
 
 export interface ServerPlanPriceConfig {
   planKey: CheckoutPlanKey;
+  period: BillingPeriod;
   code: 'STARTER' | 'PRO' | 'SOVEREIGN' | 'ENTERPRISE';
   priceId: string;
   amount: number;
   originalAmount: number;
   credits: number;
+  licensingDays: number;
 }
 
 export interface ServerCreditPackConfig {
@@ -82,12 +91,26 @@ export function isSandboxPriceIdValue(priceId?: string | null): boolean {
   return pid === LEGACY_SANDBOX_PRICE_ID || /sandbox|sdbx/i.test(pid);
 }
 
+export function isPlaceholderPriceId(priceId?: string | null): boolean {
+  const pid = cleanEnvStr(priceId);
+  if (!pid) return true;
+  if (pid.includes('[') || pid.includes(']') || pid.includes('...')) return true;
+  if (/[^\x21-\x7E]/.test(pid)) return true;
+  return false;
+}
+
+export function isValidPaddlePriceId(priceId?: string | null): boolean {
+  const pid = cleanEnvStr(priceId);
+  if (!pid || isPlaceholderPriceId(pid)) return false;
+  return pid.startsWith('pri_') && /^[\x21-\x7E]+$/.test(pid) && pid.length >= 6;
+}
+
 function pickPriceIdFromEnv(keys: string[], liveFallback = '', isSandbox = false): string {
   for (const k of keys) {
     const val = cleanEnvStr(getEnv(k));
     if (!val || val === 'undefined' || val === 'null') continue;
     if (!isSandbox && isSandboxPriceIdValue(val)) continue;
-    if (val.startsWith('pri_')) return val;
+    if (isValidPaddlePriceId(val)) return val;
   }
   return isSandbox ? '' : liveFallback;
 }
@@ -166,11 +189,15 @@ export function resolvePaddleEnv(): {
 
 export function getServerPrices(isSandboxOverride?: boolean): {
   plans: Record<CheckoutPlanKey, ServerPlanPriceConfig>;
+  yearlyPlans: Record<'starter' | 'pro' | 'enterprise', ServerPlanPriceConfig>;
   packs: Record<CreditPackKey, ServerCreditPackConfig>;
   STARTER: ServerPlanPriceConfig;
   PRO: ServerPlanPriceConfig;
   SOVEREIGN: ServerPlanPriceConfig;
   ENTERPRISE: ServerPlanPriceConfig;
+  STARTER_YEARLY: ServerPlanPriceConfig;
+  PRO_YEARLY: ServerPlanPriceConfig;
+  SOVEREIGN_YEARLY: ServerPlanPriceConfig;
 } {
   const envInfo = resolvePaddleEnv();
   const isSandbox = typeof isSandboxOverride === 'boolean' ? isSandboxOverride : envInfo.isSandbox;
@@ -196,37 +223,92 @@ export function getServerPrices(isSandboxOverride?: boolean): {
     isSandbox
   );
 
+  const starterYearlyId = pickPriceIdFromEnv(
+    ['PADDLE_PRICE_ID_STARTER_YEARLY'],
+    PRICING_CONFIG.starter.yearly.priceId,
+    isSandbox
+  );
+  const proYearlyId = pickPriceIdFromEnv(
+    ['PADDLE_PRICE_ID_PRO_YEARLY'],
+    PRICING_CONFIG.professional.yearly.priceId,
+    isSandbox
+  );
+  const sovereignYearlyId = pickPriceIdFromEnv(
+    ['PADDLE_PRICE_ID_SOVEREIGN_YEARLY'],
+    PRICING_CONFIG.sovereign.yearly.priceId,
+    isSandbox
+  );
+
   const starterCfg: ServerPlanPriceConfig = {
     planKey: 'starter',
+    period: 'monthly',
     code: 'STARTER',
     priceId: starterId,
     amount: PLANS.starter.launchPrice,
     originalAmount: PLANS.starter.originalPrice,
     credits: PLANS.starter.analysesLimit,
+    licensingDays: PLANS.starter.licensingDays,
   };
   const proCfg: ServerPlanPriceConfig = {
     planKey: 'pro',
+    period: 'monthly',
     code: 'PRO',
     priceId: proId,
     amount: PLANS.pro.launchPrice,
     originalAmount: PLANS.pro.originalPrice,
     credits: PLANS.pro.analysesLimit,
+    licensingDays: PLANS.pro.licensingDays,
   };
   const sovereignCfg: ServerPlanPriceConfig = {
     planKey: 'enterprise',
+    period: 'monthly',
     code: 'SOVEREIGN',
     priceId: sovereignId,
     amount: PLANS.enterprise.launchPrice,
     originalAmount: PLANS.enterprise.originalPrice,
     credits: PLANS.enterprise.analysesLimit,
+    licensingDays: PLANS.enterprise.licensingDays,
   };
   const enterpriseCfg: ServerPlanPriceConfig = {
     planKey: 'institutional',
+    period: 'monthly',
     code: 'ENTERPRISE',
     priceId: enterpriseId,
     amount: PLANS.institutional.launchPrice,
     originalAmount: PLANS.institutional.originalPrice,
     credits: PLANS.institutional.analysesLimit,
+    licensingDays: PLANS.institutional.licensingDays,
+  };
+
+  const starterYearlyCfg: ServerPlanPriceConfig = {
+    planKey: 'starter',
+    period: 'yearly',
+    code: 'STARTER',
+    priceId: starterYearlyId,
+    amount: PLANS.starter.yearlyPrice ?? PRICING_CONFIG.starter.yearly.price,
+    originalAmount: PLANS.starter.yearlyRegularPrice ?? PRICING_CONFIG.starter.yearly.regularPrice,
+    credits: PLANS.starter.yearlyAnalysesLimit ?? PRICING_CONFIG.starter.yearly.analyses,
+    licensingDays: PLANS.starter.yearlyLicensingDays ?? 360,
+  };
+  const proYearlyCfg: ServerPlanPriceConfig = {
+    planKey: 'pro',
+    period: 'yearly',
+    code: 'PRO',
+    priceId: proYearlyId,
+    amount: PLANS.pro.yearlyPrice ?? PRICING_CONFIG.professional.yearly.price,
+    originalAmount: PLANS.pro.yearlyRegularPrice ?? PRICING_CONFIG.professional.yearly.regularPrice,
+    credits: PLANS.pro.yearlyAnalysesLimit ?? PRICING_CONFIG.professional.yearly.analyses,
+    licensingDays: PLANS.pro.yearlyLicensingDays ?? 360,
+  };
+  const sovereignYearlyCfg: ServerPlanPriceConfig = {
+    planKey: 'enterprise',
+    period: 'yearly',
+    code: 'SOVEREIGN',
+    priceId: sovereignYearlyId,
+    amount: PLANS.enterprise.yearlyPrice ?? PRICING_CONFIG.sovereign.yearly.price,
+    originalAmount: PLANS.enterprise.yearlyRegularPrice ?? PRICING_CONFIG.sovereign.yearly.regularPrice,
+    credits: PLANS.enterprise.yearlyAnalysesLimit ?? PRICING_CONFIG.sovereign.yearly.analyses,
+    licensingDays: PLANS.enterprise.yearlyLicensingDays ?? 360,
   };
 
   const c25Id = pickPriceIdFromEnv(['PADDLE_PRICE_ID_CREDIT_25'], '', isSandbox);
@@ -238,11 +320,19 @@ export function getServerPrices(isSandboxOverride?: boolean): {
     PRO: proCfg,
     SOVEREIGN: sovereignCfg,
     ENTERPRISE: enterpriseCfg,
+    STARTER_YEARLY: starterYearlyCfg,
+    PRO_YEARLY: proYearlyCfg,
+    SOVEREIGN_YEARLY: sovereignYearlyCfg,
     plans: {
       starter: starterCfg,
       pro: proCfg,
       enterprise: sovereignCfg,
       institutional: enterpriseCfg,
+    },
+    yearlyPlans: {
+      starter: starterYearlyCfg,
+      pro: proYearlyCfg,
+      enterprise: sovereignYearlyCfg,
     },
     packs: {
       pack_25: {
@@ -286,6 +376,15 @@ export const SERVER_PRICES = {
   get ENTERPRISE() {
     return getServerPrices().ENTERPRISE;
   },
+  get STARTER_YEARLY() {
+    return getServerPrices().STARTER_YEARLY;
+  },
+  get PRO_YEARLY() {
+    return getServerPrices().PRO_YEARLY;
+  },
+  get SOVEREIGN_YEARLY() {
+    return getServerPrices().SOVEREIGN_YEARLY;
+  },
   get PACK_25() {
     return getServerPrices().packs.pack_25;
   },
@@ -296,6 +395,22 @@ export const SERVER_PRICES = {
     return getServerPrices().packs.pack_500;
   },
 };
+
+export function parseStrictBillingPeriod(rawPeriod: unknown): BillingPeriod | null {
+  if (rawPeriod === undefined || rawPeriod === null || rawPeriod === '') {
+    return 'monthly';
+  }
+  if (typeof rawPeriod !== 'string') return null;
+  const clean = rawPeriod.trim().toLowerCase();
+  if (!clean) return 'monthly';
+  if (clean === 'monthly' || clean === 'month' || clean === '30' || clean === '30d') {
+    return 'monthly';
+  }
+  if (clean === 'yearly' || clean === 'year' || clean === 'annual' || clean === 'annually' || clean === '360' || clean === '360d') {
+    return 'yearly';
+  }
+  return null;
+}
 
 export function parseAllowlistedCheckoutPlan(rawPlan: unknown): CheckoutPlanKey | null {
   if (typeof rawPlan !== 'string') return null;
@@ -671,11 +786,11 @@ export function resolveServerItemFromPriceId(
   itemPriceId: string,
   isSandbox = false
 ):
-  | { type: 'plan'; plan: CheckoutPlanKey }
+  | { type: 'plan'; plan: CheckoutPlanKey; period: BillingPeriod }
   | { type: 'credit_pack'; pack: ExtraCreditPack }
   | null {
   const pid = String(itemPriceId || '').trim();
-  if (!pid) return null;
+  if (!pid || !isValidPaddlePriceId(pid)) return null;
   const catalog = getServerPrices(isSandbox);
 
   if (catalog.packs.pack_25.priceId && pid === catalog.packs.pack_25.priceId) {
@@ -688,17 +803,27 @@ export function resolveServerItemFromPriceId(
     return { type: 'credit_pack', pack: EXTRA_CREDIT_PACKS[2] };
   }
 
+  if (catalog.yearlyPlans.starter.priceId && isValidPaddlePriceId(catalog.yearlyPlans.starter.priceId) && pid === catalog.yearlyPlans.starter.priceId) {
+    return { type: 'plan', plan: 'starter', period: 'yearly' };
+  }
+  if (catalog.yearlyPlans.pro.priceId && isValidPaddlePriceId(catalog.yearlyPlans.pro.priceId) && pid === catalog.yearlyPlans.pro.priceId) {
+    return { type: 'plan', plan: 'pro', period: 'yearly' };
+  }
+  if (catalog.yearlyPlans.enterprise.priceId && isValidPaddlePriceId(catalog.yearlyPlans.enterprise.priceId) && pid === catalog.yearlyPlans.enterprise.priceId) {
+    return { type: 'plan', plan: 'enterprise', period: 'yearly' };
+  }
+
   if (catalog.plans.starter.priceId && pid === catalog.plans.starter.priceId) {
-    return { type: 'plan', plan: 'starter' };
+    return { type: 'plan', plan: 'starter', period: 'monthly' };
   }
   if (catalog.plans.pro.priceId && pid === catalog.plans.pro.priceId) {
-    return { type: 'plan', plan: 'pro' };
+    return { type: 'plan', plan: 'pro', period: 'monthly' };
   }
   if (catalog.plans.enterprise.priceId && pid === catalog.plans.enterprise.priceId) {
-    return { type: 'plan', plan: 'enterprise' };
+    return { type: 'plan', plan: 'enterprise', period: 'monthly' };
   }
   if (catalog.plans.institutional.priceId && pid === catalog.plans.institutional.priceId) {
-    return { type: 'plan', plan: 'institutional' };
+    return { type: 'plan', plan: 'institutional', period: 'monthly' };
   }
 
   return null;

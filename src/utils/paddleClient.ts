@@ -1,7 +1,9 @@
 import { initializePaddle, Paddle, PaddleEventData } from '@paddle/paddle-js';
+import type { BillingPeriod } from '../../lib/plans';
 
 export type PaidPlanId = 'starter' | 'pro' | 'enterprise' | 'institutional';
 export type CreditPackId = 'pack_25' | 'pack_100' | 'pack_500';
+export type { BillingPeriod };
 
 export const CREDIT_PACK_CREDITS: Record<CreditPackId, number> = {
   pack_25: 25,
@@ -11,6 +13,7 @@ export const CREDIT_PACK_CREDITS: Record<CreditPackId, number> = {
 
 export interface PaddleCheckoutHandlers {
   plan?: PaidPlanId;
+  period?: BillingPeriod;
   purchaseType?: 'subscription' | 'credit_pack';
   packId?: CreditPackId;
   email?: string;
@@ -37,6 +40,10 @@ export interface ServerCheckoutSession {
   environment: 'production' | 'sandbox';
   clientToken?: string;
   purchaseType: 'plan' | 'credit_pack';
+  period?: BillingPeriod;
+  quantity?: number;
+  oneTimeOnly?: boolean;
+  licensingDays?: number;
 }
 
 export const PADDLE_PRO_SUCCESS_MESSAGE = 'Subscription activated! PRO plan is now active.';
@@ -290,13 +297,19 @@ async function handlePaddleEvent(event: PaddleEventData) {
       } catch {}
 
       const planKey = String(verifyData?.planKey || handlers?.plan || 'pro');
+      const resolvedPeriod: BillingPeriod =
+        String(verifyData?.period || handlers?.period || 'monthly').toLowerCase() === 'yearly'
+          ? 'yearly'
+          : 'monthly';
+      const daysLabel = resolvedPeriod === 'yearly' ? '360-day' : '30-day';
       const successMsg =
         verifyData?.switched && verifyData?.message
           ? String(verifyData.message)
-          : planKey === 'pro'
+          : verifyData?.message
+          ? String(verifyData.message)
+          : planKey === 'pro' && resolvedPeriod === 'monthly'
           ? PADDLE_PRO_SUCCESS_MESSAGE
-          : verifyData?.message ||
-            `One-time 30-day access activated! ${verifyData?.plan || planKey} plan is now active.`;
+          : `One-time ${daysLabel} access activated! ${verifyData?.plan || planKey} plan is now active. One-time payment, no renewal.`;
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
@@ -430,16 +443,19 @@ export async function getPaddleClient(override?: {
 
 /**
  * Creates a locked server-side Paddle transaction via /api/app?action=createCheckout.
- * The client sends ONLY the plan or packId; prices, IDs, and quantity=1 are strictly enforced on the server.
+ * The client sends ONLY the plan + billing period; prices, IDs, and quantity=1 are strictly enforced on the server.
  */
 export async function createServerCheckoutSession(payload: {
   plan?: PaidPlanId;
+  period?: BillingPeriod;
   packId?: CreditPackId;
   refundAcceptedAt?: string;
 }): Promise<ServerCheckoutSession> {
   if (payload.packId) {
     throw new Error('Extra credit packs are coming soon.');
   }
+
+  const period: BillingPeriod = payload.period === 'yearly' ? 'yearly' : 'monthly';
 
   let res: Response;
   try {
@@ -449,6 +465,7 @@ export async function createServerCheckoutSession(payload: {
       credentials: 'include',
       body: JSON.stringify({
         plan: payload.plan || 'pro',
+        period,
         refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
       }),
     });
@@ -491,11 +508,14 @@ export async function createServerCheckoutSession(payload: {
     if (
       data?.blocked ||
       data?.code === 'WRONG_CLIENT_TOKEN' ||
+      String(data?.code || '').startsWith('WRONG_PADDLE_') ||
+      String(data?.code || '').startsWith('MISSING_PADDLE_') ||
       data?.code === 'SANDBOX_PRICE_ID' ||
       data?.code === 'PADDLE_ENV_MISMATCH' ||
       data?.code === 'PADDLE_CONFIG_ERROR' ||
       data?.code === 'CREDIT_PACKS_DISABLED' ||
       data?.code === 'INVALID_PLAN' ||
+      data?.code === 'INVALID_PERIOD' ||
       data?.code === 'INVALID_PRICE_ID' ||
       data?.code === 'SAME_PLAN_ACTIVE'
     ) {
@@ -549,6 +569,10 @@ export async function createServerCheckoutSession(payload: {
     checkoutUrl: String(data.checkoutUrl || data.url || ''),
     environment: data.environment === 'sandbox' ? 'sandbox' : 'production',
     purchaseType: data.purchaseType === 'credit_pack' ? 'credit_pack' : 'plan',
+    period: data.period === 'yearly' ? 'yearly' : 'monthly',
+    quantity: Number(data.quantity || 1),
+    oneTimeOnly: Boolean(data.oneTimeOnly ?? true),
+    licensingDays: Number(data.licensingDays || (data.period === 'yearly' ? 360 : 30)),
   };
 }
 
@@ -602,10 +626,12 @@ async function openServerTransactionCheckout(session: ServerCheckoutSession): Pr
 
 export async function openPaddleCheckout(handlers: PaddleCheckoutHandlers): Promise<void> {
   const targetPlan = handlers.plan || 'pro';
-  activeHandlers = { ...handlers, plan: targetPlan, purchaseType: 'subscription' };
+  const targetPeriod: BillingPeriod = handlers.period === 'yearly' ? 'yearly' : 'monthly';
+  activeHandlers = { ...handlers, plan: targetPlan, period: targetPeriod, purchaseType: 'subscription' };
 
   const session = await createServerCheckoutSession({
     plan: targetPlan,
+    period: targetPeriod,
     refundAcceptedAt: handlers.refundAcceptedAt,
   });
 

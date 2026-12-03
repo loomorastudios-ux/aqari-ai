@@ -7,6 +7,30 @@
  */
 
 export type PlanKey = 'free' | 'starter' | 'pro' | 'enterprise' | 'institutional';
+export type BillingPeriod = 'monthly' | 'yearly';
+
+export function normalizeBillingPeriod(raw?: unknown): BillingPeriod {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'yearly' || val === 'annual' || val === 'annually' || val === '360' || val === '360d') {
+    return 'yearly';
+  }
+  return 'monthly';
+}
+
+export function getPlanTierRank(planKey: PlanKey): number {
+  switch (planKey) {
+    case 'starter':
+      return 1;
+    case 'pro':
+      return 2;
+    case 'enterprise':
+      return 3;
+    case 'institutional':
+      return 4;
+    default:
+      return 0;
+  }
+}
 
 export type GatedFeature =
   | 'basicMetrics'
@@ -56,7 +80,13 @@ export interface PlanDefinition extends PlanQuotas {
   launchPrice: number;
   priceUSD: number;
   licensingDays: number;
+  yearlyPrice?: number;
+  yearlyRegularPrice?: number;
+  yearlyAnalysesLimit?: number;
+  yearlyLicensingDays?: number;
   isContractPricing?: boolean;
+  noPublicPrice?: boolean;
+  noCheckout?: boolean;
   features: string[];
   hiddenFeatures: string[];
   capabilities: Record<GatedFeature, boolean>;
@@ -72,6 +102,11 @@ export interface DynamicPlanPublic {
   activePrice: number;
   analyses?: number;
   analysesLimit: number;
+  licensingDays?: number;
+  yearlyPrice?: number;
+  yearlyRegularPrice?: number;
+  yearlyAnalysesLimit?: number;
+  yearlyLicensingDays?: number;
   saved?: number | null;
   savedLimit: number | null;
   isFairUseSaved?: boolean;
@@ -85,6 +120,8 @@ export interface DynamicPlanPublic {
   monteCarloMaxCycles?: number;
   whiteLabelMode?: 'none' | 'reports' | 'full';
   isContractPricing?: boolean;
+  noPublicPrice?: boolean;
+  noCheckout?: boolean;
   features: string[];
   launchDiscountActive?: boolean;
 }
@@ -205,38 +242,67 @@ export function findPlanPricing(
 
 export const PRODUCTION_URL = 'https://aqari-ai-rho.vercel.app';
 export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+export const THREE_SIXTY_DAYS_MS = 360 * 24 * 60 * 60 * 1000;
 export const DEFAULT_LAUNCH_BADGE = 'LAUNCH OFFER - First 30 institutional seats';
 export const DEFAULT_LAUNCH_END_DATE_MS = new Date('2026-11-28T23:59:59Z').getTime();
 
 /**
  * Single Source of Truth for AQARI Terminal pricing & default tier quotas.
  * Updated at runtime via /api/app?action=pricing (and Redis override when changed in Admin).
+ * Yearly plans are ONE-TIME 360-day passes (never auto-renewing subscriptions).
  */
 export const PRICING_CONFIG = {
-  free: { price: 0, regularPrice: 0, analyses: 3, priceId: '' },
+  free: { price: 0, regularPrice: 0, analyses: 3, days: 30, priceId: '' },
   starter: {
     price: 79,
     regularPrice: 129,
     analyses: 30,
+    days: 30,
     priceId: 'pri_01m7tgfvteegdih2mx4hgyz1c',
+    yearly: {
+      price: 790,
+      regularPrice: 1290,
+      analyses: 300,
+      days: 360,
+      priceId: '[الصق هنا Starter Yearly pri_...]',
+    },
   },
   professional: {
     price: 199,
     regularPrice: 349,
     analyses: 100,
+    days: 30,
     priceId: 'pri_01m7tggqhjtgk9fxmmg6mbp5wy',
+    yearly: {
+      price: 1990,
+      regularPrice: 3490,
+      analyses: 1000,
+      days: 360,
+      priceId: '[الصق هنا Professional Yearly pri_...]',
+    },
   },
   sovereign: {
     price: 599,
     regularPrice: 999,
     analyses: 300,
+    days: 30,
     priceId: 'pri_01m7tgj4pp767gacchp49k2qev',
+    yearly: {
+      price: 5990,
+      regularPrice: 9990,
+      analyses: 3000,
+      days: 360,
+      priceId: '[الصق هنا Sovereign Yearly pri_...]',
+    },
   },
   institutional: {
     price: 1499,
     regularPrice: 2499,
     analyses: 0,
+    days: 30,
     priceId: '',
+    noPublicPrice: true,
+    noCheckout: true,
   },
 } as const;
 
@@ -330,6 +396,10 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     monteCarloMaxCycles: 1000,
     whiteLabelMode: 'none',
     licensingDays: 30,
+    yearlyPrice: PRICING_CONFIG.starter.yearly.price,
+    yearlyRegularPrice: PRICING_CONFIG.starter.yearly.regularPrice,
+    yearlyAnalysesLimit: PRICING_CONFIG.starter.yearly.analyses,
+    yearlyLicensingDays: PRICING_CONFIG.starter.yearly.days,
     features: [
       '30 analyses / 30 days',
       'Full financial (Cap + NOI + DSCR + CoC + IRR)',
@@ -398,6 +468,10 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     monteCarloMaxCycles: 5000,
     whiteLabelMode: 'none',
     licensingDays: 30,
+    yearlyPrice: PRICING_CONFIG.professional.yearly.price,
+    yearlyRegularPrice: PRICING_CONFIG.professional.yearly.regularPrice,
+    yearlyAnalysesLimit: PRICING_CONFIG.professional.yearly.analyses,
+    yearlyLicensingDays: PRICING_CONFIG.professional.yearly.days,
     features: [
       '100 analyses / 30 days',
       'Advanced financial + Equity Waterfall',
@@ -466,6 +540,10 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     monteCarloMaxCycles: 10000,
     whiteLabelMode: 'reports',
     licensingDays: 30,
+    yearlyPrice: PRICING_CONFIG.sovereign.yearly.price,
+    yearlyRegularPrice: PRICING_CONFIG.sovereign.yearly.regularPrice,
+    yearlyAnalysesLimit: PRICING_CONFIG.sovereign.yearly.analyses,
+    yearlyLicensingDays: PRICING_CONFIG.sovereign.yearly.days,
     features: [
       '300 analyses / 30 days',
       'All financial + institutional modeling',
@@ -530,6 +608,8 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     whiteLabelMode: 'full',
     licensingDays: 30,
     isContractPricing: true,
+    noPublicPrice: true,
+    noCheckout: true,
     features: [
       'Custom analyses limit per contract',
       'Custom limits for Image/PDF analysis per contract',
@@ -642,6 +722,7 @@ export function getUpgradeMessage(feature: GatedFeature): string {
 
 export interface ComputedLicenseStatus {
   planKey: PlanKey;
+  period: BillingPeriod;
   displayName: PlanDefinition['displayName'];
   isExpired: boolean;
   daysLeft: number;
@@ -658,6 +739,7 @@ export interface ComputedLicenseStatus {
 
 export function computeLicenseStatus(params: {
   plan?: string | null;
+  period?: BillingPeriod | string | null;
   licenseStart?: number | null;
   licenseEnd?: number | null;
   analysesUsed?: number;
@@ -673,12 +755,35 @@ export function computeLicenseStatus(params: {
   const hasEnd = Boolean(!isFreePlan && params.licenseEnd);
   const isExpired = Boolean(!isFreePlan && hasEnd && params.licenseEnd! <= now);
 
+  let resolvedPeriod: BillingPeriod = 'monthly';
+  if (!isFreePlan) {
+    if (params.period) {
+      resolvedPeriod = normalizeBillingPeriod(params.period);
+    } else if (
+      params.licenseStart &&
+      params.licenseEnd &&
+      params.licenseEnd - params.licenseStart >= 180 * 24 * 60 * 60 * 1000
+    ) {
+      resolvedPeriod = 'yearly';
+    }
+  }
+
   const effectivePlanKey: PlanKey = rawPlanKey;
   const planCfg = PLANS[effectivePlanKey];
+  const daysTotal = isFreePlan
+    ? 0
+    : resolvedPeriod === 'yearly'
+    ? planCfg.yearlyLicensingDays ?? 360
+    : planCfg.licensingDays ?? 30;
+  const periodBaseAnalyses =
+    resolvedPeriod === 'yearly' && typeof planCfg.yearlyAnalysesLimit === 'number'
+      ? planCfg.yearlyAnalysesLimit
+      : planCfg.analysesLimit;
+
   const effectiveAnalysesLimit =
     typeof params.analysesLimitOverride === 'number' && params.analysesLimitOverride > 0
       ? params.analysesLimitOverride
-      : planCfg.analysesLimit;
+      : periodBaseAnalyses;
   const effectiveSavedLimit =
     typeof params.savedLimitOverride === 'number'
       ? params.savedLimitOverride
@@ -687,7 +792,7 @@ export function computeLicenseStatus(params: {
   const isUnlimitedAnalyses = !Number.isFinite(effectiveAnalysesLimit);
   const isUnlimitedSaved = !Number.isFinite(effectiveSavedLimit);
 
-  let daysLeft = isFreePlan ? 0 : 30;
+  let daysLeft = isFreePlan ? 0 : daysTotal;
   if (isFreePlan) {
     daysLeft = 0;
   } else if (isExpired) {
@@ -717,7 +822,7 @@ export function computeLicenseStatus(params: {
   const timeProgress = isExpired
     ? 0
     : !isFreePlan && params.licenseEnd
-    ? Math.min(100, Math.max(0, Math.round((daysLeft / 30) * 100)))
+    ? Math.min(100, Math.max(0, Math.round((daysLeft / Math.max(1, daysTotal)) * 100)))
     : isUnlimitedAnalyses
     ? 100
     : Math.min(100, Math.max(0, Math.round((analysesLeft / Math.max(1, effectiveAnalysesLimit)) * 100)));
@@ -731,10 +836,11 @@ export function computeLicenseStatus(params: {
 
   return {
     planKey: effectivePlanKey,
+    period: resolvedPeriod,
     displayName: planCfg.displayName,
     isExpired,
     daysLeft,
-    daysTotal: isFreePlan ? 0 : 30,
+    daysTotal,
     analysesLimit: effectiveAnalysesLimit,
     analysesUsed,
     analysesLeft,
@@ -751,6 +857,11 @@ export interface ResolvedPlanNumbers {
   launchPrice: number;
   originalPrice: number;
   analysesLimit: number;
+  licensingDays: number;
+  yearlyPrice: number;
+  yearlyRegularPrice: number;
+  yearlyAnalysesLimit: number;
+  yearlyLicensingDays: number;
 }
 
 export function getPlanPricingSnapshot(
@@ -780,11 +891,36 @@ export function getPlanPricingSnapshot(
       typeof dyn?.analysesLimit === 'number' && Number.isFinite(dyn.analysesLimit)
         ? dyn.analysesLimit
         : base.analysesLimit;
+    const licensingDays =
+      typeof dyn?.licensingDays === 'number' && Number.isFinite(dyn.licensingDays)
+        ? dyn.licensingDays
+        : base.licensingDays;
+    const yearlyPrice =
+      typeof dyn?.yearlyPrice === 'number' && Number.isFinite(dyn.yearlyPrice)
+        ? dyn.yearlyPrice
+        : base.yearlyPrice ?? activePrice * 10;
+    const yearlyRegularPrice =
+      typeof dyn?.yearlyRegularPrice === 'number' && Number.isFinite(dyn.yearlyRegularPrice)
+        ? dyn.yearlyRegularPrice
+        : base.yearlyRegularPrice ?? originalPrice * 10;
+    const yearlyAnalysesLimit =
+      typeof dyn?.yearlyAnalysesLimit === 'number' && Number.isFinite(dyn.yearlyAnalysesLimit)
+        ? dyn.yearlyAnalysesLimit
+        : base.yearlyAnalysesLimit ?? analysesLimit * 10;
+    const yearlyLicensingDays =
+      typeof dyn?.yearlyLicensingDays === 'number' && Number.isFinite(dyn.yearlyLicensingDays)
+        ? dyn.yearlyLicensingDays
+        : base.yearlyLicensingDays ?? 360;
     return {
       activePrice,
       launchPrice,
       originalPrice,
       analysesLimit,
+      licensingDays,
+      yearlyPrice,
+      yearlyRegularPrice,
+      yearlyAnalysesLimit,
+      yearlyLicensingDays,
     };
   };
 
@@ -797,10 +933,40 @@ export function getPlanPricingSnapshot(
   };
 }
 
+export function getBillingPlanTerms(
+  planKey: PlanKey,
+  period: BillingPeriod = 'monthly',
+  pricingData?: PricingPublicPayload | null
+): {
+  period: BillingPeriod;
+  price: number;
+  regularPrice: number;
+  analyses: number;
+  days: number;
+} {
+  const snap = getPlanPricingSnapshot(pricingData)[planKey];
+  if (period === 'yearly' && (planKey === 'starter' || planKey === 'pro' || planKey === 'enterprise')) {
+    return {
+      period: 'yearly',
+      price: snap.yearlyPrice,
+      regularPrice: snap.yearlyRegularPrice,
+      analyses: snap.yearlyAnalysesLimit,
+      days: snap.yearlyLicensingDays,
+    };
+  }
+  return {
+    period: 'monthly',
+    price: snap.activePrice,
+    regularPrice: snap.originalPrice,
+    analyses: snap.analysesLimit,
+    days: snap.licensingDays,
+  };
+}
+
 export function formatDynamicFaqPricingAnswer(
   pricingData?: PricingPublicPayload | null
 ): string {
   const s = getPlanPricingSnapshot(pricingData);
   const fmtMoney = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
-  return `Every new account starts on Free with ${s.free.analysesLimit} analyses (no expiration). One-time 30-day passes unlock higher quotas and full exports: Starter (${fmtMoney(s.starter.activePrice)} launch / ${fmtMoney(s.starter.originalPrice)} regular, ${s.starter.analysesLimit} analyses), Professional (${fmtMoney(s.pro.activePrice)} launch / ${fmtMoney(s.pro.originalPrice)} regular, ${s.pro.analysesLimit} analyses), and Sovereign (${fmtMoney(s.enterprise.activePrice)} launch / ${fmtMoney(s.enterprise.originalPrice)} regular, ${s.enterprise.analysesLimit} analyses).`;
+  return `Every new account starts on Free with ${s.free.analysesLimit} analyses (no expiration). One-time 30-day passes unlock higher quotas and full exports: Starter (${fmtMoney(s.starter.activePrice)} launch / ${fmtMoney(s.starter.originalPrice)} regular, ${s.starter.analysesLimit} analyses), Professional (${fmtMoney(s.pro.activePrice)} launch / ${fmtMoney(s.pro.originalPrice)} regular, ${s.pro.analysesLimit} analyses), and Sovereign (${fmtMoney(s.enterprise.activePrice)} launch / ${fmtMoney(s.enterprise.originalPrice)} regular, ${s.enterprise.analysesLimit} analyses). Yearly ${s.starter.yearlyLicensingDays}-day one-time passes save 2 months: Starter Yearly (${fmtMoney(s.starter.yearlyPrice)}, ${s.starter.yearlyAnalysesLimit.toLocaleString('en-US')} analyses), Professional Yearly (${fmtMoney(s.pro.yearlyPrice)}, ${s.pro.yearlyAnalysesLimit.toLocaleString('en-US')} analyses), and Sovereign Yearly (${fmtMoney(s.enterprise.yearlyPrice)}, ${s.enterprise.yearlyAnalysesLimit.toLocaleString('en-US')} analyses). One-time payment, no renewal. Enterprise contracts are quoted via WhatsApp or Admin only.`;
 }

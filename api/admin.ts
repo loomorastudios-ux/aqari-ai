@@ -33,7 +33,14 @@ import {
 } from '../lib/serverStore.js';
 import { exportAllData } from '../lib/backup.js';
 import { calculateUnderwriting, computePortfolioAggregation } from '../lib/underwriting.js';
-import { PRICING_CONFIG } from '../lib/plans.js';
+import {
+  PRICING_CONFIG,
+  THREE_SIXTY_DAYS_MS,
+  BillingPeriod,
+  normalizeBillingPeriod,
+  getBillingPlanTerms,
+} from '../lib/plans.js';
+import { parseStrictBillingPeriod } from '../lib/paddle.js';
 
 // =========================================================================
 // 1. INLINED PLANS, SECURITY & ENV HELPERS (Zero external ../lib imports)
@@ -285,10 +292,27 @@ function computeServerLicenseStatus(user: any, pricing: any) {
   const effectivePlanKey: PlanKey = rawPlanKey;
   const dynamicPlan = pricing?.plansMap?.[effectivePlanKey];
   const planCfg = PLANS[effectivePlanKey];
+  let resolvedPeriod: BillingPeriod | null = null;
+  if (!isFree) {
+    if (user.billing_period) {
+      resolvedPeriod = normalizeBillingPeriod(user.billing_period);
+    } else if (
+      typeof user.license_start === 'number' &&
+      typeof user.license_end === 'number' &&
+      user.license_end - user.license_start >= 180 * 24 * 60 * 60 * 1000
+    ) {
+      resolvedPeriod = 'yearly';
+    } else {
+      resolvedPeriod = 'monthly';
+    }
+  }
   const extraCredits = Math.max(0, Number(user.extra_credits || 0));
+  const periodDaysTotal = isFree ? 0 : resolvedPeriod === 'yearly' ? 360 : 30;
   const baseAnalysesLimit =
     effectivePlanKey === 'institutional'
       ? Math.max(0, Number(user.custom_analyses_limit ?? 0))
+      : resolvedPeriod === 'yearly'
+      ? dynamicPlan?.yearlyAnalysesLimit ?? getBillingPlanTerms(effectivePlanKey, 'yearly').analyses
       : dynamicPlan?.analysesLimit || planCfg.analysesLimit;
   const analysesLimit = (isExpired ? 0 : baseAnalysesLimit) + extraCredits;
   const savedLimit = isExpired
@@ -315,14 +339,20 @@ function computeServerLicenseStatus(user: any, pricing: any) {
     ? 0
     : activeEndMs
     ? Math.max(0, Math.ceil((activeEndMs - now) / (1000 * 60 * 60 * 24)))
-    : 30;
+    : periodDaysTotal;
+  const expiryDate =
+    isFree || !activeEndMs || !Number.isFinite(activeEndMs)
+      ? null
+      : new Date(activeEndMs).toISOString();
 
   return {
     planKey: effectivePlanKey,
+    period: resolvedPeriod,
     displayName: planCfg.displayName,
     isExpired,
     daysLeft,
-    daysTotal: isFree ? 0 : 30,
+    daysTotal: periodDaysTotal,
+    expiryDate,
     analysesLimit,
     analysesUsed,
     analysesLeft,
@@ -987,8 +1017,12 @@ export default async function handler(req: any, res: any) {
             return {
               ...u,
               displayPlan: license.displayName,
+              period: license.period,
               daysLeft: license.daysLeft,
               isExpired: license.isExpired,
+              analysesLeft: license.isUnlimitedAnalyses ? 'Unlimited' : license.analysesLeft,
+              expiryDate: license.expiryDate,
+              planExpiresAt: license.expiryDate,
               analysesLimit: license.isUnlimitedAnalyses ? 'Unlimited' : license.analysesLimit,
               refundEvaluation: refundEval,
             };
@@ -1300,9 +1334,16 @@ export default async function handler(req: any, res: any) {
                 error: 'Invalid plan. Allowed plans: FREE, STARTER, PRO, SOVEREIGN, ENTERPRISE',
               });
             }
+            const parsedPeriod = parseStrictBillingPeriod(body.period);
+            if (parsedPeriod === null) {
+              return res.status(400).json({
+                error: 'Invalid billing period. Allowed periods: monthly, yearly',
+              });
+            }
             const { user: updated } = await updatePlan({
               emailOrUserId: targetEmail,
               newPlan: parsedPlan,
+              period: parsedPeriod,
               reason,
               adminEmail: sessionEmail,
               ip: clientIp,
@@ -1616,13 +1657,20 @@ export default async function handler(req: any, res: any) {
           message: `Admin verified Order #${orderId} (${planCfg.displayName} $${amountUSD}) - By: ${sessionEmail}`,
           actor: sessionEmail,
         };
+        const parsedPeriod = parseStrictBillingPeriod(body.period) ?? 'monthly';
+        const periodTerms = getBillingPlanTerms(planKey, parsedPeriod);
+        const periodDurationMs =
+          parsedPeriod === 'yearly' && (planKey === 'starter' || planKey === 'pro' || planKey === 'enterprise')
+            ? THREE_SIXTY_DAYS_MS
+            : THIRTY_DAYS_MS;
         const updated = await updateServerUserInDb(targetEmail, {
           plan: planKey,
+          billing_period: parsedPeriod,
           license_start: now,
-          license_end: now + THIRTY_DAYS_MS,
+          license_end: now + periodDurationMs,
           analyses_used: 0,
-          analyses_total: planCfg.analysesLimit + Math.max(0, Number(existingUser.extra_credits || 0)),
-          analyses_left: planCfg.analysesLimit + Math.max(0, Number(existingUser.extra_credits || 0)),
+          analyses_total: periodTerms.analyses + Math.max(0, Number(existingUser.extra_credits || 0)),
+          analyses_left: periodTerms.analyses + Math.max(0, Number(existingUser.extra_credits || 0)),
           total_paid_usd: Number(existingUser.total_paid_usd || 0) + amountUSD,
           payments: [paymentEntry, ...(existingUser.payments || [])],
           timeline: [timelineEntry, ...(existingUser.timeline || [])].slice(0, 200),
