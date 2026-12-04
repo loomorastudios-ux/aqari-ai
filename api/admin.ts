@@ -76,12 +76,12 @@ const PLANS: Record<
     analysesLimit: PRICING_CONFIG.free.analyses,
     savedLimit: 3,
     features: [
-      '3 analyses / 30 days',
-      'Basic ROI (Cap + NOI + Cashflow)',
-      '1 Image / PDF upload trial',
-      '1 AI Listing trial',
-      '1 Basic PDF with AQARI watermark',
-      'Save up to 3 properties',
+      '3 analyses total (Never expires)',
+      'Full metrics: NOI, Cap Rate, Cash Flow, DSCR, 5-Year IRR',
+      'Short AI summary + Benchmark comparison',
+      'Save to My Analyses (up to 3)',
+      'PDF: 1-page Free Preview ("AQARI - Free Preview" watermark)',
+      'Paid unlocks: higher quota, full PDF no watermark, Excel export, Sensitivity',
     ],
   },
   starter: {

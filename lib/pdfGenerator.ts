@@ -275,7 +275,7 @@ export function buildPdfDocument(opts: PdfBuildOptions): Uint8Array {
       ops.push('BT');
       ops.push('/F2 8.5 Tf');
       ops.push('0.68 0.22 0.14 rg');
-      ops.push(`44 711 Td (${escapePdfText('FREE TIER WATERMARK - AQARI TERMINAL SAMPLE - UPGRADE TO REMOVE WATERMARK')}) Tj`);
+      ops.push(`44 711 Td (${escapePdfText('AQARI - Free Preview - Upgrade to remove watermark')}) Tj`);
       ops.push('ET');
     } else {
       ops.push('BT');
@@ -325,6 +325,196 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
   const pagesOps: string[][] = [];
   const accentRgb = hexToPdfRgb(opts.branding?.accentColor, '0.83 0.69 0.22');
   const firmName = String(opts.branding?.firmName || '').trim();
+
+  if (opts.isWatermarked) {
+    const previewOps: string[] = [];
+    // Dark obsidian header band + antique gold accent
+    previewOps.push('0.05 0.05 0.08 rg');
+    previewOps.push('0 704 612 88 re f');
+    previewOps.push(`${accentRgb} rg`);
+    previewOps.push('0 701 612 3 re f');
+
+    // Top Free Preview Watermark Ribbon
+    previewOps.push('0.36 0.10 0.08 rg');
+    previewOps.push('36 762 540 18 re f');
+    previewOps.push('BT');
+    previewOps.push('/F2 8.5 Tf');
+    previewOps.push('0.99 0.86 0.82 rg');
+    previewOps.push(`46 768 Td (${escapePdfText('AQARI - Free Preview | Upgrade to remove watermark')}) Tj`);
+    previewOps.push('ET');
+
+    // Header Title + Location + Owner
+    previewOps.push('BT');
+    previewOps.push('/F2 15 Tf');
+    previewOps.push('0.98 0.98 0.99 rg');
+    previewOps.push(`42 742 Td (${escapePdfText(opts.cover.title.slice(0, 52))}) Tj`);
+    previewOps.push('ET');
+
+    previewOps.push('BT');
+    previewOps.push('/F1 9 Tf');
+    previewOps.push('0.80 0.81 0.86 rg');
+    previewOps.push(`42 726 Td (${escapePdfText(opts.cover.subtitle.slice(0, 82))}) Tj`);
+    previewOps.push('ET');
+
+    previewOps.push('BT');
+    previewOps.push('/F1 8 Tf');
+    previewOps.push(`${accentRgb} rg`);
+    previewOps.push(`42 712 Td (${escapePdfText(`AQARI - Free Preview | ${opts.cover.preparedFor} | ${opts.cover.dateStr}`.slice(0, 96))}) Tj`);
+    previewOps.push('ET');
+
+    // Subtle rotated diagonal watermark behind page content
+    previewOps.push('q');
+    previewOps.push('BT');
+    previewOps.push('/F2 40 Tf');
+    previewOps.push('0.90 0.89 0.87 rg');
+    previewOps.push('0.866 0.500 -0.500 0.866 135 280 cm');
+    previewOps.push(`(${escapePdfText('AQARI - Free Preview')}) Tj`);
+    previewOps.push('ET');
+    previewOps.push('Q');
+
+    let py = 684;
+
+    // 1. Key Underwriting Metrics (up to 8 KPI boxes in 2 columns)
+    const execSection = opts.sections[0];
+    const kpiSource: InstitutionalPdfKeyValue[] =
+      execSection?.keyValues && execSection.keyValues.length > 0
+        ? execSection.keyValues.slice(0, 8)
+        : (opts.cover.highlights || []).map((h) => ({ label: h.label, value: h.value })).slice(0, 6);
+
+    previewOps.push('BT');
+    previewOps.push('/F2 10.5 Tf');
+    previewOps.push('0.08 0.08 0.12 rg');
+    previewOps.push(`40 ${py} Td (${escapePdfText('EXECUTIVE UNDERWRITING SNAPSHOT (1-PAGE FREE PREVIEW)')}) Tj`);
+    previewOps.push('ET');
+    py -= 14;
+
+    const colW = 260;
+    const rowH = 30;
+    for (let i = 0; i < kpiSource.length; i += 2) {
+      for (let col = 0; col < 2; col++) {
+        const item = kpiSource[i + col];
+        if (!item) continue;
+        const bx = 40 + col * (colW + 12);
+        const by = py - rowH + 6;
+        previewOps.push('0.975 0.972 0.960 rg');
+        previewOps.push(`${bx} ${by} ${colW} ${rowH - 4} re f`);
+        previewOps.push('0.84 0.82 0.76 RG');
+        previewOps.push('0.5 w');
+        previewOps.push(`${bx} ${by} ${colW} ${rowH - 4} re S`);
+
+        previewOps.push('BT');
+        previewOps.push('/F1 7.2 Tf');
+        previewOps.push('0.42 0.41 0.39 rg');
+        previewOps.push(`${bx + 8} ${by + 16} Td (${escapePdfText(item.label.slice(0, 42))}) Tj`);
+        previewOps.push('ET');
+
+        previewOps.push('BT');
+        previewOps.push('/F2 9 Tf');
+        previewOps.push('0.08 0.08 0.12 rg');
+        previewOps.push(`${bx + 8} ${by + 5} Td (${escapePdfText(item.value.slice(0, 42))}) Tj`);
+        previewOps.push('ET');
+      }
+      py -= rowH;
+    }
+
+    py -= 8;
+
+    // 2. Benchmark Comparison Section
+    const marketSection = opts.sections.find((s) => s.heading.includes('MARKET'));
+    const benchLines: string[] = [];
+    if (marketSection?.keyValues) {
+      for (const kv of marketSection.keyValues.slice(0, 4)) {
+        benchLines.push(`${kv.label}: ${kv.value}`);
+      }
+    }
+    if (benchLines.length > 0 && py > 235) {
+      previewOps.push('BT');
+      previewOps.push('/F2 9.5 Tf');
+      previewOps.push('0.08 0.08 0.12 rg');
+      previewOps.push(`40 ${py} Td (${escapePdfText('MARKET BENCHMARK COMPARISON')}) Tj`);
+      previewOps.push('ET');
+      py -= 13;
+      for (const bl of benchLines) {
+        for (const wl of wrapLine(bl, 92).slice(0, 2)) {
+          previewOps.push('BT');
+          previewOps.push('/F1 8.2 Tf');
+          previewOps.push('0.20 0.20 0.25 rg');
+          previewOps.push(`42 ${py} Td (${escapePdfText(wl)}) Tj`);
+          previewOps.push('ET');
+          py -= 11;
+        }
+      }
+      py -= 6;
+    }
+
+    // 3. Short AI Analyst Summary
+    const aiSection = opts.sections.find((s) => s.heading.includes('RECOMMENDATION') || s.heading.includes('AI'));
+    const summaryText =
+      (aiSection?.paragraphs && aiSection.paragraphs[0]) ||
+      (execSection?.paragraphs && execSection.paragraphs[execSection.paragraphs.length - 1]) ||
+      '';
+    if (summaryText && py > 155) {
+      previewOps.push('BT');
+      previewOps.push('/F2 9.5 Tf');
+      previewOps.push('0.08 0.08 0.12 rg');
+      previewOps.push(`40 ${py} Td (${escapePdfText('SHORT AI ANALYST SUMMARY')}) Tj`);
+      previewOps.push('ET');
+      py -= 13;
+      for (const sl of wrapLine(summaryText, 92).slice(0, 5)) {
+        if (py < 120) break;
+        previewOps.push('BT');
+        previewOps.push('/F1 8.5 Tf');
+        previewOps.push('0.18 0.19 0.23 rg');
+        previewOps.push(`42 ${py} Td (${escapePdfText(sl)}) Tj`);
+        previewOps.push('ET');
+        py -= 12;
+      }
+      py -= 6;
+    }
+
+    // 4. Disclaimers & Upgrade Callout
+    const discSection = opts.sections.find((s) => s.heading.includes('DISCLAIMER'));
+    const discLines = (discSection?.paragraphs || [])
+      .filter((p) => p.includes('Investment analysis') || p.includes('AI Disclaimer') || p.includes('Not financial'))
+      .slice(0, 2);
+    if (py > 95 && discLines.length > 0) {
+      for (const dl of discLines) {
+        for (const wl of wrapLine(dl, 96).slice(0, 2)) {
+          if (py < 82) break;
+          previewOps.push('BT');
+          previewOps.push('/F1 7.5 Tf');
+          previewOps.push('0.40 0.40 0.44 rg');
+          previewOps.push(`42 ${py} Td (${escapePdfText(wl)}) Tj`);
+          previewOps.push('ET');
+          py -= 10;
+        }
+      }
+    }
+
+    // Upgrade to remove watermark callout strip above footer
+    previewOps.push('0.98 0.94 0.84 rg');
+    previewOps.push('40 50 532 22 re f');
+    previewOps.push('0.78 0.62 0.16 RG');
+    previewOps.push('0.7 w');
+    previewOps.push('40 50 532 22 re S');
+    previewOps.push('BT');
+    previewOps.push('/F2 8 Tf');
+    previewOps.push('0.48 0.34 0.04 rg');
+    previewOps.push(`50 58 Td (${escapePdfText('AQARI - Free Preview | Upgrade to remove watermark, unlock full multi-page PDF, Excel export & Sensitivity')}) Tj`);
+    previewOps.push('ET');
+
+    // Bottom footer (Page 1 of 1)
+    previewOps.push('0.84 0.84 0.88 RG');
+    previewOps.push('0.5 w');
+    previewOps.push('36 44 m 576 44 l S');
+    previewOps.push('BT');
+    previewOps.push('/F1 8 Tf');
+    previewOps.push('0.38 0.39 0.44 rg');
+    previewOps.push(`36 30 Td (${escapePdfText(`AQARI - Free Preview | ${opts.footer} | Page 1 of 1`)}) Tj`);
+    previewOps.push('ET');
+
+    return finalizePdfFromPageStreams([previewOps.join('\n')], opts.utf8Disclaimers);
+  }
 
   // ---- COVER PAGE (Page 1 - Black & Gold / White-Label Theme) ----
   const coverOps: string[] = [];
@@ -880,7 +1070,7 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
   const cleanOwnerEmail = redactPdfSecrets(toPdfSafeAscii(params.userEmail));
   const firmLabel = params.branding?.firmName ? toPdfSafeAscii(params.branding.firmName) : 'AQARI TERMINAL';
   const watermark = params.isWatermarked
-    ? `FREE TIER WATERMARK - AQARI TERMINAL SAMPLE | ${cleanOwnerEmail} | ${dateStr}`
+    ? `AQARI - Free Preview | ${cleanOwnerEmail} | ${dateStr}`
     : toPdfSafeAscii(
         `${firmLabel} | Institutional Memorandum | Licensed to ${cleanOwnerEmail} | ${dateStr}`
       );
@@ -1444,7 +1634,7 @@ export function buildServerMemorandumPdfBytes(params: {
   const cleanEmail = redactPdfSecrets(toPdfSafeAscii(params.userEmail));
   const firmLabel = params.branding?.firmName ? toPdfSafeAscii(params.branding.firmName) : 'AQARI TERMINAL';
   const watermark = params.isWatermarked
-    ? `FREE TIER WATERMARK - AQARI TERMINAL SAMPLE - ${dateStr}`
+    ? `AQARI - Free Preview - ${dateStr}`
     : toPdfSafeAscii(
         params.watermarkText || `Generated by ${firmLabel} - Licensed to ${cleanEmail} - ${dateStr}`
       );
@@ -1551,7 +1741,7 @@ export function buildServerPropertyStudioPdfBytes(params: PropertyStudioPdfInput
     ? 'VIRTUAL CONCEPT - NOT A REAL LISTING | NO REAL ADDRESS, NO FABRICATED PHOTOS, NO GUARANTEED RETURNS'
     : null;
   const watermark = params.isWatermarked
-    ? `FREE TIER WATERMARK - AQARI PROPERTY STUDIO SAMPLE | ${dateStr}`
+    ? `AQARI - Free Preview | ${dateStr}`
     : params.isVirtual
     ? `VIRTUAL CONCEPT - NOT A REAL LISTING | ${studioBrand} | ${dateStr}`
     : `${studioBrand} | Prepared by ${toPdfSafeAscii(params.contactName || params.contactEmail)} | ${dateStr}`;

@@ -275,13 +275,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
 
   const handleChoosePlan = async (planId: PlanKey, period: BillingPeriod = 'monthly') => {
     if (planId === 'free') {
-      if (!user) {
-        onOpenAuth();
-      } else if (onGoToTerminal) {
-        onGoToTerminal();
-      } else {
-        window.location.hash = '#/terminal';
-      }
+      await handlePayPaddle('starter', periodByPlan.starter);
       return;
     }
 
@@ -407,19 +401,15 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     {
       id: 'free',
       name: 'FREE',
-      subtitle: 'Exploratory trial underwriting',
+      subtitle: 'Full underwriting taste (NOI, Cap Rate, Cash Flow, DSCR, IRR)',
       originalPrice: free.originalPrice,
       activePrice: 0,
       days: 30,
-      analysesLimitText: `${free.analysesLimit} Free Analyses (Never expires by days)`,
+      analysesLimitText: `${free.analysesLimit} Analyses Total (Never expires)`,
       icon: <Building2 className="w-5 h-5 text-zinc-400" />,
       features: free.features,
-      ctaLabel: !user
-        ? `Start FREE (${free.analysesLimit} analyses)`
-        : currentPlanKey === 'free'
-        ? 'Current Plan'
-        : 'Switch to FREE',
-      disabled: Boolean(user && currentPlanKey === 'free'),
+      ctaLabel: hasActivePaidPlan ? 'Active Paid Plan' : 'Upgrade to remove watermark',
+      disabled: Boolean(hasActivePaidPlan),
     },
     {
       id: 'starter',
@@ -748,15 +738,23 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                     Included Quotas &amp; Capabilities:
                   </div>
                   {tier.features.map((feature, i) => {
-                    const isExclusion = feature.toLowerCase().startsWith('no ');
+                    const lower = feature.toLowerCase();
+                    const isExclusion = lower.startsWith('no ');
+                    const isPaidUnlock = lower.startsWith('paid unlocks:');
                     return (
                       <div
                         key={i}
                         className={`flex items-start gap-2 text-[11px] leading-tight ${
-                          isExclusion ? 'text-zinc-500 font-mono text-[10px] pt-0.5' : 'text-zinc-300 font-sans'
+                          isPaidUnlock
+                            ? 'text-amber-300/95 font-mono text-[10px] pt-0.5'
+                            : isExclusion
+                            ? 'text-zinc-500 font-mono text-[10px] pt-0.5'
+                            : 'text-zinc-300 font-sans'
                         }`}
                       >
-                        {isExclusion ? (
+                        {isPaidUnlock ? (
+                          <Lock className="w-3 h-3 text-[#D4AF37] mt-0.5 shrink-0" />
+                        ) : isExclusion ? (
                           <Lock className="w-3 h-3 text-zinc-600 mt-0.5 shrink-0" />
                         ) : (
                           <div className="p-0.5 rounded-full bg-emerald-500/10 text-emerald-400 mt-0.5 shrink-0">

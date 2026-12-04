@@ -218,6 +218,7 @@ type GatedFeature =
   | 'monteCarloAdvanced'
   | 'monteCarlo10k'
   | 'pdfExport'
+  | 'excelExport'
   | 'memorandumPdf'
   | 'customBrandingPdf'
   | 'whiteLabelReports'
@@ -401,7 +402,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     isFairUseSaved: false,
     imagePdfLimit: 1,
     aiListingLimit: 1,
-    investmentPdfLimit: 1,
+    investmentPdfLimit: 3,
     portfolioAssetsLimit: 1,
     compareLimit: 1,
     teamUsersLimit: 1,
@@ -410,27 +411,22 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     whiteLabelMode: 'none',
     licensingDays: 30,
     features: [
-      '3 analyses / 30 days',
-      'Basic ROI (Cap + NOI + Cashflow)',
-      '1 Image / PDF upload trial',
-      '1 AI Listing trial',
-      '1 Basic PDF with AQARI watermark',
-      'Limited Deal Finder (2 preview deals)',
-      'Basic Market intelligence (2 benchmarks)',
-      'Demo Portfolio (1 asset)',
-      'Save up to 3 properties',
-      'No API access',
-      'No Monte Carlo simulations',
-      'No White Label branding',
+      '3 analyses total (Never expires)',
+      'Full metrics: NOI, Cap Rate, Cash Flow, DSCR, 5-Year IRR',
+      'Short AI summary + Benchmark comparison',
+      'Save to My Analyses (up to 3)',
+      'PDF: 1-page Free Preview ("AQARI - Free Preview" watermark)',
+      'Paid unlocks: higher quota, full PDF no watermark, Excel export, Sensitivity',
+      'No Excel export • No Sensitivity matrix',
     ],
     hiddenFeatures: [
-      'Full IRR, DSCR & Waterfall Sensitivity',
+      'Higher analysis quota (30–300+)',
+      'Full multi-page PDF (no watermark)',
+      'Excel (.csv) model export',
+      'Yield & Sensitivity matrix',
       'Monte Carlo Stress Tests',
       'AI Due Diligence & Document Audit',
-      'Global Portfolio Optimizer',
-      'Institutional AI Advisor',
-      'REST API Credentials',
-      'White Label Reports',
+      'REST API Credentials & White Label',
     ],
     capabilities: {
       basicMetrics: true,
@@ -441,6 +437,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: false,
       monteCarlo10k: false,
       pdfExport: true,
+      excelExport: false,
       memorandumPdf: false,
       customBrandingPdf: false,
       whiteLabelReports: false,
@@ -484,7 +481,8 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
     yearlyLicensingDays: PRICING_CONFIG.starter.yearly.days,
     features: [
       '30 analyses / 30 days',
-      'Full financial (Cap + NOI + DSCR + CoC + IRR)',
+      'Full financial + Yield & Sensitivity matrix',
+      'Full multi-page PDF (no watermark) + Excel export',
       '5 Image / PDF extractions / mo',
       '3 AI Listings / mo',
       '5 Investment PDFs / mo',
@@ -513,6 +511,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: false,
       monteCarlo10k: false,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: false,
       customBrandingPdf: false,
       whiteLabelReports: false,
@@ -585,6 +584,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: true,
       monteCarlo10k: false,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: true,
       customBrandingPdf: false,
       whiteLabelReports: false,
@@ -652,6 +652,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: true,
       monteCarlo10k: true,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: true,
       customBrandingPdf: true,
       whiteLabelReports: true,
@@ -727,6 +728,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: true,
       monteCarlo10k: true,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: true,
       customBrandingPdf: true,
       whiteLabelReports: true,
@@ -792,6 +794,7 @@ function getUpgradeMessage(feature: GatedFeature): string {
     case 'portfolioAggregation':
     case 'yieldSensitivity':
     case 'crossBorderMatrixFull':
+    case 'excelExport':
       return 'Available in STARTER or higher - Upgrade';
     case 'memorandumPdf':
     case 'monteCarloAdvanced':
@@ -8219,20 +8222,20 @@ export default async function handler(req: any, res: any) {
           netYieldPct: uw.netYieldPct,
           cashOnCash: uw.cashOnCash,
           cashOnCashReason: uw.cashOnCashReason,
-          irr5Yr: hasSensitivity ? uw.irr5Yr : null,
-          irrStatus: hasSensitivity ? uw.irrStatus : undefined,
-          irrError: hasSensitivity ? uw.irrError : undefined,
-          dscr: hasSensitivity ? uw.dscr : null,
-          dscrNumeric: hasSensitivity ? uw.dscrNumeric : null,
-          dscrReason: hasSensitivity ? uw.dscrReason : null,
+          irr5Yr: uw.irr5Yr,
+          irrStatus: uw.irrStatus,
+          irrError: uw.irrError,
+          dscr: uw.dscr,
+          dscrNumeric: uw.dscrNumeric,
+          dscrReason: uw.dscrReason,
           ltvPct: uw.ltvPct,
-          equityMultiple: hasSensitivity ? uw.equityMultiple : null,
-          roiPct: hasSensitivity ? uw.roiPct : null,
-          appreciationUSD: hasSensitivity ? uw.appreciationUSD : null,
-          monthlyCashflowUSD: hasSensitivity ? uw.monthlyCashflowUSD : null,
-          monthlyCashflowReason: hasSensitivity ? uw.monthlyCashflowReason : null,
-          annualCashflowUSD: hasSensitivity ? uw.annualCashflowUSD : null,
-          monthlyMortgageUSD: hasSensitivity ? uw.monthlyMortgageUSD : null,
+          equityMultiple: uw.equityMultiple,
+          roiPct: uw.roiPct,
+          appreciationUSD: uw.appreciationUSD,
+          monthlyCashflowUSD: uw.monthlyCashflowUSD,
+          monthlyCashflowReason: uw.monthlyCashflowReason,
+          annualCashflowUSD: uw.annualCashflowUSD,
+          monthlyMortgageUSD: uw.monthlyMortgageUSD,
           netOperatingIncomeUSD: uw.netOperatingIncomeUSD,
           noiReason: uw.noiReason,
           annualGrossRentUSD: uw.annualGrossRentUSD,
@@ -8247,7 +8250,7 @@ export default async function handler(req: any, res: any) {
           remainingLoanYr5USD: uw.remainingLoanYr5USD,
           netExitProceedsUSD: uw.netExitProceedsUSD,
           noiBreakdown: uw.noiBreakdown,
-          yearByYear: hasSensitivity ? uw.yearByYear : undefined,
+          yearByYear: uw.yearByYear,
           metrics: uw.metrics,
           assumptions: uw.assumptions,
           warnings: uw.warnings,
@@ -10656,6 +10659,68 @@ export default async function handler(req: any, res: any) {
 
         const format = String(body.format || 'pdf').toLowerCase();
         const docType = String(body.docType || 'pdf').toLowerCase();
+        if (format === 'excel' || format === 'csv') {
+          if (!canUseFeature(featurePlanKey, 'excelExport')) {
+            return res.status(403).json({
+              success: false,
+              error: getUpgradeMessage('excelExport'),
+              code: 'FEATURE_LOCKED',
+              feature: 'excelExport',
+              requiredPlan: 'starter',
+            });
+          }
+
+          const propertyTitle = propCheck.value || 'AQARI_Institutional_Asset';
+          const safeName = propertyTitle.replace(/[^a-z0-9_-]+/gi, '_');
+          const dateStr = new Date().toISOString().slice(0, 10);
+          const csvFilename = `${safeName}_AQARI_MODEL_${dateStr}.csv`;
+          const lastAna = userRecord.last_results?.analysis;
+          const resMetrics = lastAna?.results || {};
+          const escCsv = (val: unknown) => {
+            const s = String(val ?? '');
+            return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+          };
+          const rows: string[][] = [
+            ['AQARI Terminal Institutional Underwriting Model (CSV / Excel)'],
+            ['Property', propertyTitle],
+            ['City', cityCheck.value || lastAna?.inputs?.city || 'Global'],
+            ['Exported At', new Date().toISOString()],
+            ['Metric', 'Value'],
+            ['Purchase Price (USD)', String(priceCheck.value || lastAna?.inputs?.priceUSD || 0)],
+            ['Annual NOI (USD)', String(body.noiUSD ?? resMetrics.netOperatingIncomeUSD ?? '')],
+            ['Cap Rate (%)', String(body.capRate ?? resMetrics.capRate ?? '')],
+            ['Cash-on-Cash (%)', String(body.cashOnCash ?? resMetrics.cashOnCash ?? '')],
+            ['5-Year Equity IRR (%)', String(body.irr5Yr ?? resMetrics.irr5Yr ?? '')],
+            ['DSCR (x)', String(body.dscr ?? resMetrics.dscr ?? '')],
+            ['Monthly Net Cashflow (USD)', String(body.monthlyCashflowUSD ?? resMetrics.monthlyCashflowUSD ?? '')],
+          ];
+          if (Array.isArray(resMetrics.yearByYear) && resMetrics.yearByYear.length > 0) {
+            rows.push([]);
+            rows.push(['Year', 'Gross Rent (USD)', 'Operating Expenses (USD)', 'NOI (USD)', 'Debt Service (USD)', 'Net Cashflow (USD)', 'DSCR']);
+            for (const yr of resMetrics.yearByYear) {
+              rows.push([
+                String(yr.year),
+                String(Math.round(yr.grossRentUSD)),
+                String(Math.round(yr.operatingExpensesUSD)),
+                String(Math.round(yr.noiUSD)),
+                String(Math.round(yr.debtServiceUSD)),
+                String(Math.round(yr.netCashflowUSD)),
+                yr.dscr !== null && yr.dscr !== undefined ? String(yr.dscr) : 'N/A',
+              ]);
+            }
+          }
+          const csvContent = rows.map((r) => r.map(escCsv).join(',')).join('\n');
+
+          return res.status(200).json({
+            success: true,
+            format: 'excel',
+            filename: csvFilename,
+            csvContent,
+            plan: license.displayName,
+            planKey: license.planKey,
+          });
+        }
+
         if (format === 'api') {
           if (!quotas.customApiEnabled) {
             return res.status(403).json({
@@ -10733,7 +10798,7 @@ export default async function handler(req: any, res: any) {
           ? userRecord.branding || null
           : null;
         const watermark = isWatermarked
-          ? `FREE TIER WATERMARK - AQARI TERMINAL SAMPLE - Licensed to ${email} - ${dateStr}`
+          ? `AQARI - Free Preview - ${email} - ${dateStr}`
           : branding?.firmName
           ? `Prepared by ${branding.firmName} - ${dateStr}`
           : `Generated by AQARI TERMINAL - Licensed to ${email} - ${dateStr}`;
@@ -11127,7 +11192,7 @@ export default async function handler(req: any, res: any) {
           format: 'pdf',
           docType: canUseFeature(featurePlanKey, 'memorandumPdf') ? 'memorandum' : 'pdf',
           propertyTitle: String(ownedPayload.propertyTitle || ownedPayload.property || 'Institutional Property'),
-          watermark: isWatermarked ? 'FREE TIER WATERMARK' : `Licensed to ${email}`,
+          watermark: isWatermarked ? 'AQARI - Free Preview' : `Licensed to ${email}`,
           isWatermarked,
           branding,
           generatedAt: exportedAt,

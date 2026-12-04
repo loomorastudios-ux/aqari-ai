@@ -332,6 +332,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [pdfScreenMemo, setPdfScreenMemo] = useState<InstitutionalMemoInput | null>(null);
   const [exportingPdfKey, setExportingPdfKey] = useState<string | null>(null);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   // Tool Issue & Subscription Cancellation modal states
   const [isIssueModalOpen, setIsIssueModalOpen] = useState(false);
@@ -652,6 +653,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const canPdfExport =
     canUsePackageFeatures &&
     (meFeatures.includes('PDF Memorandum Export') || canUseFeature(license.planKey, 'pdfExport'));
+  const canExcelExport =
+    canUsePackageFeatures && canUseFeature(license.planKey, 'excelExport');
   const canMemorandumPdf =
     canUsePackageFeatures && canUseFeature(license.planKey, 'memorandumPdf');
   const canWhiteLabelReports =
@@ -4170,6 +4173,48 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
   };
 
+  // Paid-only Excel (.csv) Model Export
+  const handleExportExcel = async (title: string) => {
+    if (isExportingExcel) return;
+    if (isAccountLocked) {
+      showToast(lockBannerMessage);
+      onOpenRenewal();
+      return;
+    }
+    if (!canExcelExport) {
+      showToast('Excel export is available in STARTER or higher - Upgrade');
+      onOpenRenewal();
+      return;
+    }
+    if (!hasRunAnalysis || !runResult) {
+      showToast('Please run analysis first before exporting Excel.');
+      return;
+    }
+
+    setIsExportingExcel(true);
+    try {
+      const { exportAnalysisExcelFromServer } = await import('../utils/pdfExport');
+      const filename = await exportAnalysisExcelFromServer({
+        analysisId: runResult.analysisId,
+        propertyTitle: title,
+        city: runResult.inputs?.city || city,
+        priceUSD: Number(runResult.inputs?.priceUSD ?? priceUSD),
+        capRate: runResult.capRate,
+        cashOnCash: runResult.cashOnCash,
+        noiUSD: runResult.netOperatingIncomeUSD,
+        irr5Yr: runResult.irr5Yr,
+        dscr: runResult.dscr,
+        monthlyCashflowUSD: runResult.monthlyCashflowUSD,
+      });
+      showToast(`Downloaded Excel model (.csv): ${filename}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Available in STARTER or higher - Upgrade');
+      onOpenRenewal();
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
   // Value-weighted Portfolio Aggregation (NOI sum / AUM sum — excludes corrupted rows)
   const savedAnalyses = user.savedAnalyses || [];
   const portfolioAgg = useMemo(
@@ -6024,7 +6069,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           <Lock className="w-4 h-4 text-amber-400" />
                         )}
                         <span>
-                          {`SAVE TO PORTFOLIO (${savedAnalyses.length}/${maxSaved})`}
+                          {`SAVE TO MY ANALYSES (${savedAnalyses.length}/${maxSaved})`}
                         </span>
                       </button>
                     </div>
@@ -6194,85 +6239,65 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           <TooltipContent>Annual pre-tax cashflow divided by total cash equity invested</TooltipContent>
                         </Tooltip>
 
-                        {canSensitivity ? (
-                          <>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.06] cursor-help">
-                                  <div className="text-[10px] font-mono uppercase text-zinc-400">5-Year Equity IRR</div>
-                                  <div className={`font-black font-mono mt-1 ${runResult.irr5Yr !== null ? 'text-2xl text-purple-400' : 'text-sm text-amber-300'}`}>
-                                    {runResult.irr5Yr !== null ? (
-                                      <CountUpNumber
-                                        value={Number(runResult.irr5Yr)}
-                                        decimals={1}
-                                        suffix="%"
-                                      />
-                                    ) : (
-                                      <span>Not available</span>
-                                    )}
-                                  </div>
-                                  <div className="text-[9px] text-zinc-400 font-mono mt-0.5">
-                                    {runResult.irr5Yr === null && runResult.irrError
-                                      ? `Not available: ${runResult.irrError}`
-                                      : runResult.dscr
-                                      ? `DSCR: ${runResult.dscr}x`
-                                      : `DSCR: Not available (${runResult.dscrReason || 'No debt'})`}
-                                  </div>
-                                </div>
-                              </TooltipTrigger>
-                              <TooltipContent>Real 5-Year DCF Internal Rate of Return &amp; Debt Service Coverage Ratio</TooltipContent>
-                            </Tooltip>
-
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.06] cursor-help">
-                                  <div className="text-[10px] font-mono uppercase text-zinc-400">Monthly Net Cashflow</div>
-                                  <div
-                                    className={`font-black font-mono mt-1 ${
-                                      runResult.monthlyCashflowUSD === null
-                                        ? 'text-sm text-amber-300'
-                                        : runResult.monthlyCashflowUSD >= 0
-                                        ? 'text-2xl text-emerald-400'
-                                        : 'text-2xl text-rose-400'
-                                    }`}
-                                  >
-                                    {runResult.monthlyCashflowUSD !== null ? (
-                                      <CountUpNumber
-                                        value={Math.round(runResult.monthlyCashflowUSD)}
-                                        prefix={runResult.monthlyCashflowUSD < 0 ? '-$' : '$'}
-                                        formatLocale
-                                      />
-                                    ) : (
-                                      <span>Not available</span>
-                                    )}
-                                  </div>
-                                  <div className="text-[9px] text-zinc-500 font-mono mt-0.5">
-                                    {runResult.monthlyCashflowUSD === null
-                                      ? `Not available: ${runResult.monthlyCashflowReason || 'Invalid inputs'}`
-                                      : `Debt/yr: ${formatPrice(runResult.annualDebtServiceUSD ?? 0, currentCurrency)}`}
-                                  </div>
-                                </div>
-                              </TooltipTrigger>
-                              <TooltipContent>Monthly Net Operating Income minus Debt Service</TooltipContent>
-                            </Tooltip>
-                          </>
-                        ) : (
-                          <div className="col-span-2 p-3.5 rounded-xl bg-black/50 border border-amber-500/30 flex items-center justify-between text-xs font-mono">
-                            <div className="flex items-center gap-2 text-zinc-300">
-                              <Lock className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                              <span>5Y IRR, DSCR &amp; Cashflow Waterfall — Available in STARTER</span>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.06] cursor-help">
+                              <div className="text-[10px] font-mono uppercase text-zinc-400">5-Year Equity IRR</div>
+                              <div className={`font-black font-mono mt-1 ${runResult.irr5Yr !== null ? 'text-2xl text-purple-400' : 'text-sm text-amber-300'}`}>
+                                {runResult.irr5Yr !== null ? (
+                                  <CountUpNumber
+                                    value={Number(runResult.irr5Yr)}
+                                    decimals={1}
+                                    suffix="%"
+                                  />
+                                ) : (
+                                  <span>Not available</span>
+                                )}
+                              </div>
+                              <div className="text-[9px] text-zinc-400 font-mono mt-0.5">
+                                {runResult.irr5Yr === null && runResult.irrError
+                                  ? `Not available: ${runResult.irrError}`
+                                  : runResult.dscr
+                                  ? `DSCR: ${runResult.dscr}x`
+                                  : `DSCR: Not available (${runResult.dscrReason || 'No debt'})`}
+                              </div>
                             </div>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="solidGold"
-                              onClick={onOpenRenewal}
-                              className="shrink-0 ml-2"
-                            >
-                              Upgrade
-                            </Button>
-                          </div>
-                        )}
+                          </TooltipTrigger>
+                          <TooltipContent>Real 5-Year DCF Internal Rate of Return &amp; Debt Service Coverage Ratio</TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.06] cursor-help">
+                              <div className="text-[10px] font-mono uppercase text-zinc-400">Monthly Net Cashflow</div>
+                              <div
+                                className={`font-black font-mono mt-1 ${
+                                  runResult.monthlyCashflowUSD === null
+                                    ? 'text-sm text-amber-300'
+                                    : runResult.monthlyCashflowUSD >= 0
+                                    ? 'text-2xl text-emerald-400'
+                                    : 'text-2xl text-rose-400'
+                                }`}
+                              >
+                                {runResult.monthlyCashflowUSD !== null ? (
+                                  <CountUpNumber
+                                    value={Math.round(runResult.monthlyCashflowUSD)}
+                                    prefix={runResult.monthlyCashflowUSD < 0 ? '-$' : '$'}
+                                    formatLocale
+                                  />
+                                ) : (
+                                  <span>Not available</span>
+                                )}
+                              </div>
+                              <div className="text-[9px] text-zinc-500 font-mono mt-0.5">
+                                {runResult.monthlyCashflowUSD === null
+                                  ? `Not available: ${runResult.monthlyCashflowReason || 'Invalid inputs'}`
+                                  : `Debt/yr: ${formatPrice(runResult.annualDebtServiceUSD ?? 0, currentCurrency)}`}
+                              </div>
+                            </div>
+                          </TooltipTrigger>
+                          <TooltipContent>Monthly Net Operating Income minus Debt Service</TooltipContent>
+                        </Tooltip>
                       </div>
 
                       {/* Full Itemized NOI Breakdown Waterfall */}
@@ -6578,10 +6603,38 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                                   : canMemorandumPdf
                                   ? 'EXPORT MEMORANDUM PDF (-1 CREDIT)'
                                   : license.planKey === 'free'
-                                  ? 'EXPORT WATERMARKED PDF (-1 CREDIT)'
+                                  ? 'EXPORT 1-PAGE FREE PREVIEW PDF (-1 CREDIT)'
                                   : 'EXPORT INVESTMENT PDF (-1 CREDIT)'}
                               </span>
                             </Button>
+                            {canExcelExport ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                disabled={isExportingExcel}
+                                onClick={() => handleExportExcel(runResult.inputs.propertyTitle || propertyName)}
+                                className="w-full min-h-[44px]"
+                              >
+                                {isExportingExcel ? (
+                                  <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                                )}
+                                <span>{isExportingExcel ? 'Exporting Excel...' : 'EXPORT EXCEL MODEL (.CSV)'}</span>
+                              </Button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  showToast('Excel export unlocked in STARTER or higher - Upgrade');
+                                  onOpenRenewal();
+                                }}
+                                className="w-full py-2.5 px-4 rounded-xl text-xs font-mono font-semibold bg-white/[0.03] text-amber-300 border border-amber-500/30 hover:border-amber-400/60 transition flex items-center justify-center gap-2 cursor-pointer"
+                              >
+                                <Lock className="w-3.5 h-3.5 text-amber-400" />
+                                <span>EXPORT EXCEL (.CSV) — Upgrade to remove watermark &amp; unlock</span>
+                              </button>
+                            )}
                             <Button
                               type="button"
                               variant="ghost"
@@ -6663,7 +6716,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         <div className="text-xs font-mono text-zinc-300 space-y-1">
                           <div className="font-bold text-white">Available in STARTER - Upgrade</div>
                           <div className="text-zinc-400">
-                            Unlock 5-Year IRR, DSCR covenant ratios, and -10% / Base / +10% rent sensitivity modeling.
+                            Unlock -10% / Base / +10% rent &amp; yield sensitivity matrix modeling, Excel export, and full multi-page PDF without watermark.
                           </div>
                         </div>
                       </div>

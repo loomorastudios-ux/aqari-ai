@@ -1,5 +1,5 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-// Server-Only PDF Export Client Wrapper (NO client-side PDF generation or underwriting calculations).
+// Server-Only PDF & Excel Export Client Wrapper (NO client-side PDF generation or underwriting calculations).
 import type { WhiteGloveDeliverable } from '../types';
 import type {
   BenchmarkComparisonResult,
@@ -184,6 +184,56 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(objectUrl), 5000);
+}
+
+/**
+ * Paid-only Server Excel (.csv) Export:
+ * Calls `/api/app?action=export` with `format: 'excel'` and downloads the spreadsheet.
+ */
+export async function exportAnalysisExcelFromServer(params: {
+  analysisId?: string;
+  propertyTitle: string;
+  city: string;
+  priceUSD: number;
+  capRate?: number | null;
+  cashOnCash?: number | null;
+  noiUSD?: number | null;
+  irr5Yr?: number | null;
+  dscr?: string | null;
+  monthlyCashflowUSD?: number | null;
+}): Promise<string> {
+  const res = await fetch('/api/app?action=export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({
+      format: 'excel',
+      analysisId: params.analysisId,
+      propertyTitle: params.propertyTitle,
+      city: params.city,
+      priceUSD: params.priceUSD,
+      capRate: params.capRate ?? undefined,
+      cashOnCash: params.cashOnCash ?? undefined,
+      noiUSD: params.noiUSD ?? undefined,
+      irr5Yr: params.irr5Yr ?? undefined,
+      dscr: params.dscr ?? undefined,
+      monthlyCashflowUSD: params.monthlyCashflowUSD ?? undefined,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.success === false) {
+    throw new Error(data?.error || 'Available in STARTER or higher - Upgrade');
+  }
+  const csvContent = String(data?.csvContent || '');
+  const filename = String(
+    data?.filename ||
+      `AQARI-Model-${new Date().toISOString().slice(0, 10)}.csv`
+  );
+  if (typeof Blob !== 'undefined') {
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    triggerBlobDownload(blob, filename);
+  }
+  return filename;
 }
 
 /**

@@ -209,7 +209,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                   <Download className="w-4 h-4 text-[#D4AF37]" />
                   <span>
                     {isWatermarkedTier
-                      ? 'EXPORT PDF (FREE WATERMARK • 1 cr)'
+                      ? 'EXPORT 1-PAGE FREE PREVIEW (1 cr)'
                       : 'EXPORT PDF (1 cr)'}
                   </span>
                 </>

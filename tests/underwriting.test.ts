@@ -6883,6 +6883,225 @@ test('Monthly + Yearly One-Time Billing (30d / 360d), Enterprise Contact-Only, U
   assert.match(adminSrc, /Period/);
 });
 
+test('67. Free plan full taste: 3 analyses quota unchanged, full metrics + AI/Benchmark + Save + 1-page "AQARI - Free Preview" PDF + paid Excel/Sensitivity gates', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { PRICING_CONFIG, PLANS } = await import('../lib/plans');
+  const { setAiTestGenerator, clearAiTestCache } = await import('../lib/ai');
+  const ts = Date.now();
+  const freeEmail = `free.taste.${ts}@aqari-test.com`;
+  const starterEmail = `starter.taste.${ts}@aqari-test.com`;
+
+  await deleteTestUsers(freeEmail, starterEmail);
+  await seedTestStoreUser(freeEmail, {
+    email: freeEmail,
+    name: 'Free Taste Investor',
+    plan: 'free',
+    analyses_total: 3,
+    analyses_left: 3,
+    analyses_used: 0,
+    status: 'active',
+  });
+  await seedTestStoreUser(starterEmail, {
+    email: starterEmail,
+    name: 'Starter Taste Investor',
+    plan: 'starter',
+    analyses_total: 30,
+    analyses_left: 30,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+
+  const freeCookie = await createTestSessionCookie(freeEmail, 'Free Taste Investor');
+  const starterCookie = await createTestSessionCookie(starterEmail, 'Starter Taste Investor');
+
+  t.after(async () => {
+    setAiTestGenerator(null);
+    clearAiTestCache();
+    await deleteTestUsers(freeEmail, starterEmail);
+  });
+
+  const sampleDeal = {
+    propertyTitle: 'Muscat Qurum Boutique Residence',
+    country: 'Oman',
+    city: 'Muscat',
+    priceUSD: 400_000,
+    rentUSD: 2_800,
+    downPaymentPct: 30,
+    interestRatePct: 5.5,
+    operatingExpensePct: 15,
+    vacancyRatePct: 5,
+  };
+  const expected = calculateUnderwriting(sampleDeal);
+
+  setAiTestGenerator(async () =>
+    JSON.stringify({
+      summary: `Compared to Muscat benchmark, Cap Rate ${expected.capRate?.toFixed(2)}% shows steady income yield. Investment analysis from your inputs, not an official valuation.`,
+      strengths: ['Healthy DSCR above 1.25x'],
+      risks: ['Monitor interest rate resets'],
+      recommendation: 'PROCEED',
+      confidence: 'MEDIUM',
+      assumptions: expected.assumptions,
+      warnings: [],
+    })
+  );
+
+  // 1. Free plan stays strictly 3 analyses total
+  assert.equal(PRICING_CONFIG.free.analyses, 3);
+  assert.equal(PLANS.free.analysesLimit, 3);
+
+  // 2. First Free run-analysis returns FULL metrics (NOI, Cap Rate, Cash Flow, DSCR, 5Y IRR) + AI + Benchmark, while Sensitivity stays null
+  const freeRun1 = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: { ...sampleDeal, disableLiveMarket: true },
+  });
+  assert.equal(freeRun1.statusCode, 200);
+  assert.equal(freeRun1.data.analyses_left, 2);
+  assert.equal(freeRun1.data.result.netOperatingIncomeUSD, expected.netOperatingIncomeUSD);
+  assert.equal(freeRun1.data.result.capRate, expected.capRate);
+  assert.equal(freeRun1.data.result.monthlyCashflowUSD, expected.monthlyCashflowUSD);
+  assert.equal(freeRun1.data.result.annualCashflowUSD, expected.annualCashflowUSD);
+  assert.equal(freeRun1.data.result.dscr, expected.dscr);
+  assert.equal(freeRun1.data.result.irr5Yr, expected.irr5Yr);
+  assert.equal(freeRun1.data.result.sensitivity, null, 'Sensitivity matrix must remain gated on Free');
+  assert.ok(freeRun1.data.aiAnalysis?.summary?.length > 10, 'Free must receive short AI summary');
+  assert.ok(freeRun1.data.cityBenchmarkComparison?.available, 'Free must receive City Benchmark comparison');
+  const freeAnalysisId = String(freeRun1.data.analysisId || '');
+  assert.ok(freeAnalysisId.startsWith('ana_'));
+
+  // 3. Free Save to My Analyses works (up to 3)
+  const freeSave = await invokeApi({
+    action: 'save-to-portfolio',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: {
+      analysis: {
+        id: `saved_${ts}`,
+        property: sampleDeal.propertyTitle,
+        city: 'Muscat',
+        price: sampleDeal.priceUSD,
+        rent: sampleDeal.rentUSD,
+        noi: expected.netOperatingIncomeUSD,
+        capRate: expected.capRate,
+        cashOnCash: expected.cashOnCash,
+        irr: expected.irr5Yr,
+        dscr: expected.dscr,
+        monthlyCashflow: expected.monthlyCashflowUSD,
+      },
+    },
+  });
+  assert.equal(freeSave.statusCode, 200);
+  assert.equal(freeSave.data.saved_count, 1);
+
+  // 4. Free PDF is strictly 1-page Free Preview with "AQARI - Free Preview" watermark
+  const freePdfRes = await invokeApi({
+    action: 'exportPDF',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: { analysisId: freeAnalysisId },
+  });
+  assert.equal(freePdfRes.statusCode, 200);
+  const freePdfText = Buffer.from(freePdfRes.data).toString('utf8');
+  assert.ok(freePdfText.startsWith('%PDF-1.4'));
+  assert.ok(freePdfText.includes('/Count 1 >>'), `Free PDF must be strictly 1 page (/Count 1), got: ${freePdfText.slice(0, 600)}`);
+  assert.ok(freePdfText.includes('AQARI - Free Preview'), 'Free PDF must include "AQARI - Free Preview" watermark');
+  assert.ok(freePdfText.includes('Upgrade to remove watermark'), 'Free PDF must prompt upgrade to remove watermark');
+
+  // 5. Free Excel export is blocked (403 FEATURE_LOCKED)
+  const freeExcelRes = await invokeApi({
+    action: 'export',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: {
+      format: 'excel',
+      propertyTitle: sampleDeal.propertyTitle,
+      city: 'Muscat',
+      priceUSD: sampleDeal.priceUSD,
+    },
+  });
+  assert.equal(freeExcelRes.statusCode, 403);
+  assert.equal(freeExcelRes.data.code, 'FEATURE_LOCKED');
+
+  // 6. Exhaust remaining 2 free analyses -> 4th is locked (no quota increase)
+  const freeRun2 = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: { ...sampleDeal, disableLiveMarket: true },
+  });
+  assert.equal(freeRun2.statusCode, 200);
+  assert.equal(freeRun2.data.analyses_left, 1);
+
+  const freeRun3 = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: { ...sampleDeal, disableLiveMarket: true },
+  });
+  assert.equal(freeRun3.statusCode, 200);
+  assert.equal(freeRun3.data.analyses_left, 0);
+
+  const freeRun4 = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: { ...sampleDeal, disableLiveMarket: true },
+  });
+  assert.equal(freeRun4.statusCode, 403);
+  assert.equal(freeRun4.data.locked, true);
+
+  // 7. Starter unlocks multi-page unwatermarked PDF, Excel export, and Sensitivity
+  const starterRun = await invokeApi({
+    action: 'run-analysis',
+    method: 'POST',
+    headers: { cookie: starterCookie },
+    body: { ...sampleDeal, disableLiveMarket: true },
+  });
+  assert.equal(starterRun.statusCode, 200);
+  assert.ok(Array.isArray(starterRun.data.result.sensitivity) && starterRun.data.result.sensitivity.length === 3);
+
+  const starterPdfRes = await invokeApi({
+    action: 'exportPDF',
+    method: 'POST',
+    headers: { cookie: starterCookie },
+    body: { analysisId: starterRun.data.analysisId },
+  });
+  assert.equal(starterPdfRes.statusCode, 200);
+  const starterPdfText = Buffer.from(starterPdfRes.data).toString('utf8');
+  assert.ok(!starterPdfText.includes('AQARI - Free Preview'), 'Paid PDF must NOT contain Free Preview watermark');
+  assert.ok(!starterPdfText.includes('/Count 1 >>'), 'Paid PDF must be multi-page (>= 2 pages)');
+
+  const starterExcelRes = await invokeApi({
+    action: 'export',
+    method: 'POST',
+    headers: { cookie: starterCookie },
+    body: {
+      format: 'excel',
+      propertyTitle: sampleDeal.propertyTitle,
+      city: 'Muscat',
+      priceUSD: sampleDeal.priceUSD,
+    },
+  });
+  assert.equal(starterExcelRes.statusCode, 200);
+  assert.equal(starterExcelRes.data.format, 'excel');
+  assert.ok(String(starterExcelRes.data.csvContent).includes('Purchase Price (USD)'));
+
+  // 8. Pricing Free card + Terminal UI parity checks
+  const pricingSrc = fs.readFileSync(path.resolve('src/components/PricingSection.tsx'), 'utf8');
+  const terminalSrc = fs.readFileSync(path.resolve('src/components/TerminalDashboard.tsx'), 'utf8');
+  assert.ok(pricingSrc.includes('Upgrade to remove watermark'), 'Pricing Free card must have CTA "Upgrade to remove watermark"');
+  assert.ok(PLANS.free.features.some((f) => f.includes('NOI, Cap Rate, Cash Flow, DSCR, 5-Year IRR')));
+  assert.ok(PLANS.free.features.some((f) => f.includes('Save to My Analyses')));
+  assert.ok(PLANS.free.features.some((f) => f.includes('1-page Free Preview')));
+  assert.ok(terminalSrc.includes('EXPORT 1-PAGE FREE PREVIEW PDF'), 'Terminal must show 1-page Free Preview PDF label for Free');
+  assert.ok(terminalSrc.includes('EXPORT EXCEL MODEL (.CSV)'), 'Terminal must expose Excel export for paid tiers');
+});
+
+
 
 
 

@@ -41,6 +41,7 @@ export type GatedFeature =
   | 'monteCarloAdvanced'
   | 'monteCarlo10k'
   | 'pdfExport'
+  | 'excelExport'
   | 'memorandumPdf'
   | 'customBrandingPdf'
   | 'whiteLabelReports'
@@ -319,7 +320,7 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     isFairUseSaved: false,
     imagePdfLimit: 1,
     aiListingLimit: 1,
-    investmentPdfLimit: 1,
+    investmentPdfLimit: 3,
     portfolioAssetsLimit: 1,
     compareLimit: 1,
     teamUsersLimit: 1,
@@ -328,27 +329,22 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     whiteLabelMode: 'none',
     licensingDays: 30,
     features: [
-      '3 analyses / 30 days',
-      'Basic ROI (Cap + NOI + Cashflow)',
-      '1 Image / PDF upload trial',
-      '1 AI Listing trial',
-      '1 Basic PDF with AQARI watermark',
-      'Limited Deal Finder (2 preview deals)',
-      'Basic Market intelligence (2 benchmarks)',
-      'Demo Portfolio (1 asset)',
-      'Save up to 3 properties',
-      'No API access',
-      'No Monte Carlo simulations',
-      'No White Label branding',
+      '3 analyses total (Never expires)',
+      'Full metrics: NOI, Cap Rate, Cash Flow, DSCR, 5-Year IRR',
+      'Short AI summary + Benchmark comparison',
+      'Save to My Analyses (up to 3)',
+      'PDF: 1-page Free Preview ("AQARI - Free Preview" watermark)',
+      'Paid unlocks: higher quota, full PDF no watermark, Excel export, Sensitivity',
+      'No Excel export • No Sensitivity matrix',
     ],
     hiddenFeatures: [
-      'Full IRR, DSCR & Waterfall Sensitivity',
+      'Higher analysis quota (30–300+)',
+      'Full multi-page PDF (no watermark)',
+      'Excel (.csv) model export',
+      'Yield & Sensitivity matrix',
       'Monte Carlo Stress Tests',
       'AI Due Diligence & Document Audit',
-      'Global Portfolio Optimizer',
-      'Institutional AI Advisor',
-      'REST API Credentials',
-      'White Label Reports',
+      'REST API Credentials & White Label',
     ],
     capabilities: {
       basicMetrics: true,
@@ -359,6 +355,7 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: false,
       monteCarlo10k: false,
       pdfExport: true,
+      excelExport: false,
       memorandumPdf: false,
       customBrandingPdf: false,
       whiteLabelReports: false,
@@ -402,7 +399,8 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
     yearlyLicensingDays: PRICING_CONFIG.starter.yearly.days,
     features: [
       '30 analyses / 30 days',
-      'Full financial (Cap + NOI + DSCR + CoC + IRR)',
+      'Full financial + Yield & Sensitivity matrix',
+      'Full multi-page PDF (no watermark) + Excel export',
       '5 Image / PDF extractions / mo',
       '3 AI Listings / mo',
       '5 Investment PDFs / mo',
@@ -431,6 +429,7 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: false,
       monteCarlo10k: false,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: false,
       customBrandingPdf: false,
       whiteLabelReports: false,
@@ -503,6 +502,7 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: true,
       monteCarlo10k: false,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: true,
       customBrandingPdf: false,
       whiteLabelReports: false,
@@ -570,6 +570,7 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: true,
       monteCarlo10k: true,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: true,
       customBrandingPdf: true,
       whiteLabelReports: true,
@@ -645,6 +646,7 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
       monteCarloAdvanced: true,
       monteCarlo10k: true,
       pdfExport: true,
+      excelExport: true,
       memorandumPdf: true,
       customBrandingPdf: true,
       whiteLabelReports: true,
@@ -695,6 +697,7 @@ export function getUpgradeMessage(feature: GatedFeature): string {
     case 'portfolioAggregation':
     case 'yieldSensitivity':
     case 'crossBorderMatrixFull':
+    case 'excelExport':
       return 'Available in STARTER or higher - Upgrade';
     case 'memorandumPdf':
     case 'monteCarloAdvanced':
