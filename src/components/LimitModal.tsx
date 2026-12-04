@@ -132,12 +132,12 @@ export const LimitModal: React.FC<LimitModalProps> = ({
 
   const statusHeadline =
     planKey === 'free' && creditsLeft <= 0
-      ? 'You used your 3 free analyses. View our plans or Extra Credits on the homepage to continue.'
+      ? 'You used your 3 free Pieces. View our plans or buy Extra Pieces on the homepage to continue.'
       : isCreditsOnly
-      ? `Your ${planDisplay} plan expired. You still have ${creditsBalance} Extra Credits. Extend a 30-day or 360-day pass to unlock full tier features.`
+      ? `Your ${planDisplay} plan expired. You still have ${creditsBalance} standalone Extra Pieces active. Renew a 30-day or 360-day pass to unlock full tier features.`
       : isPackageExpired
-      ? `Your ${planDisplay} pass expired${expiryDateStr ? ` on ${expiryDateStr}` : ''}. Renew manually when ready — no auto-charge was made.`
-      : `Balance on ${planDisplay}: ${creditsLeft} / ${creditsTotal} analyses remaining.`;
+      ? `Plan expired - Renew to continue (${planDisplay} pass expired${expiryDateStr ? ` on ${expiryDateStr}` : ''} — no auto-charge was made).`
+      : `Balance on ${planDisplay}: ${creditsLeft} / ${creditsTotal} Pieces remaining.`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl animate-in fade-in duration-200 overflow-y-auto">
@@ -162,7 +162,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
           </span>
 
           <h3 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Extend Your Terminal Access
+            {isPackageExpired && !isCreditsOnly ? 'Plan expired - Renew to continue' : 'Extend Your Terminal Access'}
           </h3>
 
           <p
@@ -173,7 +173,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
           </p>
 
           <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 text-xs font-mono text-zinc-300">
-            One-time payment, no renewal (30-day Monthly or 360-day Yearly passes). Extra Credits never expire.
+            One-time payment, no renewal (30-day Monthly or 360-day Yearly passes). Extra Pieces never expire.
           </div>
 
           <div className="pt-2">

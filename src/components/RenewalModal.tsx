@@ -67,15 +67,15 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
         <div className="text-center space-y-4">
           <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/25 text-xs font-mono text-[#D4AF37]">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>30-DAY ONE-TIME ACCESS &bull; NO AUTO-RENEW</span>
+            <span>ONE-TIME ACCESS &bull; NO AUTO-RENEW</span>
           </div>
 
           <h3 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-            Extend Your 30-Day Terminal Access
+            Extend Your Terminal Access
           </h3>
 
           <p className="text-sm text-zinc-300 leading-relaxed max-w-md mx-auto">
-            All plans are one-time 30-day passes. No auto-renew. Extra Credits never expire.
+            All plans are one-time 30-day Monthly or 360-day Yearly passes. No auto-renew. Extra Pieces never expire.
           </p>
 
           <div
@@ -92,7 +92,7 @@ export const RenewalModal: React.FC<RenewalModalProps> = ({
               ) : null}
             </div>
             <div>
-              Extra Credits Balance: <strong className="text-emerald-300">{creditsBalance} credits</strong> (never expire)
+              Extra Pieces Balance: <strong className="text-emerald-300">{creditsBalance} Pieces</strong> (never expire)
             </div>
           </div>
 

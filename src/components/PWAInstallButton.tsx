@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Share2, PlusSquare, X, Check, Smartphone } from 'lucide-react';
+import { Download, Share2, PlusSquare, X, Check, Smartphone, Monitor } from 'lucide-react';
 import { usePWAInstall } from '../utils/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -12,12 +12,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   className = '',
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOSModal, setShowIOSModal] = useState(false);
+  const [showInstructionsModal, setShowInstructionsModal] = useState(false);
   const [justInstalled, setJustInstalled] = useState(false);
 
-  // Hide completely if already installed OR if browser cannot install (desktop without beforeinstallprompt & non-iOS)
-  if ((isInstalled && !justInstalled) || (!isInstallable && !isIOS && !justInstalled)) {
-    return null;
+  if (isInstalled && !justInstalled) {
+    if (variant !== 'hero') return null;
+    return (
+      <div className="inline-flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-xs font-mono min-h-[48px]">
+        <Check className="w-4 h-4 shrink-0" />
+        <span>App Installed</span>
+      </div>
+    );
   }
 
   const handleInstallClick = async (e: React.MouseEvent) => {
@@ -29,13 +34,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       if (success) {
         setJustInstalled(true);
         setTimeout(() => setJustInstalled(false), 4000);
+        return;
       }
-    } else if (isIOS) {
-      setShowIOSModal(true);
     }
+    setShowInstructionsModal(true);
   };
 
-  // Just installed feedback
   if (justInstalled) {
     return (
       <div className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 text-emerald-400 text-xs font-mono">
@@ -45,31 +49,41 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     );
   }
 
-  // Footer / Standard Gold Button
+  const isHero = variant === 'hero';
+
   return (
     <>
       <button
         onClick={handleInstallClick}
         type="button"
         title="Install AQARI Terminal App"
-        aria-label="Install AQARI Terminal App"
-        className={`w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-2xl bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#C99D28] hover:brightness-110 text-black font-bold text-sm font-mono tracking-wide transition cursor-pointer min-h-[48px] shadow-[0_0_20px_rgba(212,175,55,0.28)] active:scale-95 ${
-          variant === 'footer' ? 'mx-auto' : ''
-        } ${className}`}
+        aria-label="Install App"
+        className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 ${
+          isHero
+            ? 'px-6 py-3.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] border border-[#D4AF37]/50 hover:border-[#D4AF37] text-white font-semibold text-sm backdrop-blur-xl min-h-[48px]'
+            : `px-6 py-3 rounded-2xl bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#C99D28] hover:brightness-110 text-black font-bold text-sm font-mono tracking-wide min-h-[48px] shadow-[0_0_20px_rgba(212,175,55,0.28)] ${
+                variant === 'footer' ? 'mx-auto' : ''
+              }`
+        } transition cursor-pointer active:scale-95 ${className}`}
       >
-        <Download className="w-4 h-4 text-black shrink-0" />
-        <span>Install AQARI Terminal App</span>
+        <Download className={`w-4 h-4 shrink-0 ${isHero ? 'text-[#D4AF37]' : 'text-black'}`} />
+        <span>{isHero ? 'Install App' : 'Install AQARI Terminal App'}</span>
       </button>
 
-      {showIOSModal && (
-        <IOSInstallModal onClose={() => setShowIOSModal(false)} />
+      {showInstructionsModal && (
+        <InstallInstructionsModal
+          isIOS={isIOS}
+          onClose={() => setShowInstructionsModal(false)}
+        />
       )}
     </>
   );
 };
 
-// Modal instructions for iOS Safari and other browsers
-const IOSInstallModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+const InstallInstructionsModal: React.FC<{ isIOS: boolean; onClose: () => void }> = ({
+  isIOS,
+  onClose,
+}) => {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
@@ -81,71 +95,98 @@ const IOSInstallModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       >
         <button
           onClick={onClose}
+          type="button"
           className="absolute top-4 right-4 p-2 text-zinc-400 hover:text-white rounded-full bg-white/5 transition cursor-pointer"
+          aria-label="Close install instructions"
         >
           <X className="w-4 h-4" />
         </button>
 
-        {/* Icon & Title */}
         <div className="flex items-center gap-3 mb-4">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#D4AF37] to-[#10b981] p-0.5 shadow-md">
             <div className="w-full h-full bg-black rounded-[14px] flex items-center justify-center">
-              <Smartphone className="w-6 h-6 text-[#D4AF37]" />
+              {isIOS ? (
+                <Smartphone className="w-6 h-6 text-[#D4AF37]" />
+              ) : (
+                <Monitor className="w-6 h-6 text-[#D4AF37]" />
+              )}
             </div>
           </div>
           <div>
             <h3 className="text-base font-bold text-white">Install Aqari App</h3>
-            <p className="text-xs text-[#D4AF37] font-mono">Add AQARI Global Terminal to your device</p>
+            <p className="text-xs text-[#D4AF37] font-mono">
+              Add AQARI Terminal to your {isIOS ? 'iPhone / iPad' : 'Desktop or Mobile'}
+            </p>
           </div>
         </div>
 
-        <p className="text-xs text-zinc-300 leading-relaxed mb-4">
-          Install Aqari directly to your home screen for instant full-screen access, lightning speed, and offline property intelligence.
-        </p>
-
-        {/* Step-by-step instructions */}
-        <div className="space-y-3 p-3.5 bg-white/[0.03] rounded-2xl border border-white/[0.08] mb-5">
-          <div className="flex items-start gap-3 text-xs">
-            <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
-              1
-            </div>
-            <div>
-              <div className="text-white font-medium flex items-center gap-1.5">
-                <span>Tap the</span>
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 text-emerald-400 font-mono">
-                  <Share2 className="w-3 h-3" /> Share
-                </span>
-                <span>button</span>
+        {isIOS ? (
+          <div className="space-y-3 p-3.5 bg-white/[0.03] rounded-2xl border border-white/[0.08] mb-5">
+            <div className="flex items-start gap-3 text-xs">
+              <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
+                1
               </div>
-              <p className="text-[11px] text-zinc-400 mt-0.5">At the bottom of Safari or browser menu</p>
-            </div>
-          </div>
-
-          <div className="flex items-start gap-3 text-xs">
-            <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
-              2
-            </div>
-            <div>
-              <div className="text-white font-medium flex items-center gap-1.5">
-                <span>Scroll down & tap</span>
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 text-[#D4AF37] font-mono">
-                  <PlusSquare className="w-3 h-3" /> Add to Home Screen
-                </span>
+              <div>
+                <div className="text-white font-medium flex items-center gap-1.5">
+                  <span>Tap the</span>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 text-emerald-400 font-mono">
+                    <Share2 className="w-3 h-3" /> Share
+                  </span>
+                  <span>button</span>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">At the bottom of Safari</p>
               </div>
-              <p className="text-[11px] text-zinc-400 mt-0.5">Select &quot;Add to Home Screen&quot; in the share menu</p>
             </div>
-          </div>
 
-          <div className="flex items-start gap-3 text-xs">
-            <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
-              3
+            <div className="flex items-start gap-3 text-xs">
+              <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
+                2
+              </div>
+              <div>
+                <div className="text-white font-medium flex items-center gap-1.5">
+                  <span>Scroll down &amp; tap</span>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/10 text-[#D4AF37] font-mono">
+                    <PlusSquare className="w-3 h-3" /> Add to Home Screen
+                  </span>
+                </div>
+              </div>
             </div>
-            <div>
-              <div className="text-white font-medium">Tap "Add" in top-right corner</div>
-              <p className="text-[11px] text-zinc-400 mt-0.5">Aqari will appear right alongside your apps</p>
+
+            <div className="flex items-start gap-3 text-xs">
+              <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
+                3
+              </div>
+              <div>
+                <div className="text-white font-medium">Tap &quot;Add&quot; in top-right corner</div>
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="space-y-3 p-3.5 bg-white/[0.03] rounded-2xl border border-white/[0.08] mb-5 text-xs">
+            <div className="flex items-start gap-3">
+              <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
+                1
+              </div>
+              <div>
+                <div className="text-white font-medium">Chrome / Edge / Brave Desktop</div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Click the install icon in the right side of your address bar, or open browser menu &rarr; &quot;Install AQARI Terminal&quot;.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3">
+              <div className="w-6 h-6 rounded-lg bg-[#D4AF37]/20 text-[#D4AF37] font-mono font-bold flex items-center justify-center shrink-0 mt-0.5">
+                2
+              </div>
+              <div>
+                <div className="text-white font-medium">Android Chrome / Safari</div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Open browser menu (&vellip; or Share) &rarr; &quot;Add to Home screen&quot; / &quot;Install app&quot;.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
 
         <button
           onClick={onClose}

@@ -25,13 +25,20 @@ import {
 import { verifyGoogleAccessToken, verifyGoogleIdToken } from './utils/oauthConfig';
 import {
   canUseFeature,
+  FEATURES,
   findPlanPricing,
   formatDynamicFaqPricingAnswer,
+  isUserPlanExpiredLocked,
   normalizePlanKey,
   PLANS,
   PricingPublicPayload,
   PRODUCTION_URL,
 } from '../lib/plans';
+import {
+  BENCHMARKS,
+  BENCHMARK_SOURCE_DATE,
+  BENCHMARK_SOURCE_NAME,
+} from '../lib/marketBenchmarks';
 import { calculateUnderwriting } from '../lib/underwriting';
 import { getPaddleClient, getPaddleClientToken, getPaddleEnvironment, openPaddleCheckout } from './utils/paddleClient';
 import { exportAnalysisPdfFromServer } from './utils/pdfExport';
@@ -48,13 +55,11 @@ import { PricingSection } from './components/PricingSection';
 import { AuthModal } from './components/AuthModal';
 import { LimitModal } from './components/LimitModal';
 import { AnalysisModal } from './components/AnalysisModal';
-import { AdminModal } from './components/AdminModal';
 import { RenewalModal } from './components/RenewalModal';
 const TerminalDashboard = React.lazy(() =>
   import('./components/TerminalDashboard').then((m) => ({ default: m.TerminalDashboard }))
 );
 import { PaymentSuccessView } from './components/PaymentSuccessView';
-import { AnnouncementBanner } from './components/AnnouncementBanner';
 import { DemoAnalysisView } from './components/DemoAnalysisView';
 import { LegalPages, LegalDocSlug } from './components/LegalPages';
 const AdminDashboard = React.lazy(() =>
@@ -233,25 +238,55 @@ export class AppErrorBoundary extends React.Component<
   }
 }
 
-const SAMPLE_MUSCAT_INPUTS = {
-  city: 'Muscat',
-  propertyTitle: 'Muscat Residential Benchmark (Sample)',
-  priceUSD: 120000,
-  annualRentUSD: 9600,
-  rentUSD: 800,
-  downPaymentPct: 30,
-  interestRatePct: 5.5,
-  operatingExpensePct: 15,
-  loanTermYears: 25,
-} as const;
+const SAMPLE_BENCHMARK_SPECS = [
+  {
+    id: 'Dubai' as const,
+    city: 'Dubai',
+    country: 'UAE',
+    label: 'Sample - Dubai Benchmark',
+    propertyTitle: 'Dubai Residential Benchmark (Sample)',
+    priceUSD: 450000,
+    annualRentUSD: 39600,
+    rentUSD: 3300,
+    downPaymentPct: 30,
+    interestRatePct: 5.5,
+    operatingExpensePct: 15,
+    loanTermYears: 25,
+  },
+  {
+    id: 'London' as const,
+    city: 'London',
+    country: 'United Kingdom',
+    label: 'Sample - London Benchmark',
+    propertyTitle: 'London Residential Benchmark (Sample)',
+    priceUSD: 650000,
+    annualRentUSD: 31200,
+    rentUSD: 2600,
+    downPaymentPct: 30,
+    interestRatePct: 5.5,
+    operatingExpensePct: 15,
+    loanTermYears: 25,
+  },
+] as const;
 
-const SAMPLE_UNDERWRITING = calculateUnderwriting({
-  priceUSD: SAMPLE_MUSCAT_INPUTS.priceUSD,
-  rentUSD: SAMPLE_MUSCAT_INPUTS.rentUSD,
-  downPaymentPct: SAMPLE_MUSCAT_INPUTS.downPaymentPct,
-  interestRatePct: SAMPLE_MUSCAT_INPUTS.interestRatePct,
-  operatingExpensePct: SAMPLE_MUSCAT_INPUTS.operatingExpensePct,
-  loanTermYears: SAMPLE_MUSCAT_INPUTS.loanTermYears,
+const SAMPLE_BENCHMARKS = SAMPLE_BENCHMARK_SPECS.map((spec) => {
+  const bench = BENCHMARKS.find((b) => b.city.toLowerCase() === spec.city.toLowerCase());
+  const metrics = calculateUnderwriting({
+    priceUSD: spec.priceUSD,
+    rentUSD: spec.rentUSD,
+    downPaymentPct: spec.downPaymentPct,
+    interestRatePct: spec.interestRatePct,
+    operatingExpensePct: spec.operatingExpensePct,
+    loanTermYears: spec.loanTermYears,
+  });
+  return {
+    ...spec,
+    benchmarkAvgCapRate: bench?.avgCapRate ?? null,
+    benchmarkAvgRentYield: bench?.avgRentYield ?? null,
+    benchmarkSource: bench?.sourceName || BENCHMARK_SOURCE_NAME,
+    benchmarkDate: bench?.sourceDate || BENCHMARK_SOURCE_DATE,
+    metrics,
+  };
 });
 
 const EXAMPLE_CITY_PRESETS = [
@@ -406,7 +441,6 @@ function AppContent() {
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isLimitOpen, setIsLimitOpen] = useState(false);
   const [limitModalMode, setLimitModalMode] = useState<'quota' | 'enterprise_showcase'>('quota');
-  const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [isRenewalOpen, setIsRenewalOpen] = useState(false);
   const [activePropertyAnalysis, setActivePropertyAnalysis] = useState<PropertyListing | null>(null);
 
@@ -415,6 +449,8 @@ function AppContent() {
   const [marketLive, setMarketLive] = useState<LiveMarketResponse | null>(null);
   const [matrixData, setMatrixData] = useState<MarketMatrixRow[]>(FALLBACK_CROSS_BORDER_DATA);
   const [newsArticles, setNewsArticles] = useState<MarketNewsArticle[]>([]);
+  const [newsLastUpdatedIso, setNewsLastUpdatedIso] = useState<string | null>(null);
+  const [newsStale, setNewsStale] = useState<boolean>(false);
 
   const [showToast, setShowToast] = useState(true);
   const [unlockSuccessMsg, setUnlockSuccessMsg] = useState<string | null>(() => {
@@ -452,6 +488,7 @@ function AppContent() {
   // Phase 12 Onboarding, Sample Analysis Preview, Empty State & FAQ states
   const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
   const [isSampleModalOpen, setIsSampleModalOpen] = useState<boolean>(false);
+  const [activeSampleCity, setActiveSampleCity] = useState<'Dubai' | 'London'>('Dubai');
   const [isSamplePdfPreviewOpen, setIsSamplePdfPreviewOpen] = useState<boolean>(false);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [showEmptyStateGuide, setShowEmptyStateGuide] = useState<boolean>(true);
@@ -675,8 +712,10 @@ function AppContent() {
 
     loadLiveFeeds();
     fetchLiveNews().then((res) => {
-      if (res?.success && Array.isArray(res.articles) && res.articles.length > 0) {
-        setNewsArticles(res.articles);
+      if (res?.success && Array.isArray(res.articles)) {
+        setNewsArticles(res.articles.slice(0, 12));
+        setNewsLastUpdatedIso(res.lastSyncedIso || new Date().toISOString());
+        setNewsStale(Boolean(res.stale));
       }
     });
 
@@ -1884,21 +1923,7 @@ function AppContent() {
       });
   };
 
-  const handleSaveConfig = (updated: RemoteConfig) => {
-    setConfig(updated);
-    localStorage.setItem('aqari_remote_config', JSON.stringify(updated));
-  };
-
-  const handleResetConfig = () => {
-    localStorage.removeItem('aqari_remote_config');
-    localStorage.removeItem('aqari_remote_config_cached');
-    setConfig(DEFAULT_CONFIG);
-  };
-
   const lastSyncDisplay = marketLive?.last_synced_display || 'Synced Daily';
-  const liveAnnouncementText = marketLive
-    ? `MACRO SYNC (${lastSyncDisplay}): US 10Y ${marketLive.macro.us_10y_yield}% (FRED [Actual]) • Muscat vs US10Y +${marketLive.metrics.muscat_vs_us10y_bps} bps [Estimated] • Dubai DLD Index ${marketLive.metrics.dubai_dld_index} pts [Estimated]`
-    : 'AQARI TERMINAL • Syncing World Bank, FRED, DLD, ONS & JLL Market Benchmarks...';
 
   // Reusable Legal Footer across public views
   const renderLegalFooter = () => (
@@ -1939,7 +1964,7 @@ function AppContent() {
 
         <div className="pt-4 border-t border-white/[0.06] text-[11px] text-zinc-500 text-center md:text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span>
-            AI-assisted estimate, not financial advice. Market data is indicative, synced daily from public sources. Data as of {lastSyncDisplay}.
+            Based on verified benchmarks + your inputs. Full methodology in Terms. Data as of {lastSyncDisplay}.
           </span>
           <a href="mailto:loomorastudios@gmail.com" className="text-zinc-400 hover:text-[#D4AF37]">
             loomorastudios@gmail.com
@@ -2093,9 +2118,9 @@ function AppContent() {
           onCurrencyChange={handleCurrencyChange}
           user={user}
           config={config}
+          pricingData={pricingData}
           onOpenAuth={() => setIsAuthOpen(true)}
           onSignOut={handleSignOut}
-          onOpenAdmin={() => setIsAdminOpen(true)}
           onGoToTerminal={handleGoToTerminal}
           onOpenPricing={handleGoToPricing}
           onGoToHome={handleGoToHome}
@@ -2465,9 +2490,9 @@ function AppContent() {
           onCurrencyChange={handleCurrencyChange}
           user={user}
           config={config}
+          pricingData={pricingData}
           onOpenAuth={() => setIsAuthOpen(true)}
           onSignOut={handleSignOut}
-          onOpenAdmin={() => setIsAdminOpen(true)}
           onGoToTerminal={handleGoToTerminal}
           onOpenPricing={handleGoToPricing}
           onGoToHome={handleGoToHome}
@@ -2501,7 +2526,6 @@ function AppContent() {
 
   return (
     <>
-      <AnnouncementBanner text={liveAnnouncementText} />
 
       {terminalToast && (
         <div id="terminalToast" className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
@@ -2556,7 +2580,8 @@ function AppContent() {
               const isExpiredNotice = Boolean(
                 user.packageExpired || user.subscriptionStatus === 'expired' || expiredFromPlan
               );
-              const isFreeLimitReached = planKey === 'free' && analysesLeftCount <= 0;
+              const isPlanExpiredLocked = isUserPlanExpiredLocked(user) || Boolean(expiredFromPlan && (user.creditsBalance ?? user.extraCredits ?? 0) <= 0);
+              const isFreeLimitReached = planKey === 'free' && analysesLeftCount <= 0 && (user.creditsBalance ?? user.extraCredits ?? 0) <= 0;
 
               const mergedHistory: UserHistoryItem[] = (() => {
                 const cutoffMs = Date.parse('2026-12-01T00:00:00.000Z');
@@ -2678,27 +2703,31 @@ function AppContent() {
                     >
                       <div className="flex flex-wrap items-center gap-2 text-zinc-200">
                         <Clock className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                        {isExpiredNotice ? (
+                        {isPlanExpiredLocked ? (
+                          <span className="font-bold text-rose-300">
+                            Plan expired - Renew to continue ({planLabel})
+                          </span>
+                        ) : isExpiredNotice ? (
                           <span>
-                            Your plan expired. Your past analyses are still available. ({planLabel} - {analysesLeftCount} / {analysesTotalCount} analyses left)
+                            Your {planLabel} plan expired, but your standalone Extra Pieces are active.
                           </span>
                         ) : planKey === 'free' ? (
                           <span>
-                            Free - {analysesLeftCount} / {analysesTotalCount} analyses left
+                            Free - {analysesLeftCount} / {analysesTotalCount} Pieces left
                           </span>
                         ) : (
                           <span>
-                            {planLabel} - Expires in {daysLeft} {daysLeft === 1 ? 'day' : 'days'} - {analysesLeftCount} analyses left
+                            {planLabel} - Expires in {daysLeft} {daysLeft === 1 ? 'day' : 'days'} - {analysesLeftCount} Pieces left
                           </span>
                         )}
                       </div>
-                      {(planKey === 'free' || isExpiredNotice || daysLeft <= 3) && (
+                      {(planKey === 'free' || isExpiredNotice || isPlanExpiredLocked || daysLeft <= 3) && (
                         <button
                           type="button"
                           onClick={handleGoToHomePricing}
                           className="px-3.5 py-2 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs transition cursor-pointer min-h-[44px] sm:min-h-[36px] shrink-0"
                         >
-                          {isExpiredNotice ? 'Renew Plan' : 'View Plans'}
+                          {isExpiredNotice || isPlanExpiredLocked ? 'Upgrade / Renew' : 'View Plans'}
                         </button>
                       )}
                     </div>
@@ -2966,24 +2995,99 @@ function AppContent() {
                       </section>
                     )}
 
-                  <Suspense fallback={<DashboardSkeleton label="Initializing Terminal..." />}>
-                    <TerminalDashboard
-                      user={user}
-                      currentCurrency={currency}
-                      onCurrencyChange={handleCurrencyChange}
-                      config={config}
-                      pricingData={pricingData}
-                      marketLive={marketLive}
-                      onSignOut={handleSignOut}
-                      onGoToHome={handleGoToHome}
-                      onGoToPricing={handleGoToHomePricing}
-                      onOpenRenewal={() => setIsRenewalOpen(true)}
-                      onUpdateUser={handleSaveUser}
-                      onOpenAuth={() => setIsAuthOpen(true)}
-                      onOpenLegal={navigateLegal}
-                      initialToast={terminalToast}
-                    />
-                  </Suspense>
+                  {isPlanExpiredLocked ? (
+                    <section
+                      aria-label="Expired Plan Lock"
+                      className="max-w-4xl mx-auto px-4 lg:px-8 pt-8 pb-4 relative z-20"
+                    >
+                      <div className="glass-panel rounded-3xl border border-rose-500/40 bg-rose-950/15 p-8 sm:p-10 text-center space-y-5">
+                        <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/35 mx-auto flex items-center justify-center">
+                          <Lock className="w-7 h-7 text-rose-400" />
+                        </div>
+                        <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
+                          Plan expired - Renew to continue
+                        </h2>
+                        <p className="text-sm text-zinc-300 max-w-lg mx-auto leading-relaxed">
+                          Your {planLabel} pass has expired with 0 Extra Pieces remaining. New calculations, simulators, and exports are paused — your saved My Analyses &amp; Saved Properties remain available below in read-only view.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                          <button
+                            type="button"
+                            onClick={handleGoToHomePricing}
+                            className="px-6 py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] hover:brightness-110 text-black font-black text-xs sm:text-sm font-mono uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer shadow-lg"
+                          >
+                            <span>Upgrade</span>
+                            <ArrowRight className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleGoToHome}
+                            className="px-5 py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer"
+                          >
+                            Back to Homepage
+                          </button>
+                        </div>
+                      </div>
+                    </section>
+                  ) : (
+                    <Suspense fallback={<DashboardSkeleton label="Initializing Terminal..." />}>
+                      <TerminalDashboard
+                        user={user}
+                        currentCurrency={currency}
+                        onCurrencyChange={handleCurrencyChange}
+                        config={config}
+                        pricingData={pricingData}
+                        marketLive={marketLive}
+                        onSignOut={handleSignOut}
+                        onGoToHome={handleGoToHome}
+                        onGoToPricing={handleGoToHomePricing}
+                        onOpenRenewal={() => setIsRenewalOpen(true)}
+                        onUpdateUser={handleSaveUser}
+                        onOpenAuth={() => setIsAuthOpen(true)}
+                        onOpenLegal={navigateLegal}
+                        initialToast={terminalToast}
+                      />
+                    </Suspense>
+                  )}
+
+                  {/* Saved Properties (Read-Only) */}
+                  {Array.isArray(user.savedAnalyses) && user.savedAnalyses.length > 0 && (
+                    <section
+                      aria-label="Saved Properties Read-Only"
+                      className="max-w-7xl mx-auto px-4 lg:px-8 pt-6 relative z-20"
+                    >
+                      <div className="glass-panel rounded-2xl border border-white/[0.08] p-5 sm:p-6 space-y-4">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <Building2 className="w-4 h-4 text-[#D4AF37]" />
+                            <h2 className="text-lg font-bold text-white tracking-tight">
+                              Saved Properties (Read-Only)
+                            </h2>
+                          </div>
+                          <span className="text-xs font-mono text-zinc-400">
+                            {user.savedAnalyses.length} saved
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 font-mono text-xs tabular-nums">
+                          {user.savedAnalyses.slice(0, 12).map((s) => (
+                            <div
+                              key={s.id}
+                              className="p-4 rounded-xl bg-black/50 border border-white/[0.08] space-y-1.5"
+                            >
+                              <div className="text-white font-semibold truncate">{s.property || s.city}</div>
+                              <div className="text-zinc-400">{s.city}</div>
+                              <div className="flex items-center justify-between pt-1">
+                                <span className="text-zinc-200">${Number(s.price || 0).toLocaleString('en-US')}</span>
+                                <span className="text-[#D4AF37] font-bold">
+                                  {typeof s.capRate === 'number' ? `${s.capRate}% Cap` : 'Saved'}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </section>
+                  )}
 
                   {/* My Analyses Read-Only History (Last 20, No Delete) */}
                   {mergedHistory.length > 0 && (
@@ -3067,7 +3171,7 @@ function AppContent() {
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={exportingHistoryId === item.id}
+                                      disabled={exportingHistoryId === item.id || isPlanExpiredLocked}
                                       onClick={() => {
                                         setExportingHistoryId(item.id);
                                         void exportAnalysisPdfFromServer(item.id)
@@ -3078,7 +3182,13 @@ function AppContent() {
                                       className="px-3 py-2 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] text-xs cursor-pointer min-h-[44px] flex items-center justify-center gap-1.5 disabled:opacity-60"
                                     >
                                       <Download className="w-3.5 h-3.5" />
-                                      <span>{exportingHistoryId === item.id ? 'Exporting...' : 'Export PDF'}</span>
+                                      <span>
+                                        {isPlanExpiredLocked
+                                          ? 'Renew to export'
+                                          : exportingHistoryId === item.id
+                                          ? 'Exporting...'
+                                          : 'Export PDF'}
+                                      </span>
                                     </button>
                                   </div>
                                 </div>
@@ -3129,7 +3239,7 @@ function AppContent() {
                                           </button>
                                           <button
                                             type="button"
-                                            disabled={exportingHistoryId === item.id}
+                                            disabled={exportingHistoryId === item.id || isPlanExpiredLocked}
                                             onClick={() => {
                                               setExportingHistoryId(item.id);
                                               void exportAnalysisPdfFromServer(item.id)
@@ -3139,7 +3249,11 @@ function AppContent() {
                                             }}
                                             className="px-3 py-1.5 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] cursor-pointer disabled:opacity-60"
                                           >
-                                            {exportingHistoryId === item.id ? 'Exporting...' : 'Export PDF'}
+                                            {isPlanExpiredLocked
+                                              ? 'Renew to export'
+                                              : exportingHistoryId === item.id
+                                              ? 'Exporting...'
+                                              : 'Export PDF'}
                                           </button>
                                         </div>
                                       </td>
@@ -3158,7 +3272,7 @@ function AppContent() {
                   <footer className="max-w-7xl mx-auto px-4 lg:px-8 py-6 relative z-20 border-t border-white/[0.08] mt-6">
                     <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-mono text-zinc-400">
                       <span>
-                        AI-assisted estimate, not financial advice. Need help or spot a calculation discrepancy?
+                        Based on verified benchmarks + your inputs. Full methodology in Terms. Need help or spot a calculation discrepancy?
                       </span>
                       <button
                         type="button"
@@ -3196,9 +3310,9 @@ function AppContent() {
           onCurrencyChange={handleCurrencyChange}
           user={user}
           config={config}
+          pricingData={pricingData}
           onOpenAuth={() => setIsAuthOpen(true)}
           onSignOut={handleSignOut}
-          onOpenAdmin={() => setIsAdminOpen(true)}
           onGoToTerminal={handleGoToTerminal}
           onOpenPricing={() => {
             const el = document.getElementById('pricing');
@@ -3260,7 +3374,7 @@ function AppContent() {
                     Calculate NOI, Cap Rate, Cash Flow &amp; 5-Year IRR in Seconds
                   </h2>
                   <p className="text-sm text-zinc-300 leading-relaxed">
-                    Enter your property price, rent, and loan terms to get verified underwriting formulas, an AI-assisted risk brief, and a downloadable PDF report. Start with 3 free analyses or unlock a 30-day one-time pass.
+                    Enter your property price, rent, and loan terms to get verified underwriting formulas, a benchmark-aligned brief, and a downloadable PDF report. Start with 3 free Pieces or unlock a 30-day or 360-day one-time pass.
                   </p>
                 </div>
 
@@ -3278,7 +3392,7 @@ function AppContent() {
                     onClick={() => (user ? handleGoToTerminal() : setIsAuthOpen(true))}
                     className="px-5 py-3 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-sm font-mono transition cursor-pointer flex items-center justify-center gap-2 min-h-[46px] whitespace-nowrap"
                   >
-                    <span>{user ? 'Open Terminal' : 'Start 3 Free Analyses'}</span>
+                    <span>{user ? 'Open Terminal' : 'Start 3 Free Pieces'}</span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
                 </div>
@@ -3319,101 +3433,126 @@ function AppContent() {
             </div>
           </section>
 
-          {/* Static Muscat Sample Analysis Inline Showcase (No Login Required) */}
-          <section id="sample-analysis" className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10">
-            <div className="glass-panel rounded-2xl border border-white/[0.08] p-6 sm:p-8 space-y-6">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
-                    <span className="font-semibold">Sample - Not real investment advice</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-zinc-400">Muscat, Oman Benchmark</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-zinc-400">Computed via underwriting engine</span>
-                  </div>
-                  <h2 className="text-xl sm:text-2xl font-bold text-white mt-1">
-                    {SAMPLE_MUSCAT_INPUTS.propertyTitle}
-                  </h2>
-                  <p className="text-xs font-mono text-zinc-400 mt-1 tabular-nums">
-                    Price: ${SAMPLE_MUSCAT_INPUTS.priceUSD.toLocaleString('en-US')} · Gross Rent: $
-                    {SAMPLE_MUSCAT_INPUTS.annualRentUSD.toLocaleString('en-US')}/year ($
-                    {SAMPLE_MUSCAT_INPUTS.rentUSD}/mo) · {SAMPLE_MUSCAT_INPUTS.downPaymentPct}% Down ·{' '}
-                    {SAMPLE_MUSCAT_INPUTS.interestRatePct}% Rate ·{' '}
-                    {SAMPLE_MUSCAT_INPUTS.operatingExpensePct}% OPEX
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setIsSampleModalOpen(true)}
-                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
-                  >
-                    <Calculator className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span>Inspect Full Breakdown</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsSamplePdfPreviewOpen(true);
-                      setIsSampleModalOpen(true);
-                    }}
-                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/50 text-xs font-mono text-[#D4AF37] font-semibold transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>Sample PDF Preview</span>
-                  </button>
-                </div>
+          {/* Dual Benchmark Samples Showcase: Dubai + London (No Login Required) */}
+          <section id="sample-analysis" className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div>
+                <div className="text-xs font-mono text-[#D4AF37]">Computed Benchmark Previews</div>
+                <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-1">
+                  Sample Benchmarks: Dubai &amp; London
+                </h2>
               </div>
+              <span className="text-xs font-mono text-amber-300">
+                Sample - Not real investment advice
+              </span>
+            </div>
 
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-4 font-mono tabular-nums">
-                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
-                  <div className="text-[11px] text-zinc-400">Annual NOI</div>
-                  <div className="text-lg sm:text-xl font-bold text-white mt-1">
-                    ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US') ?? '—'}
-                  </div>
-                </div>
-                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
-                  <div className="text-[11px] text-zinc-400">Cap Rate</div>
-                  <div className="text-lg sm:text-xl font-bold text-[#D4AF37] mt-1">
-                    {SAMPLE_UNDERWRITING.capRate !== null ? `${SAMPLE_UNDERWRITING.capRate}%` : '—'}
-                  </div>
-                </div>
-                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
-                  <div className="text-[11px] text-zinc-400">Annual Cash Flow</div>
-                  <div className="text-lg sm:text-xl font-bold text-emerald-400 mt-1">
-                    ${SAMPLE_UNDERWRITING.annualCashflowUSD?.toLocaleString('en-US') ?? '—'}/yr
-                  </div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5">
-                    ${SAMPLE_UNDERWRITING.monthlyCashflowUSD?.toLocaleString('en-US') ?? '—'}/mo
-                  </div>
-                </div>
-                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
-                  <div className="text-[11px] text-zinc-400">DSCR</div>
-                  <div className="text-lg sm:text-xl font-bold text-white mt-1">
-                    {SAMPLE_UNDERWRITING.dscrNumeric !== null ? `${SAMPLE_UNDERWRITING.dscrNumeric}x` : '—'}
-                  </div>
-                </div>
-                <div className="p-4 rounded-xl bg-black/50 border border-white/[0.07]">
-                  <div className="text-[11px] text-zinc-400">5-Year IRR</div>
-                  <div className="text-lg sm:text-xl font-bold text-white mt-1">
-                    {SAMPLE_UNDERWRITING.irr5Yr !== null ? `${SAMPLE_UNDERWRITING.irr5Yr}%` : '—'}
-                  </div>
-                </div>
-              </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {SAMPLE_BENCHMARKS.map((sample) => (
+                <div
+                  key={sample.id}
+                  className="glass-panel rounded-2xl border border-white/[0.08] p-6 space-y-5 flex flex-col justify-between"
+                >
+                  <div className="space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
+                          <span className="font-semibold">{sample.label}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-zinc-400">{sample.country}</span>
+                        </div>
+                        <h3 className="text-xl font-bold text-white mt-1">{sample.propertyTitle}</h3>
+                        <p className="text-xs font-mono text-zinc-400 mt-1 tabular-nums">
+                          Price: ${sample.priceUSD.toLocaleString('en-US')} · Rent: $
+                          {sample.annualRentUSD.toLocaleString('en-US')}/yr ($
+                          {sample.rentUSD.toLocaleString('en-US')}/mo) · {sample.downPaymentPct}% Down ·{' '}
+                          {sample.interestRatePct}% Rate
+                        </p>
+                      </div>
+                    </div>
 
-              <div className="p-4 rounded-xl bg-white/[0.02] border border-white/[0.08] space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                  <span className="text-[#D4AF37] font-semibold">Sample AI Summary</span>
-                  <span className="text-zinc-400">Confidence: Medium (Sample Benchmark)</span>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 font-mono tabular-nums">
+                      <div className="p-3 rounded-xl bg-black/50 border border-white/[0.07]">
+                        <div className="text-[10px] text-zinc-400">Price / Rent</div>
+                        <div className="text-sm font-bold text-white mt-0.5">
+                          ${sample.priceUSD.toLocaleString('en-US')} / ${sample.rentUSD.toLocaleString('en-US')}mo
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-black/50 border border-white/[0.07]">
+                        <div className="text-[10px] text-zinc-400">Annual NOI</div>
+                        <div className="text-base font-bold text-white mt-0.5">
+                          ${sample.metrics.netOperatingIncomeUSD?.toLocaleString('en-US') ?? '—'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-black/50 border border-white/[0.07]">
+                        <div className="text-[10px] text-zinc-400">Cap Rate</div>
+                        <div className="text-base font-bold text-[#D4AF37] mt-0.5">
+                          {sample.metrics.capRate !== null ? `${sample.metrics.capRate}%` : '—'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-black/50 border border-white/[0.07]">
+                        <div className="text-[10px] text-zinc-400">Annual Cash Flow</div>
+                        <div className="text-base font-bold text-emerald-400 mt-0.5">
+                          ${sample.metrics.annualCashflowUSD?.toLocaleString('en-US') ?? '—'}/yr
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-black/50 border border-white/[0.07]">
+                        <div className="text-[10px] text-zinc-400">DSCR</div>
+                        <div className="text-base font-bold text-white mt-0.5">
+                          {sample.metrics.dscrNumeric !== null ? `${sample.metrics.dscrNumeric}x` : '—'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-black/50 border border-white/[0.07]">
+                        <div className="text-[10px] text-zinc-400">5-Year IRR</div>
+                        <div className="text-base font-bold text-white mt-0.5">
+                          {sample.metrics.irr5Yr !== null ? `${sample.metrics.irr5Yr}%` : '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.08] space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                        <span className="text-[#D4AF37] font-semibold">
+                          Benchmark Cap Avg: {sample.benchmarkAvgCapRate ?? '—'}%
+                        </span>
+                        <span className="text-zinc-400 truncate">
+                          {sample.benchmarkSource}, {sample.benchmarkDate}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-amber-300">
+                        Sample - Not real investment advice
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSampleCity(sample.id);
+                        setIsSamplePdfPreviewOpen(false);
+                        setIsSampleModalOpen(true);
+                      }}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
+                    >
+                      <Calculator className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Inspect {sample.city} Breakdown</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveSampleCity(sample.id);
+                        setIsSamplePdfPreviewOpen(true);
+                        setIsSampleModalOpen(true);
+                      }}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/50 text-xs font-mono text-[#D4AF37] font-semibold transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>{sample.city} PDF Preview</span>
+                    </button>
+                  </div>
                 </div>
-                <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                  At a $120,000 purchase price and $9,600 annual gross rent ($800/month), this Muscat benchmark yields an unlevered Cap Rate of {SAMPLE_UNDERWRITING.capRate}% with ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US')} NOI. Under 30% down and 5.5% fixed financing, debt coverage stands at {SAMPLE_UNDERWRITING.dscrNumeric}x DSCR with positive pre-tax annual cash flow of ${SAMPLE_UNDERWRITING.annualCashflowUSD?.toLocaleString('en-US')}.
-                </p>
-                <div className="text-[11px] font-mono text-zinc-400">
-                  Sample - Not real investment advice. AI-assisted estimate, not financial advice.
-                </div>
-              </div>
+              ))}
             </div>
           </section>
 
@@ -3422,6 +3561,7 @@ function AppContent() {
             currentCurrency={currency}
             selectedCity={selectedCity}
             user={user}
+            isPlanExpiredLocked={isUserPlanExpiredLocked(user)}
             onAnalyze={handleAnalyzeProperty}
             onOpenPricing={() => {
               const el = document.getElementById('pricing');
@@ -3442,6 +3582,10 @@ function AppContent() {
             currentCurrency={currency}
             user={user}
             onAnalyzeSimulation={() => {}}
+            onOpenPricing={() => {
+              const el = document.getElementById('pricing');
+              el?.scrollIntoView({ behavior: 'smooth' });
+            }}
           />
 
           <CrossBorderMatrix
@@ -3464,26 +3608,37 @@ function AppContent() {
             }}
           />
 
-          {/* Live Google News RSS Real Estate Headlines (hidden cleanly if RSS unavailable) */}
-          {newsArticles.length > 0 && (
-            <section className="py-12 px-4 lg:px-8 max-w-7xl mx-auto relative z-10">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF37] mb-1">
-                    <Newspaper className="w-4 h-4" />
-                    <span>REAL ESTATE WIRE • GOOGLE NEWS RSS FEED</span>
-                  </div>
-                  <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-                    Global Property Market Headlines
-                  </h2>
+          {/* Real Estate News Wire (6h cache, up to 12 items from Google News RSS + World Bank/FRED RSS) */}
+          <section id="news" className="py-12 px-4 lg:px-8 max-w-7xl mx-auto relative z-10">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-6 gap-2">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF37] mb-1">
+                  <Newspaper className="w-4 h-4" />
+                  <span>REAL ESTATE WIRE • GOOGLE NEWS &amp; MACRO RSS (6H CACHE)</span>
                 </div>
-                <span className="text-[11px] font-mono text-zinc-400">
-                  Top {newsArticles.length} headlines
-                </span>
+                <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
+                  Global Property &amp; Macro Headlines
+                </h2>
               </div>
+              <div className="text-[11px] font-mono text-zinc-400">
+                <span>
+                  Last updated:{' '}
+                  {newsLastUpdatedIso
+                    ? new Date(newsLastUpdatedIso).toLocaleString('en-US', {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : 'Syncing...'}
+                </span>
+                {newsStale && <span className="ml-2 text-amber-300">(Cached feed)</span>}
+              </div>
+            </div>
 
+            {newsArticles.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {newsArticles.map((article, i) => (
+                {newsArticles.slice(0, 12).map((article, i) => (
                   <a
                     key={i}
                     href={article.link}
@@ -3493,8 +3648,11 @@ function AppContent() {
                   >
                     <div className="space-y-2">
                       <div className="flex items-center justify-between text-[10px] font-mono text-[#D4AF37]">
-                        <span className="uppercase font-bold">{article.source}</span>
-                        <ExternalLink className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100" />
+                        <span className="uppercase font-bold truncate">
+                          {article.source}
+                          {article.category ? ` • ${article.category}` : ''}
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100 shrink-0" />
                       </div>
                       <h3 className="text-sm font-semibold text-white group-hover:text-[#D4AF37] transition line-clamp-2 leading-snug">
                         {article.title}
@@ -3506,47 +3664,43 @@ function AppContent() {
                   </a>
                 ))}
               </div>
-            </section>
-          )}
+            ) : (
+              <div className="glass-panel p-6 border border-white/[0.08] text-xs font-mono text-zinc-400">
+                RSS headlines are refreshing from Google News &amp; World Bank / FRED feeds.
+              </div>
+            )}
+          </section>
 
-          {/* What You Get + Trust Signals */}
-          <section className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10 py-6">
+          {/* What You Get: All 10 Features Rendered Dynamically from lib/plans.ts FEATURES */}
+          <section id="features" className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10 py-6">
             <div className="mb-6">
-              <div className="text-xs font-mono text-[#D4AF37]">What You Get</div>
+              <div className="text-xs font-mono text-[#D4AF37]">10 Core Terminal Capabilities</div>
               <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-1">
                 Built for Transparent Property Underwriting
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
-                <Calculator className="w-5 h-5 text-[#D4AF37]" />
-                <h3 className="text-base font-bold text-white">Calculated Metrics</h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR computed deterministically from your exact inputs.
-                </p>
-              </div>
-              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
-                <Sparkles className="w-5 h-5 text-[#D4AF37]" />
-                <h3 className="text-base font-bold text-white">AI Summary + Confidence</h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Structured deal brief checked against calculated figures with explicit confidence and assumption notes.
-                </p>
-              </div>
-              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
-                <FileText className="w-5 h-5 text-[#D4AF37]" />
-                <h3 className="text-base font-bold text-white">PDF Report Export</h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  Clean downloadable PDF underwriting report tied privately to your authenticated account.
-                </p>
-              </div>
-              <div className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2">
-                <ShieldCheck className="w-5 h-5 text-[#D4AF37]" />
-                <h3 className="text-base font-bold text-white">No Subscription</h3>
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  One-time payment, no renewal (30-day Monthly or 360-day Yearly). Zero automatic renewals or lock-in.
-                </p>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              {FEATURES.map((feat, idx) => (
+                <a
+                  key={feat.id}
+                  href={feat.href}
+                  className="glass-panel p-5 rounded-2xl border border-white/[0.08] hover:border-[#D4AF37]/50 transition flex flex-col justify-between gap-3 group"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-[#D4AF37]">
+                      <span>{String(idx + 1).padStart(2, '0')}. {feat.tierLabel}</span>
+                      <ArrowRight className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100 shrink-0" />
+                    </div>
+                    <h3 className="text-sm font-bold text-white group-hover:text-[#D4AF37] transition">
+                      {feat.title}
+                    </h3>
+                    <p className="text-xs text-zinc-400 leading-relaxed">
+                      {feat.description}
+                    </p>
+                  </div>
+                </a>
+              ))}
             </div>
           </section>
 
@@ -3640,149 +3794,170 @@ function AppContent() {
         {renderLegalFooter()}
       </div>
 
-      {/* Static Sample Analysis Modal (Accessible Without Login) */}
-      {isSampleModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="max-w-3xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 sm:p-8 space-y-5 my-8 relative">
-            <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
-                  <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span className="font-bold">Sample - Not real investment advice</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-zinc-400">No login required</span>
-                </div>
-                <h3 className="text-xl sm:text-2xl font-bold text-white mt-1">
-                  {SAMPLE_MUSCAT_INPUTS.propertyTitle}
-                </h3>
-                <p className="text-xs font-mono text-zinc-400 mt-1 tabular-nums">
-                  City: {SAMPLE_MUSCAT_INPUTS.city} · Price: $
-                  {SAMPLE_MUSCAT_INPUTS.priceUSD.toLocaleString('en-US')} · Rent: $
-                  {SAMPLE_MUSCAT_INPUTS.annualRentUSD.toLocaleString('en-US')}/year ($
-                  {SAMPLE_MUSCAT_INPUTS.rentUSD}/mo)
-                </p>
+      {/* Dual Sample Analysis Modal (Accessible Without Login) */}
+      {isSampleModalOpen && (() => {
+        const activeSample =
+          SAMPLE_BENCHMARKS.find((s) => s.id === activeSampleCity) || SAMPLE_BENCHMARKS[0];
+        return (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+            <div className="max-w-3xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 sm:p-8 space-y-5 my-8 relative">
+              <div className="flex flex-wrap items-center gap-2 pb-1">
+                {SAMPLE_BENCHMARKS.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setActiveSampleCity(s.id)}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold transition cursor-pointer ${
+                      activeSample.id === s.id
+                        ? 'bg-[#D4AF37] text-black'
+                        : 'bg-white/[0.05] text-zinc-300 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    {s.city} Benchmark
+                  </button>
+                ))}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsSampleModalOpen(false);
-                  setIsSamplePdfPreviewOpen(false);
-                }}
-                className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
-                aria-label="Close sample analysis"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 font-mono tabular-nums">
-              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
-                <div className="text-[11px] text-zinc-400">Annual NOI</div>
-                <div className="text-lg font-bold text-white mt-0.5">
-                  ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US') ?? '—'}
+              <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
+                    <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                    <span className="font-bold">Sample - Not real investment advice</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-zinc-400">No login required</span>
+                  </div>
+                  <h3 className="text-xl sm:text-2xl font-bold text-white mt-1">
+                    {activeSample.propertyTitle}
+                  </h3>
+                  <p className="text-xs font-mono text-zinc-400 mt-1 tabular-nums">
+                    City: {activeSample.city} · Price: $
+                    {activeSample.priceUSD.toLocaleString('en-US')} · Rent: $
+                    {activeSample.annualRentUSD.toLocaleString('en-US')}/year ($
+                    {activeSample.rentUSD.toLocaleString('en-US')}/mo)
+                  </p>
                 </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
-                <div className="text-[11px] text-zinc-400">Cap Rate</div>
-                <div className="text-lg font-bold text-[#D4AF37] mt-0.5">
-                  {SAMPLE_UNDERWRITING.capRate !== null ? `${SAMPLE_UNDERWRITING.capRate}%` : '—'}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
-                <div className="text-[11px] text-zinc-400">Annual Cash Flow</div>
-                <div className="text-lg font-bold text-emerald-400 mt-0.5">
-                  ${SAMPLE_UNDERWRITING.annualCashflowUSD?.toLocaleString('en-US') ?? '—'}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
-                <div className="text-[11px] text-zinc-400">DSCR</div>
-                <div className="text-lg font-bold text-white mt-0.5">
-                  {SAMPLE_UNDERWRITING.dscrNumeric !== null ? `${SAMPLE_UNDERWRITING.dscrNumeric}x` : '—'}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
-                <div className="text-[11px] text-zinc-400">5-Year IRR</div>
-                <div className="text-lg font-bold text-white mt-0.5">
-                  {SAMPLE_UNDERWRITING.irr5Yr !== null ? `${SAMPLE_UNDERWRITING.irr5Yr}%` : '—'}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
-                <div className="text-[11px] text-zinc-400">Cash-on-Cash</div>
-                <div className="text-lg font-bold text-white mt-0.5">
-                  {SAMPLE_UNDERWRITING.cashOnCash !== null ? `${SAMPLE_UNDERWRITING.cashOnCash}%` : '—'}
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5">
-              <div className="text-xs font-mono text-[#D4AF37] font-semibold">
-                Sample AI Summary · Confidence: Medium
-              </div>
-              <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
-                This Muscat residential benchmark ($120,000 acquisition, $9,600/year rent) achieves {SAMPLE_UNDERWRITING.capRate}% unlevered Cap Rate, ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US')} NOI, and {SAMPLE_UNDERWRITING.dscrNumeric}x DSCR at 30% down / 5.5% interest. Sign in to run custom numbers on any GCC or global asset.
-              </p>
-            </div>
-
-            {/* Toggleable Read-Only Sample PDF Preview */}
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
-                  onClick={() => setIsSamplePdfPreviewOpen((v) => !v)}
-                  className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer flex items-center gap-2 min-h-[44px]"
+                  onClick={() => {
+                    setIsSampleModalOpen(false);
+                    setIsSamplePdfPreviewOpen(false);
+                  }}
+                  className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 hover:text-white cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
+                  aria-label="Close sample analysis"
                 >
-                  <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>{isSamplePdfPreviewOpen ? 'Hide Sample PDF Preview' : 'Preview Sample PDF'}</span>
+                  <X className="w-4 h-4" />
                 </button>
-                <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-zinc-500" />
-                  <span>Sample PDF download disabled — run your own analysis to export</span>
-                </span>
               </div>
 
-              {isSamplePdfPreviewOpen && (
-                <div className="p-4 rounded-xl bg-zinc-950 border border-white/15 font-mono text-xs space-y-2 text-zinc-300">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                    <span className="font-bold text-white">AQARI MEMORANDUM PREVIEW · MUSCAT SAMPLE</span>
-                    <span className="text-amber-300">SAMPLE ONLY</span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 tabular-nums">
-                    <div>Purchase Price: $120,000</div>
-                    <div>Annual Rent: $9,600</div>
-                    <div>Annual NOI: ${SAMPLE_UNDERWRITING.netOperatingIncomeUSD?.toLocaleString('en-US')}</div>
-                    <div>Cap Rate: {SAMPLE_UNDERWRITING.capRate}%</div>
-                    <div>Monthly Cash Flow: ${SAMPLE_UNDERWRITING.monthlyCashflowUSD}</div>
-                    <div>DSCR: {SAMPLE_UNDERWRITING.dscrNumeric}x</div>
-                  </div>
-                  <div className="pt-2 border-t border-white/10 text-[11px] text-zinc-400">
-                    Disclaimer: AI-assisted estimate, not financial advice. Sample - Not real investment advice.
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 font-mono tabular-nums">
+                <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                  <div className="text-[11px] text-zinc-400">Annual NOI</div>
+                  <div className="text-lg font-bold text-white mt-0.5">
+                    ${activeSample.metrics.netOperatingIncomeUSD?.toLocaleString('en-US') ?? '—'}
                   </div>
                 </div>
-              )}
-            </div>
+                <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                  <div className="text-[11px] text-zinc-400">Cap Rate</div>
+                  <div className="text-lg font-bold text-[#D4AF37] mt-0.5">
+                    {activeSample.metrics.capRate !== null ? `${activeSample.metrics.capRate}%` : '—'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                  <div className="text-[11px] text-zinc-400">Annual Cash Flow</div>
+                  <div className="text-lg font-bold text-emerald-400 mt-0.5">
+                    ${activeSample.metrics.annualCashflowUSD?.toLocaleString('en-US') ?? '—'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                  <div className="text-[11px] text-zinc-400">DSCR</div>
+                  <div className="text-lg font-bold text-white mt-0.5">
+                    {activeSample.metrics.dscrNumeric !== null ? `${activeSample.metrics.dscrNumeric}x` : '—'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                  <div className="text-[11px] text-zinc-400">5-Year IRR</div>
+                  <div className="text-lg font-bold text-white mt-0.5">
+                    {activeSample.metrics.irr5Yr !== null ? `${activeSample.metrics.irr5Yr}%` : '—'}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-black/60 border border-white/10">
+                  <div className="text-[11px] text-zinc-400">Cash-on-Cash</div>
+                  <div className="text-lg font-bold text-white mt-0.5">
+                    {activeSample.metrics.cashOnCash !== null ? `${activeSample.metrics.cashOnCash}%` : '—'}
+                  </div>
+                </div>
+              </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
-              <span className="text-[11px] font-mono text-amber-300">
-                Sample - Not real investment advice. AI-assisted estimate, not financial advice.
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsSampleModalOpen(false);
-                  if (user) {
-                    handleGoToTerminal();
-                  } else {
-                    setIsAuthOpen(true);
-                  }
-                }}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono transition cursor-pointer min-h-[44px]"
-              >
-                {user ? 'Analyze Your Property' : 'Start Free (3 Analyses)'}
-              </button>
+              <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5">
+                <div className="text-xs font-mono text-[#D4AF37] font-semibold">
+                  {activeSample.label} Summary · Benchmark Avg Cap: {activeSample.benchmarkAvgCapRate ?? '—'}%
+                </div>
+                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                  This {activeSample.city} benchmark (${activeSample.priceUSD.toLocaleString('en-US')} acquisition, ${activeSample.annualRentUSD.toLocaleString('en-US')}/year rent) yields a {activeSample.metrics.capRate}% unlevered Cap Rate, ${activeSample.metrics.netOperatingIncomeUSD?.toLocaleString('en-US')} NOI, and {activeSample.metrics.dscrNumeric}x DSCR at 30% down / 5.5% interest. Source: {activeSample.benchmarkSource}, {activeSample.benchmarkDate}.
+                </p>
+              </div>
+
+              {/* Toggleable Read-Only Sample PDF Preview */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsSamplePdfPreviewOpen((v) => !v)}
+                    className="px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer flex items-center gap-2 min-h-[44px]"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
+                    <span>{isSamplePdfPreviewOpen ? 'Hide Sample PDF Preview' : 'Preview Sample PDF'}</span>
+                  </button>
+                  <span className="text-[11px] font-mono text-zinc-400 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-zinc-500" />
+                    <span>Sample PDF download disabled — run your own analysis to export</span>
+                  </span>
+                </div>
+
+                {isSamplePdfPreviewOpen && (
+                  <div className="p-4 rounded-xl bg-zinc-950 border border-white/15 font-mono text-xs space-y-2 text-zinc-300">
+                    <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                      <span className="font-bold text-white">AQARI MEMORANDUM PREVIEW · {activeSample.city.toUpperCase()} SAMPLE</span>
+                      <span className="text-amber-300">SAMPLE ONLY</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 tabular-nums">
+                      <div>Purchase Price: ${activeSample.priceUSD.toLocaleString('en-US')}</div>
+                      <div>Annual Rent: ${activeSample.annualRentUSD.toLocaleString('en-US')}</div>
+                      <div>Annual NOI: ${activeSample.metrics.netOperatingIncomeUSD?.toLocaleString('en-US')}</div>
+                      <div>Cap Rate: {activeSample.metrics.capRate}%</div>
+                      <div>Monthly Cash Flow: ${activeSample.metrics.monthlyCashflowUSD?.toLocaleString('en-US')}</div>
+                      <div>DSCR: {activeSample.metrics.dscrNumeric}x</div>
+                    </div>
+                    <div className="pt-2 border-t border-white/10 text-[11px] text-amber-300">
+                      Sample - Not real investment advice
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
+                <span className="text-[11px] font-mono text-amber-300">
+                  Sample - Not real investment advice
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSampleModalOpen(false);
+                    if (user) {
+                      handleGoToTerminal();
+                    } else {
+                      setIsAuthOpen(true);
+                    }
+                  }}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono transition cursor-pointer min-h-[44px]"
+                >
+                  {user ? 'Analyze Your Property' : 'Start Free (3 Pieces)'}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Bottom Toast Announcement */}
       {config.announcement.active && showToast && (
@@ -3944,14 +4119,7 @@ function AppContent() {
         }}
       />
 
-      <AdminModal
-        isOpen={isAdminOpen}
-        onClose={() => setIsAdminOpen(false)}
-        config={config}
-        onSaveConfig={handleSaveConfig}
-        onResetConfig={handleResetConfig}
-        onTestUnlock={handleAdminTestUnlock}
-      />
+      {/* Admin modal removed from main app per security requirements */}
 
       {/* Phase 16 Read-Only Stored Analysis Snapshot Modal (Zero recalculation) */}
       {viewingHistoryItem && (
@@ -4039,12 +4207,12 @@ function AppContent() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
               <span className="text-[11px] font-mono text-zinc-400">
-                AI-assisted estimate, not financial advice.
+                Based on verified benchmarks + your inputs. Full methodology in Terms.
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={exportingHistoryId === viewingHistoryItem.id}
+                  disabled={exportingHistoryId === viewingHistoryItem.id || isUserPlanExpiredLocked(user)}
                   onClick={() => {
                     setExportingHistoryId(viewingHistoryItem.id);
                     void exportAnalysisPdfFromServer(viewingHistoryItem.id)
@@ -4054,7 +4222,11 @@ function AppContent() {
                   }}
                   className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono cursor-pointer min-h-[44px] disabled:opacity-60"
                 >
-                  {exportingHistoryId === viewingHistoryItem.id ? 'Exporting...' : 'Export PDF'}
+                  {isUserPlanExpiredLocked(user)
+                    ? 'Plan expired - Renew to export'
+                    : exportingHistoryId === viewingHistoryItem.id
+                    ? 'Exporting...'
+                    : 'Export PDF'}
                 </button>
               </div>
             </div>

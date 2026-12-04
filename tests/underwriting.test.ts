@@ -1519,7 +1519,7 @@ test('Backend Paddle endpoints fail closed without test-key fallback when env va
   });
   assert.equal(buyCreditsRes.statusCode, 400);
   assert.equal(buyCreditsRes.data.success, false);
-  assert.equal(buyCreditsRes.data.code, 'CREDIT_PACKS_DISABLED');
+  assert.equal(buyCreditsRes.data.code, 'TRANSACTION_REQUIRED');
 });
 
 test('Frontend paddleClient reads ONLY VITE_ variables (ignores NEXT_PUBLIC_) and defaults environment to live', async (t) => {
@@ -2164,8 +2164,8 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
     assert.equal(res.data.url, res.data.checkoutUrl);
   }
 
-  // Disabled Extra Credit Packs and non-allowlisted plans return clean 400 (never 500)
-  for (const blockedBody of [{ packId: 'pack_25' }, { packId: 'pack_100' }, { packId: 'pack_500' }, { plan: 'institutional' }]) {
+  // Non-allowlisted plans return clean 400 (never 500), and standalone credit packs without price ID return clean 400 PADDLE_CONFIG_ERROR
+  for (const blockedBody of [{ plan: 'institutional' }, { plan: 'unknown_tier' }]) {
     const blockedRes = await invokeApi({
       action: 'checkout',
       method: 'POST',
@@ -2175,6 +2175,14 @@ test('/api/app?action=checkout validates config with 400, blocks sandbox/live mi
     assert.equal(blockedRes.statusCode, 400);
     assert.equal(blockedRes.data.success, false);
   }
+  const missingPackPriceRes = await invokeApi({
+    action: 'checkout',
+    method: 'POST',
+    headers: { cookie: checkoutBuyerCookie },
+    body: { packId: 'pack_999' },
+  });
+  assert.equal(missingPackPriceRes.statusCode, 400);
+  assert.equal(missingPackPriceRes.data.success, false);
 
   // Paddle API failure (401 / 500 / network throw) NEVER returns 500 or stack trace -> clean CHECKOUT_FAILED
   simulate401 = true;
@@ -2573,7 +2581,7 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   assert.equal(blockedWh.data.blocked, true);
   assert.equal(blockedWh.data.ignored, true);
 
-  // Rule D: Credit pack checkout is Coming Soon / disabled on createCheckout, while signed webhook credits still work independently
+  // Rule D: Standalone Extra Pieces pack checkout succeeds on createCheckout (quantity=1, oneTimeOnly=true, zero expiry), and signed webhook credits work independently
   const credCheckout = await invokeApi({
     action: 'createCheckout',
     method: 'POST',
@@ -2582,8 +2590,12 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
       packId: 'pack_25',
     },
   });
-  assert.equal(credCheckout.statusCode, 400);
-  assert.equal(credCheckout.data.code, 'CREDIT_PACKS_DISABLED');
+  assert.equal(credCheckout.statusCode, 200);
+  assert.equal(credCheckout.data.success, true);
+  assert.equal(credCheckout.data.purchaseType, 'credit_pack');
+  assert.equal(credCheckout.data.packId, 'pack_25');
+  assert.equal(credCheckout.data.quantity, 1);
+  assert.equal(credCheckout.data.oneTimeOnly, true);
 
   const credBody = JSON.stringify({
     event_type: 'transaction.completed',
@@ -2718,12 +2730,12 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   });
   assert.equal(expiredRebuyRes.statusCode, 200);
 
-  // /api/app?action=pricing exposes availability booleans only (never leaks pri_ Price IDs to client), and credit packs remain Coming Soon
+  // /api/app?action=pricing exposes availability booleans only (never leaks pri_ Price IDs to client), with standalone Extra Pieces enabled
   const pricingRes = await invokeApi({ method: 'GET', action: 'pricing' });
   assert.equal(pricingRes.statusCode, 200);
-  assert.equal(pricingRes.data.availableCreditPacks?.pack_25, false);
-  assert.equal(pricingRes.data.availableCreditPacks?.pack_100, false);
-  assert.equal(pricingRes.data.availableCreditPacks?.pack_500, false);
+  assert.equal(pricingRes.data.availableCreditPacks?.pack_25, true);
+  assert.equal(pricingRes.data.availableCreditPacks?.pack_100, true);
+  assert.equal(pricingRes.data.availableCreditPacks?.pack_500, true);
   assert.equal(pricingRes.data.plansMap?.starter?.activePrice, 79);
   assert.equal(JSON.stringify(pricingRes.data).includes('pri_'), false);
 
@@ -5599,9 +5611,9 @@ test('API resilience & CSP: /api/app?action=pricing returns 200 during Redis out
   assert.equal(migratedPricing.data.plansMap?.starter?.launchPrice, 79);
   assert.equal(migratedPricing.data.plansMap?.pro?.activePrice, 199);
   assert.equal(migratedPricing.data.plansMap?.enterprise?.activePrice, 599);
-  assert.equal(migratedPricing.data.availableCreditPacks?.pack_25, false);
-  assert.equal(migratedPricing.data.availableCreditPacks?.pack_100, false);
-  assert.equal(migratedPricing.data.availableCreditPacks?.pack_500, false);
+  assert.equal(migratedPricing.data.availableCreditPacks?.pack_25, true);
+  assert.equal(migratedPricing.data.availableCreditPacks?.pack_100, true);
+  assert.equal(migratedPricing.data.availableCreditPacks?.pack_500, true);
 
   // 2. Even if Redis env vars are missing/down, ?action=pricing returns 200 (NEVER 500)
   const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
@@ -7101,10 +7113,101 @@ test('67. Free plan full taste: 3 analyses quota unchanged, full metrics + AI/Be
   assert.ok(terminalSrc.includes('EXPORT EXCEL MODEL (.CSV)'), 'Terminal must expose Excel export for paid tiers');
 });
 
+test('68. Prompt 6 Homepage & Gating: 16 requirements (Sidebar Nav, Expiry Lock, Simulator Limits 1/2/3/4/5, 10 FEATURES, Extra Pieces, 6h News, Dynamic Macro, Dual Benchmarks, Security/UI cleanup)', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    SIMULATOR_OPEN_LIMITS,
+    FEATURES,
+    EXTRA_CREDIT_PACKS,
+    isUserPlanExpiredLocked,
+    getUserExtraPiecesBalance,
+    computeLicenseStatus,
+  } = await import('../lib/plans');
+  const { NEWS_CACHE_MS, MAX_NEWS_ITEMS } = await import('../lib/marketNews');
 
+  // 1. Simulator open limits: 1 / 2 / 3 / 4 / 5
+  assert.equal(SIMULATOR_OPEN_LIMITS.free, 1);
+  assert.equal(SIMULATOR_OPEN_LIMITS.starter, 2);
+  assert.equal(SIMULATOR_OPEN_LIMITS.pro, 3);
+  assert.equal(SIMULATOR_OPEN_LIMITS.enterprise, 4);
+  assert.equal(SIMULATOR_OPEN_LIMITS.institutional, 5);
 
+  // 2. All 10 real FEATURES + Pieces terminology
+  assert.equal(FEATURES.length, 10);
+  assert.equal(EXTRA_CREDIT_PACKS.length, 3);
+  assert.ok(EXTRA_CREDIT_PACKS.every((p) => p.label.includes('Pieces')));
+  const freeLicense = computeLicenseStatus({ plan: 'free', analysesLeft: 3 });
+  assert.ok(freeLicense.sidebarText.includes('3 Pieces left'));
 
+  // 3. Plan expiry lock logic + standalone Extra Pieces bypass
+  const expiredNoExtras = {
+    plan: 'starter',
+    subscriptionStatus: 'expired',
+    subscriptionEndsAt: Date.now() - 86_400_000,
+    creditsBalance: 0,
+  };
+  assert.equal(isUserPlanExpiredLocked(expiredNoExtras), true);
 
+  const expiredWithExtras = {
+    plan: 'starter',
+    subscriptionStatus: 'expired',
+    subscriptionEndsAt: Date.now() - 86_400_000,
+    creditsBalance: 25,
+  };
+  assert.equal(isUserPlanExpiredLocked(expiredWithExtras), false);
+  assert.equal(getUserExtraPiecesBalance(expiredWithExtras), 25);
+  assert.equal(isUserPlanExpiredLocked({ plan: 'free', creditsBalance: 0 }), false);
 
+  // 4. Real Estate News 6-hour cache & 12-item max
+  assert.equal(NEWS_CACHE_MS, 6 * 60 * 60 * 1000);
+  assert.equal(MAX_NEWS_ITEMS, 12);
 
+  // 5. Verify source files satisfy Prompt 6 UI, security & honesty requirements
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  const navSrc = fs.readFileSync(path.resolve('src/components/Navbar.tsx'), 'utf8');
+  const heroSrc = fs.readFileSync(path.resolve('src/components/Hero.tsx'), 'utf8');
+  const portfolioSrc = fs.readFileSync(path.resolve('src/components/PortfolioSummary.tsx'), 'utf8');
+  const matrixSrc = fs.readFileSync(path.resolve('src/components/CrossBorderMatrix.tsx'), 'utf8');
+  const simSrc = fs.readFileSync(path.resolve('src/components/YieldSimulator.tsx'), 'utf8');
+  const pricingSrc = fs.readFileSync(path.resolve('src/components/PricingSection.tsx'), 'utf8');
 
+  // Distrust string removed from homepage/app/footer
+  assert.equal(appSrc.includes('AI-assisted estimate, not financial advice'), false);
+  assert.ok(appSrc.includes('Based on verified benchmarks + your inputs. Full methodology in Terms.'));
+
+  // AdminModal & AnnouncementBanner & forget-device button removed from main app
+  assert.equal(appSrc.includes('<AdminModal'), false);
+  assert.equal(appSrc.includes('<AnnouncementBanner'), false);
+  assert.equal(navSrc.includes('Terminal Admin Config'), false);
+  assert.equal(navSrc.includes('Sign out and forget this device'), false);
+
+  // Sticky sidebar nav has all 7 section anchors
+  for (const href of ['#properties', '#yield-simulator', '#matrix', '#portfolio', '#pricing', '#news', '#faq']) {
+    assert.ok(navSrc.includes(href), `Navbar must link to ${href}`);
+  }
+
+  // Hero has Install App CTA button & dynamic macro feed without hardcoded 184.2
+  assert.ok(heroSrc.includes('PWAInstallButton'));
+  assert.equal(heroSrc.includes('184.2'), false);
+  assert.ok(heroSrc.includes('Last synced:'));
+
+  // Dual Dubai + London benchmarks present in App.tsx (with Sample disclaimer ONLY on samples)
+  assert.ok(appSrc.includes('Sample - Dubai Benchmark'));
+  assert.ok(appSrc.includes('Sample - London Benchmark'));
+  assert.ok(appSrc.includes('Sample - Not real investment advice'));
+
+  // PortfolioSummary uses Benchmark attribution and removes [DEMO] & fake numbers
+  assert.equal(portfolioSrc.includes('[DEMO]'), false);
+  assert.equal(portfolioSrc.includes('1612'), false);
+  assert.ok(portfolioSrc.includes('Benchmark -'));
+
+  // CrossBorderMatrix enforces 2-city lock when free/signed-out/expired & YieldSimulator enforces persisted limits
+  assert.ok(matrixSrc.includes('Upgrade to unlock all markets'));
+  assert.ok(simSrc.includes('Simulator limit reached for your plan - Upgrade or buy Extra Pieces'));
+  assert.ok(simSrc.includes('Plan expired - Renew to continue'));
+
+  // Standalone Extra Pieces enabled in PricingSection
+  assert.ok(pricingSrc.includes('openPaddleCreditPackCheckout'));
+  assert.equal(pricingSrc.includes('Coming Soon'), false);
+});

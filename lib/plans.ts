@@ -199,33 +199,122 @@ export interface ExtraCreditPack {
   description: string;
 }
 
+export const SIMULATOR_OPEN_LIMITS: Record<PlanKey, number> = {
+  free: 1,
+  starter: 2,
+  pro: 3,
+  enterprise: 4,
+  institutional: 5,
+};
+
+export interface HomepageFeatureItem {
+  id: string;
+  title: string;
+  description: string;
+  href: string;
+  tierLabel: string;
+}
+
+export const FEATURES: HomepageFeatureItem[] = [
+  {
+    id: 'analysis',
+    title: 'Analysis',
+    description: 'Full cross-border real estate underwriting calculator driven strictly from your exact inputs.',
+    href: '#properties',
+    tierLabel: 'All Plans (3 Pieces Free)',
+  },
+  {
+    id: 'metrics',
+    title: 'NOI / Cap Rate / DSCR / IRR',
+    description: 'Deterministic annual NOI, unlevered Cap Rate, monthly cash flow, DSCR, and 5-Year IRR.',
+    href: '#yield-simulator',
+    tierLabel: 'All Plans',
+  },
+  {
+    id: 'monte-carlo',
+    title: 'Monte Carlo Stress Test',
+    description: 'Stochastic vacancy, rent shock, and +200bps interest rate sensitivity distributions.',
+    href: '#yield-simulator',
+    tierLabel: 'Starter (1k) • Pro (5k) • Sovereign (10k)',
+  },
+  {
+    id: 'deal-finder',
+    title: 'Deal Finder',
+    description: 'Target-yield screening and acquisition price ceilings calibrated to local cap benchmarks.',
+    href: '#properties',
+    tierLabel: 'Starter+ (Advanced on Pro)',
+  },
+  {
+    id: 'pdf',
+    title: 'PDF Report Export',
+    description: '1-page watermarked Free Preview or clean unwatermarked multi-page & memorandum PDFs.',
+    href: '#sample-analysis',
+    tierLabel: 'Free Preview • Full on Paid',
+  },
+  {
+    id: 'portfolio',
+    title: 'Portfolio Tracker',
+    description: 'Multi-market allocation aggregation backed by city benchmarks and FX conversion.',
+    href: '#portfolio',
+    tierLabel: 'Starter (10) • Pro (100) • Sovereign (400)',
+  },
+  {
+    id: 'cross-border',
+    title: 'Cross-Border Matrix',
+    description: 'Compare price/m², gross yields, transfer tax, CGT, and Golden Visa thresholds across markets.',
+    href: '#matrix',
+    tierLabel: '2 Cities Free • Full Matrix Paid',
+  },
+  {
+    id: 'due-diligence',
+    title: 'Due Diligence',
+    description: 'Structured deal risk checks and multi-document underwriting audit for acquisitions.',
+    href: '#pricing',
+    tierLabel: 'Pro / Sovereign / Enterprise',
+  },
+  {
+    id: 'benchmark-comparison',
+    title: 'Benchmark Comparison',
+    description: 'Compare your calculated Cap Rate directly against verified city benchmarks and sources.',
+    href: '#sample-analysis',
+    tierLabel: 'All Plans',
+  },
+  {
+    id: 'ai-summary',
+    title: 'AI Summary',
+    description: 'Deal thesis validated against calculated numbers with explicit benchmark & methodology notes.',
+    href: '#sample-analysis',
+    tierLabel: 'All Plans',
+  },
+];
+
 export const EXTRA_CREDIT_PACKS: ExtraCreditPack[] = [
   {
     id: 'pack_25',
-    label: '+25 AI Credits',
+    label: '+25 Pieces',
     credits: 25,
     priceUSD: 19,
     perCreditUSD: '$0.76',
-    badge: 'Instant top-up',
-    description: 'Immediate top-up for extra underwriting, Deal Finder, or OCR extractions.',
+    badge: 'Standalone • Never expires',
+    description: '25 standalone Pieces. No time expiry — stays active even if your main plan expires.',
   },
   {
     id: 'pack_100',
-    label: '+100 AI Credits',
+    label: '+100 Pieces',
     credits: 100,
     priceUSD: 59,
     perCreditUSD: '$0.59',
-    badge: 'Most popular',
-    description: 'Active acquisition sprint pack for Due Diligence & Studio workflows.',
+    badge: 'Most popular • Never expires',
+    description: '100 standalone Pieces for combined workflows. Only consumed by usage, never expires by days.',
   },
   {
     id: 'pack_500',
-    label: '+500 AI Credits',
+    label: '+500 Pieces',
     credits: 500,
     priceUSD: 249,
     perCreditUSD: '$0.50',
-    badge: 'Best value',
-    description: 'High-volume credit reserve for teams, portfolios, and multi-doc DD.',
+    badge: 'Best value • Never expires',
+    description: '500 standalone Pieces reserve for teams & multi-doc due diligence. Never expires by days.',
   },
 ];
 
@@ -830,7 +919,7 @@ export function computeLicenseStatus(params: {
     ? 100
     : Math.min(100, Math.max(0, Math.round((analysesLeft / Math.max(1, effectiveAnalysesLimit)) * 100)));
 
-  const leftStr = isUnlimitedAnalyses ? 'Unlimited credits left' : `${analysesLeft} credits left`;
+  const leftStr = isUnlimitedAnalyses ? 'Unlimited Pieces left' : `${analysesLeft} Pieces left`;
   const sidebarText = isFreePlan
     ? `FREE PLAN (NO TIME EXPIRY) - ${leftStr}`
     : isExpired
@@ -853,6 +942,43 @@ export function computeLicenseStatus(params: {
     progressPct: timeProgress,
     sidebarText,
   };
+}
+
+export function getUserExtraPiecesBalance(user?: {
+  creditsBalance?: number | null;
+  extraCredits?: number | null;
+} | null): number {
+  if (!user) return 0;
+  return Math.max(0, Number(user.creditsBalance ?? user.extraCredits ?? 0) || 0);
+}
+
+export function isUserPlanExpiredLocked(
+  user?: {
+    plan?: string | null;
+    subscriptionStatus?: string | null;
+    status?: string | null;
+    packageExpired?: boolean | null;
+    subscriptionEndsAt?: number | null;
+    subscriptionExpiry?: number | null;
+    creditsBalance?: number | null;
+    extraCredits?: number | null;
+  } | null,
+  now = Date.now()
+): boolean {
+  if (!user) return false;
+  const planKey = normalizePlanKey(user.plan);
+  if (planKey === 'free') return false;
+  const endsAt = user.subscriptionEndsAt ?? user.subscriptionExpiry ?? null;
+  const timeExpired = Boolean(endsAt && Number.isFinite(endsAt) && now >= endsAt);
+  const expiredFlag = Boolean(
+    user.packageExpired ||
+      user.status === 'expired' ||
+      user.subscriptionStatus === 'expired' ||
+      timeExpired
+  );
+  if (!expiredFlag) return false;
+  // Standalone Extra Pieces remain usable even if the main plan expires
+  return getUserExtraPiecesBalance(user) <= 0;
 }
 
 export interface ResolvedPlanNumbers {

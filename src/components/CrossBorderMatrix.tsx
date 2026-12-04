@@ -2,7 +2,7 @@ import React from 'react';
 import { CurrencyCode, MarketMatrixRow, User } from '../types';
 import { FALLBACK_CROSS_BORDER_DATA } from '../constants';
 import { formatPrice } from '../utils/formatters';
-import { canUseFeature } from '../../lib/plans';
+import { canUseFeature, isUserPlanExpiredLocked, normalizePlanKey } from '../../lib/plans';
 import { Scale, Activity, Lock, Zap } from 'lucide-react';
 import {
   Table,
@@ -32,12 +32,17 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
   user,
   onOpenPricing,
 }) => {
-  const hasFullMatrixFeature = user
-    ? Array.isArray(user.features) && user.features.length > 0
-      ? user.features.includes('Cross-border Tax & Visa Matrix') && user.subscriptionStatus !== 'expired'
-      : canUseFeature(user.plan, 'crossBorderMatrixFull') && user.subscriptionStatus !== 'expired'
-    : true;
-  const isLockedFreeUser = Boolean(user && !hasFullMatrixFeature);
+  const planKey = user ? normalizePlanKey(user.plan) : 'free';
+  const isExpiredLocked = isUserPlanExpiredLocked(user);
+  const hasFullMatrixFeature = Boolean(
+    user &&
+      planKey !== 'free' &&
+      !isExpiredLocked &&
+      (Array.isArray(user.features) && user.features.length > 0
+        ? user.features.includes('Cross-border Tax & Visa Matrix')
+        : canUseFeature(user.plan, 'crossBorderMatrixFull'))
+  );
+  const isLockedFreeUser = !hasFullMatrixFeature;
   const visibleRows = isLockedFreeUser ? matrixData.slice(0, 2) : matrixData;
   const lockedRows = isLockedFreeUser ? matrixData.slice(2) : [];
 
@@ -282,7 +287,11 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           <div className="p-4 bg-gradient-to-r from-black/90 via-zinc-900/95 to-black/90 border-t border-[#D4AF37]/30 flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-mono text-amber-200">
               <Lock className="w-4 h-4 text-[#D4AF37] shrink-0" />
-              <span>Full Cross-border Tax &amp; Visa Matrix is locked on FREE plan.</span>
+              <span>
+                {isExpiredLocked
+                  ? 'Plan expired - Renew to continue'
+                  : 'Only 2 benchmark cities visible on Free / Guest preview. Upgrade to unlock all markets.'}
+              </span>
             </div>
             {onOpenPricing && (
               <Button
@@ -292,7 +301,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                 className="uppercase tracking-wider shrink-0"
               >
                 <Zap className="w-3.5 h-3.5 fill-black" />
-                <span>Upgrade to Starter</span>
+                <span>{isExpiredLocked ? 'Renew to continue' : 'Upgrade to unlock all markets'}</span>
               </Button>
             )}
           </div>

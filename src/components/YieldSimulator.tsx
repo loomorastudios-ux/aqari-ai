@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CurrencyCode, User } from '../types';
 import {
   formatPrice,
@@ -7,6 +7,11 @@ import {
   sanitizeEnglishDecimal,
 } from '../utils/formatters';
 import { calculateUnderwriting } from '../../lib/underwriting';
+import {
+  SIMULATOR_OPEN_LIMITS,
+  isUserPlanExpiredLocked,
+  normalizePlanKey,
+} from '../../lib/plans';
 import { 
   Calculator, 
   TrendingUp, 
@@ -16,13 +21,15 @@ import {
   Lock, 
   CheckCircle2, 
   Info,
-  DollarSign
+  DollarSign,
+  ArrowRight
 } from 'lucide-react';
 
 interface YieldSimulatorProps {
   currentCurrency: CurrencyCode;
   user: User | null;
   onAnalyzeSimulation: () => void;
+  onOpenPricing?: () => void;
 }
 
 const EN_INPUT_STYLE: React.CSSProperties = {
@@ -34,7 +41,37 @@ const EN_INPUT_STYLE: React.CSSProperties = {
 export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
   user,
   onAnalyzeSimulation,
+  onOpenPricing,
 }) => {
+  const simPlanKey = normalizePlanKey(user?.plan || 'free');
+  const maxSimRuns = SIMULATOR_OPEN_LIMITS[simPlanKey];
+  const isExpiredLocked = isUserPlanExpiredLocked(user);
+  const simStorageKey = `aqari_sim_runs_v1:${(user?.email || user?.id || 'guest').toLowerCase()}`;
+
+  const [runsUsed, setRunsUsed] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    try {
+      const raw = window.localStorage.getItem(simStorageKey);
+      const parsed = raw ? parseInt(raw, 10) : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(simStorageKey);
+      const parsed = raw ? parseInt(raw, 10) : 0;
+      setRunsUsed(Number.isFinite(parsed) && parsed > 0 ? parsed : 0);
+    } catch {
+      setRunsUsed(0);
+    }
+  }, [simStorageKey]);
+
+  const isSimulatorLimitReached = runsUsed >= maxSimRuns;
+
   // Base USD values (editable English numeric inputs — never trigger live auto-calculation)
   const [basePriceUSD, setBasePriceUSD] = useState<number>(650000);
   const [downPaymentPct, setDownPaymentPct] = useState<number>(30);
@@ -137,8 +174,18 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
   const sim = computedSnapshot ? calc(computedSnapshot) : null;
 
   const handleRunStressTest = () => {
+    if (isExpiredLocked || isSimulatorLimitReached) {
+      return;
+    }
     if (basePriceUSD <= 0 || baseRentMonthlyUSD <= 0 || downPaymentPct <= 0 || interestRatePct <= 0 || operatingExpensePct < 0) {
       return;
+    }
+    const nextRuns = runsUsed + 1;
+    setRunsUsed(nextRuns);
+    try {
+      window.localStorage.setItem(simStorageKey, String(nextRuns));
+    } catch {
+      // Ignore storage write errors
     }
     onAnalyzeSimulation();
     setComputedSnapshot({
@@ -150,12 +197,7 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
     });
   };
 
-  const rawRemaining = user
-    ? user.analysesLeft ?? user.freeAnalysesLeft ?? user.freeAnalyses
-    : undefined;
-  const isLockedForFree = Boolean(
-    user && user.plan === 'free' && typeof rawRemaining === 'number' && rawRemaining <= 0
-  );
+  const isRunDisabled = isExpiredLocked || isSimulatorLimitReached;
 
   return (
     <section id="yield-simulator" className="py-16 px-4 lg:px-8 max-w-7xl mx-auto relative z-10">
@@ -184,9 +226,18 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
               <Sliders className="w-4 h-4 text-[#D4AF37]" />
               <h3 className="text-base font-semibold text-white">Acquisition Parameters</h3>
             </div>
-            <span className="text-xs font-mono text-zinc-400">
-              Currency: <strong className="text-white">USD ($)</strong>
-            </span>
+            <div className="flex items-center gap-3">
+              <span className={`text-[11px] font-mono px-2.5 py-1 rounded-lg border ${
+                isSimulatorLimitReached
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-white/[0.04] border-white/10 text-zinc-300'
+              }`}>
+                Simulator Runs: <strong className="text-white">{runsUsed} / {maxSimRuns}</strong> ({simPlanKey.toUpperCase()})
+              </span>
+              <span className="text-xs font-mono text-zinc-400">
+                Currency: <strong className="text-white">USD ($)</strong>
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -381,21 +432,26 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
           </div>
 
           {/* Institutional Stress Test Trigger */}
-          <div className="pt-2">
+          <div className="pt-2 space-y-2.5">
             <button
               type="button"
               onClick={handleRunStressTest}
-              disabled={Boolean(isLockedForFree)}
-              className={`w-full py-3.5 px-4 rounded-xl text-xs font-bold font-mono tracking-wider transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-lg ${
-                isLockedForFree
+              disabled={isRunDisabled}
+              className={`w-full py-3.5 px-4 rounded-xl text-xs font-bold font-mono tracking-wider transition-all duration-300 flex items-center justify-center gap-2 shadow-lg ${
+                isRunDisabled
                   ? 'bg-zinc-800 text-zinc-400 border border-zinc-700 cursor-not-allowed'
-                  : 'bg-gradient-to-r from-[#D4AF37] via-[#B8860B] to-[#996515] hover:brightness-110 text-black font-extrabold shadow-[0_0_25px_rgba(212,175,55,0.25)]'
+                  : 'bg-gradient-to-r from-[#D4AF37] via-[#B8860B] to-[#996515] hover:brightness-110 text-black font-extrabold shadow-[0_0_25px_rgba(212,175,55,0.25)] cursor-pointer'
               }`}
             >
-              {isLockedForFree ? (
+              {isExpiredLocked ? (
+                <>
+                  <Lock className="w-4 h-4 text-rose-400" />
+                  <span>Plan expired - Renew to continue</span>
+                </>
+              ) : isSimulatorLimitReached ? (
                 <>
                   <Lock className="w-4 h-4 text-amber-400" />
-                  <span>NO ANALYSES LEFT • UPGRADE</span>
+                  <span>Simulator limit reached for your plan - Upgrade or buy Extra Pieces</span>
                 </>
               ) : (
                 <>
@@ -404,7 +460,32 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
                 </>
               )}
             </button>
-            <p className="text-[11px] text-center text-zinc-500 font-mono mt-2">
+
+            {isRunDisabled && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs font-mono">
+                <span className="text-amber-200">
+                  {isExpiredLocked
+                    ? 'Plan expired - Renew to continue'
+                    : 'Simulator limit reached for your plan - Upgrade or buy Extra Pieces'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenPricing) {
+                      onOpenPricing();
+                    } else {
+                      document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' });
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-black font-bold uppercase tracking-wider inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <span>{isExpiredLocked ? 'Upgrade / Renew' : 'Upgrade or Buy Extra Pieces'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <p className="text-[11px] text-center text-zinc-500 font-mono mt-1">
               Enter inputs and click RUN ANALYSIS to calculate yield, cashflow &amp; +200bps stress metrics.
             </p>
           </div>

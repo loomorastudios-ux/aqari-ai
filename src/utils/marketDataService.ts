@@ -14,6 +14,8 @@ import type { MarketNewsArticle } from '../../lib/marketNews';
 
 const FX_CACHE_KEY = 'aqari_fx_rates_cache_v2';
 const MARKET_CACHE_KEY = 'aqari_live_market_cache_v2';
+const NEWS_CACHE_KEY = 'aqari_news_cache_v3';
+const NEWS_CLIENT_CACHE_MS = 6 * 60 * 60 * 1000;
 
 export type { LiveMarketResponse, LiveMarketCity, MarketNewsArticle };
 
@@ -66,8 +68,8 @@ export async function fetchLiveExchangeRates(): Promise<Record<CurrencyCode, num
 }
 
 /**
- * Single source of truth for live market metrics across 7 cities
- * GET /api/market/live (backed by World Bank, FRED, ExchangeRate API, DLD, ONS, JLL, Savills, IRAS, StreetEasy)
+ * Single source of truth for live market metrics across benchmark cities
+ * GET /api/app?action=market-live (backed by World Bank, FRED, ExchangeRate API + city benchmarks)
  */
 export async function fetchLiveMarketData(): Promise<LiveMarketResponse> {
   try {
@@ -117,7 +119,31 @@ export async function fetchLiveNews(): Promise<{
   success: boolean;
   articles: MarketNewsArticle[];
   lastSyncedIso?: string;
+  stale?: boolean;
 }> {
+  let cachedPayload: { articles: MarketNewsArticle[]; lastSyncedIso: string; timestamp: number } | null = null;
+  try {
+    const raw = localStorage.getItem(NEWS_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed?.articles) && parsed.articles.length > 0) {
+        cachedPayload = {
+          articles: parsed.articles.slice(0, 12),
+          lastSyncedIso: parsed.lastSyncedIso || new Date(parsed.timestamp || Date.now()).toISOString(),
+          timestamp: Number(parsed.timestamp || 0),
+        };
+        if (Date.now() - cachedPayload.timestamp < NEWS_CLIENT_CACHE_MS) {
+          return {
+            success: true,
+            articles: cachedPayload.articles,
+            lastSyncedIso: cachedPayload.lastSyncedIso,
+            stale: false,
+          };
+        }
+      }
+    }
+  } catch {}
+
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
@@ -126,42 +152,74 @@ export async function fetchLiveNews(): Promise<{
     if (res.ok) {
       const json = await res.json();
       if (json?.success && Array.isArray(json.articles) && json.articles.length > 0) {
-        return json;
+        const sliced = json.articles.slice(0, 12);
+        const syncedIso = json.lastSyncedIso || new Date().toISOString();
+        try {
+          localStorage.setItem(
+            NEWS_CACHE_KEY,
+            JSON.stringify({
+              articles: sliced,
+              lastSyncedIso: syncedIso,
+              timestamp: Date.now(),
+            })
+          );
+        } catch {}
+        return {
+          success: true,
+          articles: sliced,
+          lastSyncedIso: syncedIso,
+          stale: Boolean(json.stale),
+        };
       }
     }
   } catch {}
-  return { success: false, articles: [] };
+
+  if (cachedPayload) {
+    return {
+      success: true,
+      articles: cachedPayload.articles,
+      lastSyncedIso: cachedPayload.lastSyncedIso,
+      stale: true,
+    };
+  }
+  return { success: false, articles: [], stale: true };
 }
 
 export function mapLiveCitiesToMatrix(live: LiveMarketResponse): MarketMatrixRow[] {
   const foreignOwnershipMap: Record<string, string> = {
     Muscat: '100% Freehold in ITC Zones',
     Dubai: '100% Freehold Designated Areas',
+    'Abu Dhabi': '100% Freehold Investment Zones',
     Riyadh: 'Foreign Freehold via REGA Approval',
-    Miami: '100% Freehold Worldwide',
+    Jeddah: 'Foreign Freehold via REGA Approval',
+    Doha: '100% Freehold Designated Zones',
+    'Kuwait City': 'GCC Citizens / Approved Structures',
     London: 'Freehold & Leasehold Open',
     'New York': '100% Freehold Worldwide',
-    Singapore: 'Condominium Freehold / 60% ABSD',
   };
 
   const goldenVisaMap: Record<string, number | null> = {
     Muscat: 650000,
     Dubai: 545000,
+    'Abu Dhabi': 545000,
     Riyadh: 1060000,
-    Miami: 800000,
+    Jeddah: 1060000,
+    Doha: 1000000,
+    'Kuwait City': null,
     London: null,
     'New York': 800000,
-    Singapore: 7500000,
   };
 
   const taxSourceMap: Record<string, string> = {
     Muscat: 'Oman Ministry of Housing & Urban Planning / Royal Decree 29/2018 (ITC)',
     Dubai: 'Dubai Land Department (DLD) & UAE Federal Tax Authority',
+    'Abu Dhabi': 'Abu Dhabi DMT & UAE Federal Tax Authority',
     Riyadh: 'Saudi REGA / ZATCA Real Estate Transaction Tax (RETT)',
-    Miami: 'Florida Dept. of Revenue / IRS FIRPTA & IRC Sec. 1(h)',
+    Jeddah: 'Saudi REGA / ZATCA Real Estate Transaction Tax (RETT)',
+    Doha: 'Qatar Ministry of Justice / Real Estate Registry',
+    'Kuwait City': 'Kuwait Ministry of Justice Registry',
     London: 'HM Revenue & Customs (HMRC) SDLT & Non-Resident CGT',
     'New York': 'NYC Dept. of Finance / NYS Dept. of Taxation & IRS',
-    Singapore: 'Inland Revenue Authority of Singapore (IRAS ABSD Schedule)',
   };
 
   return live.cities.map((c) => ({
@@ -177,11 +235,11 @@ export function mapLiveCitiesToMatrix(live: LiveMarketResponse): MarketMatrixRow
     rentalGrowthYoY: c.rental_yoy,
     inflationPct: c.inflation_pct,
     benchmarkLabel: c.benchmark_label,
-    source: c.source,
-    updatedDate: (c as any).updated_date || live.last_synced_display || '2026-04-01',
+    source: c.source || 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
+    updatedDate: (c as any).updated_date || live.last_synced_display || 'Nov 2026',
     dataType: ((c as any).data_type as 'Actual' | 'Estimated' | 'Demo') || 'Estimated',
     taxSource: taxSourceMap[c.city] || `${c.country} Tax & Land Registry`,
-    taxVerifiedDate: '2026-04-01',
+    taxVerifiedDate: 'Nov 2026',
   }));
 }
 

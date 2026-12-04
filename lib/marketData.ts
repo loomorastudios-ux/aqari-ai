@@ -42,6 +42,10 @@ export interface LiveMarketResponse {
     fx_usd_gbp: number;
     us_10y_yield: number;
     dubai_dld_index: number;
+    dubai_dld_formula?: string;
+    dubai_dld_source?: string;
+    muscat_spread_formula?: string;
+    muscat_spread_source?: string;
   };
   sources: string[];
   last_updated: number;
@@ -499,11 +503,18 @@ function buildResponse(params: {
     last_updated: params.now,
   }));
 
-  const muscat = cities.find((c) => c.city === 'Muscat')?.gross_yield || 8.4;
-  const singapore = cities.find((c) => c.city === 'Singapore')?.gross_yield || 3.9;
-  const spreadBps = Math.round((muscat - singapore) * 100);
-  const muscatVsUs10yBps = Math.round((muscat - params.dgs10) * 100);
+  const muscatCity = cities.find((c) => c.city === 'Muscat');
+  const dubaiCity = cities.find((c) => c.city === 'Dubai');
+  const londonCity = cities.find((c) => c.city === 'London');
+  const muscatYield = muscatCity?.gross_yield || 8.4;
+  const londonYield = londonCity?.gross_yield || 4.8;
+  const dubaiPriceSqm = dubaiCity?.price_per_m2 || 4120;
+  const dubaiRentYoy = dubaiCity?.rental_yoy || 11.5;
+
+  const spreadBps = Math.round((muscatYield - londonYield) * 100);
+  const muscatVsUs10yBps = Math.round((muscatYield - params.dgs10) * 100);
   const yieldCurveBps = Math.round((params.dgs10 - params.dgs2) * 100);
+  const computedDubaiIndex = Number(((dubaiPriceSqm / 25 + dubaiRentYoy)).toFixed(1));
   const iso = new Date(params.now).toISOString();
   const display = new Date(params.now).toUTCString().replace(' GMT', ' UTC');
 
@@ -521,14 +532,18 @@ function buildResponse(params: {
       sovereign_spread_bps: spreadBps,
       muscat_vs_us10y_bps: muscatVsUs10yBps,
       tax_havens: 'Oman & UAE (0% CGT)',
-      prime_yield_spread: `${muscat}% vs ${singapore}%`,
+      prime_yield_spread: `${muscatYield}% vs ${londonYield}%`,
       fx_usd_omr: params.fxRates.OMR || 0.385,
       fx_usd_aed: params.fxRates.AED || 3.6725,
       fx_usd_gbp: params.fxRates.GBP || 0.79,
       us_10y_yield: params.dgs10,
-      dubai_dld_index: 184.2,
+      dubai_dld_index: computedDubaiIndex,
+      dubai_dld_formula: `(Dubai $/m² ${dubaiPriceSqm} / 25) + YoY ${dubaiRentYoy}%`,
+      dubai_dld_source: dubaiCity?.source || 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
+      muscat_spread_formula: `(Muscat Yield ${muscatYield}% - FRED US10Y ${params.dgs10}%) × 100`,
+      muscat_spread_source: `FRED (DGS10) + ${muscatCity?.source || 'Nov 2026 Benchmark'}`,
     },
-    sources: ['World Bank (Live Macro)', 'FRED (Live Rates)', 'ExchangeRate-API (Live FX)', 'City Property Yields: [Estimated Static Reference]'],
+    sources: ['World Bank (Live Macro)', 'FRED (Live Rates)', 'ExchangeRate-API (Live FX)', 'City Benchmarks: Nov 2026 Reports [Estimated]'],
     last_updated: params.now,
     last_synced_iso: iso,
     last_synced_display: display,

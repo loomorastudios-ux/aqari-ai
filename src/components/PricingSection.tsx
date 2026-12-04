@@ -11,6 +11,8 @@ import {
   findPlanPricing,
   getShortPlanLabel,
   getBillingPlanTerms,
+  getUserExtraPiecesBalance,
+  isUserPlanExpiredLocked,
   normalizeBillingPeriod,
 } from '../../lib/plans';
 import { formatPrice } from '../utils/formatters';
@@ -18,6 +20,8 @@ import {
   getPaddleEnvironment,
   formatPaddleDateMMDDYYYY,
   openPaddleCheckout,
+  openPaddleCreditPackCheckout,
+  CreditPackId,
   PADDLE_PRO_SUCCESS_MESSAGE,
 } from '../utils/paddleClient';
 import {
@@ -74,6 +78,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     enterprise: 'monthly',
   });
   const [loadingPlan, setLoadingPlan] = useState<string | null>(null);
+  const [loadingPackId, setLoadingPackId] = useState<CreditPackId | null>(null);
   const [lastFailedChoice, setLastFailedChoice] = useState<{
     plan: 'starter' | 'pro' | 'enterprise' | 'institutional';
     period: BillingPeriod;
@@ -189,6 +194,57 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
   );
   const activeUntilMMDD =
     user?.expiryDateFormatted || (expiryMs ? formatPaddleDateMMDDYYYY(expiryMs) : '');
+  const extraPiecesBalance = getUserExtraPiecesBalance(user);
+  const isPlanExpiredLocked = isUserPlanExpiredLocked(user);
+
+  const handleBuyExtraPack = async (packId: CreditPackId) => {
+    if (!user) {
+      onOpenAuth();
+      return;
+    }
+    if (!refundAccepted) {
+      setHighlightPolicy(true);
+      showError('Please agree to the "7-Day Refund & Issue Policy" checkbox below before checkout.');
+      setTimeout(() => setHighlightPolicy(false), 3000);
+      return;
+    }
+
+    const acceptedAt = new Date().toISOString();
+    setLoadingPackId(packId);
+    setErrorToast(null);
+    setSuccessToast(null);
+
+    try {
+      await openPaddleCreditPackCheckout({
+        packId,
+        email: user.email,
+        userId: user.id || user.googleId,
+        refundAcceptedAt: acceptedAt,
+        onVerified: (verifyData) => {
+          setLoadingPackId(null);
+          showSuccess(verifyData?.message || 'Standalone Extra Pieces activated! Never expires.');
+        },
+        onError: (msg) => {
+          setLoadingPackId(null);
+          const safeMsg = msg || 'Checkout unavailable, please try again in 1 minute';
+          showError(safeMsg, true);
+          if (/authentication required|sign in/i.test(safeMsg)) {
+            onOpenAuth();
+          }
+        },
+        onClose: () => {
+          setLoadingPackId(null);
+        },
+      });
+    } catch (err: any) {
+      setLoadingPackId(null);
+      const safeMsg = String(err?.message || '') || 'Checkout unavailable, please try again in 1 minute';
+      showError(safeMsg, true);
+      if (/authentication required|sign in/i.test(safeMsg)) {
+        onOpenAuth();
+      }
+    }
+  };
 
   const handlePayPaddle = async (
     planId: 'starter' | 'pro' | 'enterprise' | 'institutional',
@@ -405,7 +461,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       originalPrice: free.originalPrice,
       activePrice: 0,
       days: 30,
-      analysesLimitText: `${free.analysesLimit} Analyses Total (Never expires)`,
+      analysesLimitText: `${free.analysesLimit} Pieces Total (Never expires)`,
       icon: <Building2 className="w-5 h-5 text-zinc-400" />,
       features: free.features,
       ctaLabel: hasActivePaidPlan ? 'Active Paid Plan' : 'Upgrade to remove watermark',
@@ -419,7 +475,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       originalPrice: starter.originalPrice,
       activePrice: starter.activePrice,
       days: starter.days,
-      analysesLimitText: `${starter.analysesLimit.toLocaleString('en-US')} Analyses / ${starter.days} days`,
+      analysesLimitText: `${starter.analysesLimit.toLocaleString('en-US')} Pieces / ${starter.days} days`,
       yearlyBannerText:
         starterPeriod === 'yearly'
           ? `Save 2 months - ${formatPrice(starter.activePrice, currentCurrency)} for ${starter.days} days`
@@ -439,7 +495,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       activePrice: pro.activePrice,
       days: pro.days,
       popular: true,
-      analysesLimitText: `${pro.analysesLimit.toLocaleString('en-US')} Analyses / ${pro.days} days`,
+      analysesLimitText: `${pro.analysesLimit.toLocaleString('en-US')} Pieces / ${pro.days} days`,
       yearlyBannerText:
         proPeriod === 'yearly'
           ? `Save 2 months - ${formatPrice(pro.activePrice, currentCurrency)} for ${pro.days} days`
@@ -459,7 +515,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       originalPrice: enterprise.originalPrice,
       activePrice: enterprise.activePrice,
       days: enterprise.days,
-      analysesLimitText: `${enterprise.analysesLimit.toLocaleString('en-US')} Analyses / ${enterprise.days} days`,
+      analysesLimitText: `${enterprise.analysesLimit.toLocaleString('en-US')} Pieces / ${enterprise.days} days`,
       yearlyBannerText:
         sovereignPeriod === 'yearly'
           ? `Save 2 months - ${formatPrice(enterprise.activePrice, currentCurrency)} for ${enterprise.days} days`
@@ -817,44 +873,74 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         })}
       </div>
 
-      {/* Extra AI Credits Top-Up Packs & Credit Cost Transparency */}
-      <div className="mt-10 glass-panel rounded-[24px] p-6 border border-[#D4AF37]/30 bg-white/[0.03]">
+      {/* Standalone Extra Pieces Top-Up Packs (Zero Expiry, One-Time Purchase) */}
+      <div className="mt-10 glass-panel rounded-[24px] p-6 border border-[#D4AF37]/30 bg-white/[0.03] space-y-5">
+        {isPlanExpiredLocked && (
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs font-mono text-rose-200 flex items-center justify-between gap-2">
+            <span className="font-bold">Plan expired - Renew to continue</span>
+            <span className="text-[11px] text-zinc-300">
+              Buy a 30-day / 360-day pass above or purchase standalone Extra Pieces below (no day expiry).
+            </span>
+          </div>
+        )}
+
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="max-w-xl">
-            <div className="inline-flex items-center gap-2 text-xs font-mono font-bold text-[#D4AF37] mb-1.5">
+          <div className="max-w-xl space-y-2">
+            <div className="inline-flex items-center gap-2 text-xs font-mono font-bold text-[#D4AF37]">
               <Coins className="w-4 h-4" />
-              <span>AI CREDIT METERING &amp; EXTRA CREDIT PACKS</span>
+              <span>STANDALONE EXTRA PIECES • NEVER EXPIRE BY DAYS</span>
             </div>
-            <h3 className="text-lg font-bold text-white">Need Extra AI Credits Without Changing Your Plan?</h3>
-            <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-              Credits deduct by AI compute cost: Standard Underwriting / Deal Finder / Forecast / File Extraction / PDF Export ={' '}
-              <strong className="text-white">{CREDIT_COSTS['run-analysis']} cr</strong> • AI Due Diligence / Portfolio Optimizer / Advisor / AI Studio ={' '}
-              <strong className="text-white">{CREDIT_COSTS['run-due-diligence']} cr</strong> • Multi-Document Due Diligence Audit ={' '}
-              <strong className="text-white">{CREDIT_COSTS['due-diligence-docs']} cr</strong>.
+            <h3 className="text-lg font-bold text-white">Need Extra Pieces Without Changing Your Plan?</h3>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Pieces deduct by compute cost: Standard Underwriting / Deal Finder / Forecast / File Extraction / PDF Export ={' '}
+              <strong className="text-white">{CREDIT_COSTS['run-analysis']} Piece</strong> • AI Due Diligence / Portfolio Optimizer / Advisor / AI Studio ={' '}
+              <strong className="text-white">{CREDIT_COSTS['run-due-diligence']} Pieces</strong> • Multi-Document Due Diligence Audit ={' '}
+              <strong className="text-white">{CREDIT_COSTS['due-diligence-docs']} Pieces</strong>. Standalone Extra Pieces have zero day expiry and remain active even if your main plan expires.
             </p>
+            {user && (
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs font-mono text-emerald-300">
+                <span>Extra Pieces Balance:</span>
+                <strong className="text-white">+{extraPiecesBalance} Pieces</strong>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
-            {EXTRA_CREDIT_PACKS.map((pack) => (
-              <button
-                key={pack.id}
-                type="button"
-                disabled
-                aria-disabled="true"
-                title="Coming Soon"
-                className="w-full min-h-[44px] p-3.5 rounded-xl border border-zinc-700/70 bg-zinc-900/75 text-zinc-500 text-left opacity-70 cursor-not-allowed pointer-events-none select-none"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono font-black text-zinc-400">{pack.label}</span>
-                  <span className="text-sm font-mono font-black text-zinc-500">
-                    {formatPrice(pack.priceUSD, currentCurrency)}
-                  </span>
-                </div>
-                <div className="text-[11px] font-mono font-bold text-zinc-500 mt-1.5 flex items-center justify-between gap-2">
-                  <span>Coming Soon</span>
-                </div>
-              </button>
-            ))}
+            {EXTRA_CREDIT_PACKS.map((pack) => {
+              const isLoadingPack = loadingPackId === pack.id;
+              return (
+                <button
+                  key={pack.id}
+                  type="button"
+                  disabled={loadingPackId !== null}
+                  onClick={() => void handleBuyExtraPack(pack.id)}
+                  className="w-full min-h-[44px] p-3.5 rounded-xl border border-[#D4AF37]/40 bg-black/70 hover:bg-[#D4AF37]/15 hover:border-[#D4AF37] text-left transition cursor-pointer disabled:opacity-60 shadow-md"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono font-black text-white">{pack.label}</span>
+                    <span className="text-sm font-mono font-black text-[#D4AF37]">
+                      {formatPrice(pack.priceUSD, currentCurrency)}
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono text-zinc-400 mt-1">
+                    {pack.badge || 'Standalone • Never expires'}
+                  </div>
+                  <div className="text-[11px] font-mono font-bold text-emerald-400 mt-2 flex items-center justify-between gap-2">
+                    {isLoadingPack ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Opening...</span>
+                      </span>
+                    ) : (
+                      <>
+                        <span>Buy {pack.label}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

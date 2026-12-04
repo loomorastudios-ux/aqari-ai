@@ -57,7 +57,7 @@ let activeTransactionId: string | null = null;
 let isVerifyingTransaction = false;
 
 export function getCreditPackDisabledTooltip(_packId: CreditPackId): string {
-  return 'Coming Soon';
+  return 'Standalone Extra Pieces — never expire by days';
 }
 
 export function formatPaddleDateMMDDYYYY(ms?: number | null): string {
@@ -215,20 +215,19 @@ async function handlePaddleEvent(event: PaddleEventData) {
 
     try {
       if (isCreditPack) {
-        const packId = (handlers?.packId || eventCustomData?.packId || 'pack_25') as CreditPackId;
-        const creditRes = await fetch('/api/app?action=buy-credits', {
+        const creditRes = await fetch('/api/app?action=verify-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
-            packId,
             transaction_id: transactionId,
+            refundAcceptedAt: handlers?.refundAcceptedAt || new Date().toISOString(),
           }),
         });
         const creditData = await creditRes.json().catch(() => null);
         if (!creditRes.ok || !creditData?.success) {
-          const msg = creditData?.error || 'Unable to verify Paddle credit pack transaction.';
-          console.error('[Paddle] Credit pack verification failed with status:', creditRes.status);
+          const msg = creditData?.error || 'Unable to verify Paddle Extra Pieces transaction.';
+          console.error('[Paddle] Extra Pieces verification failed with status:', creditRes.status);
           handlers?.onError?.(msg);
           return;
         }
@@ -451,11 +450,18 @@ export async function createServerCheckoutSession(payload: {
   packId?: CreditPackId;
   refundAcceptedAt?: string;
 }): Promise<ServerCheckoutSession> {
-  if (payload.packId) {
-    throw new Error('Extra credit packs are coming soon.');
-  }
-
   const period: BillingPeriod = payload.period === 'yearly' ? 'yearly' : 'monthly';
+  const requestBody = payload.packId
+    ? {
+        purchaseType: 'credit_pack',
+        packId: payload.packId,
+        refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
+      }
+    : {
+        plan: payload.plan || 'pro',
+        period,
+        refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
+      };
 
   let res: Response;
   try {
@@ -463,11 +469,7 @@ export async function createServerCheckoutSession(payload: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({
-        plan: payload.plan || 'pro',
-        period,
-        refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
-      }),
+      body: JSON.stringify(requestBody),
     });
   } catch (netErr: any) {
     console.error('[Paddle] createCheckout network error:', netErr?.message || netErr);
@@ -641,6 +643,21 @@ export async function openPaddleCheckout(handlers: PaddleCheckoutHandlers): Prom
 export async function openPaddleCreditPackCheckout(
   handlers: PaddleCreditCheckoutHandlers
 ): Promise<void> {
-  handlers.onError?.('Extra credit packs are coming soon.');
-  throw new Error('Extra credit packs are coming soon.');
+  activeHandlers = {
+    purchaseType: 'credit_pack',
+    packId: handlers.packId,
+    email: handlers.email,
+    userId: handlers.userId,
+    refundAcceptedAt: handlers.refundAcceptedAt,
+    onVerified: handlers.onVerified,
+    onError: handlers.onError,
+    onClose: handlers.onClose,
+  };
+
+  const session = await createServerCheckoutSession({
+    packId: handlers.packId,
+    refundAcceptedAt: handlers.refundAcceptedAt,
+  });
+
+  await openServerTransactionCheckout(session);
 }

@@ -1042,7 +1042,7 @@ function computeLicenseStatus(params: {
     ? Math.min(100, Math.max(0, Math.round((analysesLeft / effectiveAnalysesLimit) * 100)))
     : 0;
 
-  const leftStr = isUnlimitedAnalyses ? 'Unlimited credits left' : `${analysesLeft} credits left`;
+  const leftStr = isUnlimitedAnalyses ? 'Unlimited Pieces left' : `${analysesLeft} Pieces left`;
   const sidebarText = isFreePlan
     ? `FREE PLAN (NO TIME EXPIRY) - ${leftStr}`
     : isExpired
@@ -2257,9 +2257,9 @@ async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
     plans: plansList,
     plansMap,
     availableCreditPacks: {
-      pack_25: false,
-      pack_100: false,
-      pack_500: false,
+      pack_25: true,
+      pack_100: true,
+      pack_500: true,
     },
     institutionalCheckoutAvailable: false,
   };
@@ -4452,9 +4452,11 @@ interface MarketNewsArticle {
   link: string;
   pubDate: string;
   source: string;
+  category?: 'Real Estate' | 'World Bank / FRED';
 }
 
-const NEWS_CACHE_MS = 60 * 60 * 1000;
+const NEWS_CACHE_MS = 6 * 60 * 60 * 1000;
+const MAX_NEWS_ITEMS = 12;
 let cachedArticles: MarketNewsArticle[] = [];
 let cachedNewsAt = 0;
 
@@ -4474,77 +4476,112 @@ function extractXmlTag(xmlBlock: string, tag: string): string {
   return match ? decodeXmlEntities(match[1]) : '';
 }
 
-async function fetchGoogleMarketNews(): Promise<{
-  success: boolean;
-  articles: MarketNewsArticle[];
-  lastSyncedIso: string;
-}> {
-  const now = Date.now();
-  if (cachedArticles.length > 0 && now - cachedNewsAt < NEWS_CACHE_MS) {
-    return {
-      success: true,
-      articles: cachedArticles,
-      lastSyncedIso: new Date(cachedNewsAt).toISOString(),
-    };
-  }
-
+async function fetchRssFeedItems(
+  url: string,
+  defaultSource: string,
+  category: 'Real Estate' | 'World Bank / FRED',
+  limitCount: number
+): Promise<MarketNewsArticle[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const rssUrl =
-      'https://news.google.com/rss/search?q=global+real+estate+market+Dubai+London&hl=en-US&gl=US&ceid=US:en';
-    const res = await fetch(rssUrl, {
+    const res = await fetch(url, {
       signal: controller.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; AQARI-Terminal/1.0)',
       },
     });
-    if (!res.ok) {
-      return {
-        success: cachedArticles.length > 0,
-        articles: cachedArticles,
-        lastSyncedIso: new Date(cachedNewsAt || now).toISOString(),
-      };
-    }
-
+    if (!res.ok) return [];
     const xml = await res.text();
     const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
     const parsed: MarketNewsArticle[] = [];
-
-    for (const item of items.slice(0, 5)) {
+    for (const item of items.slice(0, limitCount)) {
       const title = extractXmlTag(item, 'title');
       const link = extractXmlTag(item, 'link');
       const pubDate = extractXmlTag(item, 'pubDate');
-      const source = extractXmlTag(item, 'source') || 'Google News';
+      const source = extractXmlTag(item, 'source') || defaultSource;
       if (title && link) {
-        parsed.push({ title, link, pubDate, source });
+        parsed.push({ title, link, pubDate, source, category });
       }
     }
-
-    if (parsed.length > 0) {
-      cachedArticles = parsed;
-      cachedNewsAt = now;
-      return {
-        success: true,
-        articles: parsed,
-        lastSyncedIso: new Date(now).toISOString(),
-      };
-    }
-
-    return {
-      success: false,
-      articles: [],
-      lastSyncedIso: new Date(now).toISOString(),
-    };
+    return parsed;
   } catch {
-    return {
-      success: cachedArticles.length > 0,
-      articles: cachedArticles,
-      lastSyncedIso: new Date(cachedNewsAt || now).toISOString(),
-    };
+    return [];
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchGoogleMarketNews(): Promise<{
+  success: boolean;
+  articles: MarketNewsArticle[];
+  lastSyncedIso: string;
+  stale?: boolean;
+}> {
+  const now = Date.now();
+  if (cachedArticles.length > 0 && now - cachedNewsAt < NEWS_CACHE_MS) {
+    return {
+      success: true,
+      articles: cachedArticles.slice(0, MAX_NEWS_ITEMS),
+      lastSyncedIso: new Date(cachedNewsAt).toISOString(),
+      stale: false,
+    };
+  }
+
+  const [reRes, macroRes] = await Promise.allSettled([
+    fetchRssFeedItems(
+      'https://news.google.com/rss/search?q=global+real+estate+market+Dubai+London+Oman&hl=en-US&gl=US&ceid=US:en',
+      'Google News',
+      'Real Estate',
+      10
+    ),
+    fetchRssFeedItems(
+      'https://news.google.com/rss/search?q=("World Bank"+OR+"FRED"+OR+"Federal+Reserve")+housing+OR+inflation+OR+interest+rates&hl=en-US&gl=US&ceid=US:en',
+      'World Bank / FRED Wire',
+      'World Bank / FRED',
+      4
+    ),
+  ]);
+
+  const reList = reRes.status === 'fulfilled' ? reRes.value : [];
+  const macroList = macroRes.status === 'fulfilled' ? macroRes.value : [];
+  const seenTitles = new Set<string>();
+  const combined: MarketNewsArticle[] = [];
+
+  for (const item of [...reList, ...macroList]) {
+    const key = item.title.toLowerCase().trim();
+    if (!key || seenTitles.has(key)) continue;
+    seenTitles.add(key);
+    combined.push(item);
+    if (combined.length >= MAX_NEWS_ITEMS) break;
+  }
+
+  if (combined.length > 0) {
+    cachedArticles = combined;
+    cachedNewsAt = now;
+    return {
+      success: true,
+      articles: combined,
+      lastSyncedIso: new Date(now).toISOString(),
+      stale: false,
+    };
+  }
+
+  if (cachedArticles.length > 0) {
+    return {
+      success: true,
+      articles: cachedArticles.slice(0, MAX_NEWS_ITEMS),
+      lastSyncedIso: new Date(cachedNewsAt || now).toISOString(),
+      stale: true,
+    };
+  }
+
+  return {
+    success: false,
+    articles: [],
+    lastSyncedIso: new Date(now).toISOString(),
+    stale: true,
+  };
 }
 
 const DEMO_ANALYSES: Record<string, any> = {
@@ -11362,12 +11399,117 @@ export default async function handler(req: any, res: any) {
               ? String(body.price_id).trim()
               : '';
 
-          // Extra Credit Packs are Coming Soon and disabled for checkout until Phase 17
+          // Standalone Extra Pieces Pack checkout (one-time, zero day expiry)
           if (rawPackInput) {
-            return res.status(400).json({
-              success: false,
-              error: 'Extra credit packs are coming soon.',
-              code: 'CREDIT_PACKS_DISABLED',
+            const validPack = parseAllowlistedCreditPack(rawPackInput);
+            if (!validPack) {
+              return res.status(400).json({
+                success: false,
+                error: `Invalid Extra Pieces pack '${rawPackInput}'. Allowed packs: pack_25, pack_100, pack_500.`,
+                code: 'INVALID_CREDIT_PACK',
+              });
+            }
+
+            const creds = validatePaddleServerCredentials();
+            if (!creds.ok) {
+              return res.status(400).json({
+                success: false,
+                error: creds.error,
+                ...(creds.fix ? { fix: creds.fix } : {}),
+                ...(creds.missing?.length ? { missing: creds.missing } : {}),
+                code: creds.code || 'PADDLE_CONFIG_ERROR',
+              });
+            }
+
+            const userId = getUserIdForEmail(email);
+            const refundAcceptedAt = body.refundAcceptedAt || new Date().toISOString();
+            const serverCatalog = getServerPrices(creds.isSandbox);
+            const serverPack = serverCatalog.packs[validPack];
+            const packEnvName =
+              validPack === 'pack_25'
+                ? 'PADDLE_PRICE_ID_CREDIT_25'
+                : validPack === 'pack_100'
+                ? 'PADDLE_PRICE_ID_CREDIT_100'
+                : 'PADDLE_PRICE_ID_CREDIT_500';
+            const rawPackPriceEnv = String(process.env[packEnvName] || '').trim();
+            const resolvedPackPriceId = serverPack.priceId;
+
+            if (
+              !creds.isSandbox &&
+              (isSandboxPriceIdValue(rawPackPriceEnv) ||
+                isSandboxPriceIdValue(requestedPriceId) ||
+                isSandboxPriceIdValue(resolvedPackPriceId))
+            ) {
+              return res.status(400).json({
+                success: false,
+                error: 'Price ID is Sandbox, need Live Price ID',
+                code: 'SANDBOX_PRICE_ID',
+              });
+            }
+
+            if (
+              !resolvedPackPriceId ||
+              isPlaceholderPriceId(resolvedPackPriceId) ||
+              !isValidPaddlePriceId(resolvedPackPriceId)
+            ) {
+              return res.status(400).json({
+                success: false,
+                error: `Extra Pieces Price ID for ${serverPack.label} (${packEnvName}) is not configured yet.`,
+                code: 'PADDLE_CONFIG_ERROR',
+              });
+            }
+
+            if (requestedPriceId && requestedPriceId !== resolvedPackPriceId) {
+              return res.status(400).json({
+                success: false,
+                error: 'Invalid Paddle config: Price ID not in allowed list',
+                code: 'INVALID_PRICE_ID',
+              });
+            }
+
+            const txnRes = await createPaddleServerTransaction({
+              priceId: resolvedPackPriceId,
+              email,
+              userId,
+              customData: {
+                purchase_type: 'credit_pack',
+                packId: validPack,
+                one_time_only: true,
+              },
+              baseUrl: creds.baseUrl,
+              apiKey: creds.apiKey,
+              isSandbox: creds.isSandbox,
+            });
+
+            if (!txnRes.ok) {
+              return res.status(502).json({
+                success: false,
+                error: 'Checkout unavailable, please try again',
+                code: 'CHECKOUT_FAILED',
+                paddleErrorCode: txnRes.code || null,
+                paddleStatus: txnRes.status,
+              });
+            }
+
+            return res.status(200).json({
+              success: true,
+              provider: 'paddle',
+              environment: creds.environment,
+              purchaseType: 'credit_pack',
+              packId: validPack,
+              credits: serverPack.credits,
+              pieces: serverPack.credits,
+              transactionId: txnRes.transactionId,
+              checkoutUrl: txnRes.checkoutUrl,
+              url: txnRes.checkoutUrl,
+              success_url: `${SUCCESS_REDIRECT}&transaction_id=${encodeURIComponent(txnRes.transactionId)}`,
+              cancel_url: CANCEL_REDIRECT,
+              testMode: creds.isSandbox,
+              durationMs: Date.now() - startTime,
+              quantity: 1,
+              oneTimeOnly: true,
+              activePriceUSD: serverPack.amount,
+              refundAcceptedAt,
             });
           }
 
@@ -11929,7 +12071,7 @@ export default async function handler(req: any, res: any) {
 
       case 'news': {
         const result = await fetchGoogleMarketNews();
-        res?.setHeader?.('Cache-Control', 'public, max-age=3600, stale-while-revalidate=7200');
+        res?.setHeader?.('Cache-Control', 'public, max-age=21600, stale-while-revalidate=43200');
         return res.status(200).json(result);
       }
 
@@ -15281,8 +15423,8 @@ Return JSON with:
         }
         return res.status(400).json({
           success: false,
-          error: 'Extra credit packs are coming soon.',
-          code: 'CREDIT_PACKS_DISABLED',
+          error: 'Use /api/app?action=createCheckout with packId and verify via verify-payment.',
+          code: 'TRANSACTION_REQUIRED',
         });
       }
 

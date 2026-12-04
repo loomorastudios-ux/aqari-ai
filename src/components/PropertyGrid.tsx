@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { CurrencyCode, PropertyListing, User } from '../types';
-import { normalizePlanKey } from '../../lib/plans';
+import { getUserExtraPiecesBalance, isUserPlanExpiredLocked, normalizePlanKey } from '../../lib/plans';
 import { formatPrice } from '../utils/formatters';
 import { FadeInCard } from './ui/motion-primitives';
 import {
@@ -14,6 +14,7 @@ import {
   Bath,
   ArrowRight,
   Crown,
+  Lock,
 } from 'lucide-react';
 
 interface PropertyGridProps {
@@ -25,6 +26,7 @@ interface PropertyGridProps {
   onOpenPricing: () => void;
   onOpenDemo?: (slug: string) => void;
   onEnterpriseShowcaseLock?: () => void;
+  isPlanExpiredLocked?: boolean;
 }
 
 const ENTERPRISE_CAPABILITY_PILLS = [
@@ -61,6 +63,7 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
   onOpenPricing,
   onOpenDemo,
   onEnterpriseShowcaseLock,
+  isPlanExpiredLocked,
 }) => {
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
@@ -74,6 +77,8 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
     : undefined;
   const isCreditsLoaded = typeof rawServerLeft === 'number';
   const analysesRemaining = isCreditsLoaded ? rawServerLeft : 0;
+  const extraPieces = getUserExtraPiecesBalance(user);
+  const isExpiredLocked = isPlanExpiredLocked ?? isUserPlanExpiredLocked(user);
 
   const isActiveEnterprise = Boolean(
     user &&
@@ -95,22 +100,42 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
             Institutional Prime Listings
           </h2>
           <p className="text-zinc-400 text-sm mt-1 max-w-xl">
-            Illustrative benchmark listings [Demo] • Source: AQARI Case Studies • Updated 2026-04-01.
+            Illustrative benchmark listings [Demo] • Source: AQARI Case Studies • Updated Nov 2026.
           </p>
         </div>
 
-        {/* Free trial counter banner for quick context */}
-        {user && user.plan === 'free' && (
-          <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs">
-            <span className="text-zinc-400">Analysis credits:</span>
-            <span
-              className={`font-mono font-bold ${
-                !isCreditsLoaded || analysesRemaining > 0 ? 'text-[#D4AF37]' : 'text-rose-400'
-              }`}
+        {/* Plan / Piece Balance counter banner */}
+        {user && isExpiredLocked ? (
+          <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs font-mono">
+            <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span className="text-rose-200 font-bold">Plan expired - Renew to continue</span>
+            <button
+              onClick={onOpenPricing}
+              className="px-2.5 py-1 rounded-lg bg-[#D4AF37] text-black font-bold hover:brightness-110 cursor-pointer"
             >
-              {isCreditsLoaded ? `${analysesRemaining}/3 left` : 'Loading...'}
-            </span>
-            {isCreditsLoaded && analysesRemaining <= 0 && (
+              Upgrade
+            </button>
+          </div>
+        ) : user && (user.plan === 'free' || extraPieces > 0) && (
+          <div className="flex flex-wrap items-center gap-2.5 px-4 py-2 rounded-xl bg-white/[0.04] border border-white/[0.08] text-xs">
+            {user.plan === 'free' && (
+              <>
+                <span className="text-zinc-400">Balance:</span>
+                <span
+                  className={`font-mono font-bold ${
+                    !isCreditsLoaded || analysesRemaining > 0 ? 'text-[#D4AF37]' : 'text-rose-400'
+                  }`}
+                >
+                  {isCreditsLoaded ? `${analysesRemaining}/3 Pieces left` : 'Loading...'}
+                </span>
+              </>
+            )}
+            {extraPieces > 0 && (
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold">
+                +{extraPieces} Extra Pieces
+              </span>
+            )}
+            {user.plan === 'free' && isCreditsLoaded && analysesRemaining <= 0 && extraPieces <= 0 && (
               <button
                 onClick={onOpenPricing}
                 className="text-xs text-amber-400 underline font-semibold hover:text-amber-300 ml-1 cursor-pointer"
@@ -275,6 +300,10 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
                   whileTap={{ scale: 0.99 }}
                   transition={{ duration: 0.15 }}
                   onClick={() => {
+                    if (isExpiredLocked) {
+                      onOpenPricing();
+                      return;
+                    }
                     if (onOpenDemo) {
                       onOpenDemo(getPropertyDemoSlug(property));
                     } else {
@@ -283,9 +312,18 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
                   }}
                   className="w-full py-3 px-4 rounded-xl text-xs font-bold font-mono tracking-wider transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer shadow-md min-h-[44px] bg-white/[0.06] hover:bg-[#D4AF37] hover:text-black text-white border border-white/10 hover:border-[#D4AF37] group"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#D4AF37] group-hover:text-black transition" />
-                  <span>ANALYZE PROPERTY</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  {isExpiredLocked ? (
+                    <>
+                      <Lock className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Plan expired - Renew to continue</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-[#D4AF37] group-hover:text-black transition" />
+                      <span>ANALYZE PROPERTY</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </>
+                  )}
                 </motion.button>
               </div>
             </FadeInCard>
