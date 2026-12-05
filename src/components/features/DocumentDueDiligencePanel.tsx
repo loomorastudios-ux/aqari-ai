@@ -34,6 +34,7 @@ interface DocumentDueDiligencePanelProps {
   persistedDocResult: DocumentDueDiligenceResult | null;
   onResultCreated: (result: DocumentDueDiligenceResult, billingPatch?: { analysesLeft?: number; analysesUsed?: number }) => void;
   onOpenRenewal: () => void;
+  onOpenLegal?: (slug: 'terms' | 'privacy' | 'refund' | 'disclaimer') => void;
 }
 
 export const DocumentDueDiligencePanel: React.FC<DocumentDueDiligencePanelProps> = ({
@@ -44,6 +45,7 @@ export const DocumentDueDiligencePanel: React.FC<DocumentDueDiligencePanelProps>
   persistedDocResult,
   onResultCreated,
   onOpenRenewal,
+  onOpenLegal,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [pendingDocType, setPendingDocType] = useState<
@@ -374,7 +376,26 @@ export const DocumentDueDiligencePanel: React.FC<DocumentDueDiligencePanelProps>
               </tbody>
             </table>
           </div>
-          <div className="text-[11px] font-mono text-zinc-400">{persistedDocResult.disclaimer}</div>
+          <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
+            <div>
+              Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+              {onOpenLegal ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('terms')}
+                  className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                >
+                  Terms
+                </button>
+              ) : (
+                'Terms'
+              )}
+              .
+            </div>
+            <div dir="rtl">
+              تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
+            </div>
+          </div>
         </div>
       )}
     </div>

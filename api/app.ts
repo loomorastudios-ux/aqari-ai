@@ -1526,7 +1526,11 @@ interface PersistedLastResults {
     city: string;
     country: string;
     countryCode?: string;
+    currency?: string;
     avgCapRate?: number;
+    avgRentYield?: number;
+    benchmarkSource?: string;
+    benchmarkDate?: string;
     sourceType?: string;
     isLimitedPreview?: boolean;
     totalAvailableDeals?: number;
@@ -8626,7 +8630,34 @@ export default async function handler(req: any, res: any) {
 
         const rawCityInput = String(body.city || '').trim();
         const rawCityId = String(body.city_id || body.cityId || '').trim();
-        const cityEntry = findInlinedCity(rawCityInput, rawCityId);
+        const directBenchmark = findCityBenchmark(rawCityInput);
+        const cityEntry =
+          findInlinedCity(rawCityInput, rawCityId) ||
+          (directBenchmark
+            ? findInlinedCity(directBenchmark.city) || {
+                city_id: `bench-${directBenchmark.city.toLowerCase().replace(/\s+/g, '-')}`,
+                city: directBenchmark.city,
+                country: directBenchmark.country,
+                countryCode:
+                  directBenchmark.city === 'Dubai' || directBenchmark.city === 'Abu Dhabi'
+                    ? 'AE'
+                    : directBenchmark.city === 'Riyadh' || directBenchmark.city === 'Jeddah'
+                    ? 'SA'
+                    : directBenchmark.city === 'Muscat'
+                    ? 'OM'
+                    : directBenchmark.city === 'Doha'
+                    ? 'QA'
+                    : directBenchmark.city === 'Kuwait City'
+                    ? 'KW'
+                    : directBenchmark.city === 'London'
+                    ? 'GB'
+                    : 'US',
+                avgCapRate: directBenchmark.avgCapRate,
+                currency: directBenchmark.currency,
+                taxRate: 2.5,
+                visaNote: 'Market Benchmark City',
+              }
+            : null);
         if (!cityEntry) {
           return res.status(400).json({
             success: false,
@@ -8635,6 +8666,13 @@ export default async function handler(req: any, res: any) {
             city: rawCityInput,
           });
         }
+
+        const cityBenchmark = findCityBenchmark(cityEntry.city, cityEntry.country);
+        const benchmarkCapRate = cityBenchmark?.avgCapRate ?? cityEntry.avgCapRate;
+        const benchmarkRentYield = cityBenchmark?.avgRentYield ?? Number((benchmarkCapRate * 1.15).toFixed(1));
+        const benchmarkCurrency = cityBenchmark?.currency ?? cityEntry.currency ?? 'USD';
+        const benchmarkSource = cityBenchmark?.sourceName || BENCHMARK_SOURCE_NAME;
+        const benchmarkDate = cityBenchmark?.sourceDate || BENCHMARK_SOURCE_DATE;
 
         const budget = parseEnglishNumberServer(body.budget ?? body.maxBudget ?? body.priceUSD);
         const minCapRate = parseEnglishNumberServer(body.minCapRate ?? body.min_cap_rate ?? 0);
@@ -8728,7 +8766,7 @@ export default async function handler(req: any, res: any) {
               -1.5,
               Math.min(1.5, capDeltas[idx] + riskNudge + typeAdj + seedBias)
             );
-            const targetCapRate = Number(Math.max(1.5, cityEntry.avgCapRate + boundedDelta).toFixed(2));
+            const targetCapRate = Number(Math.max(1.5, benchmarkCapRate + boundedDelta).toFixed(2));
             const targetAnnualNOI = price * (targetCapRate / 100);
             const rent = Math.max(
               200,
@@ -8767,6 +8805,11 @@ export default async function handler(req: any, res: any) {
               name: dealNamesByType[dtype][idx % dealNamesByType[dtype].length],
               city: cityEntry.city,
               country: cityEntry.country,
+              currency: benchmarkCurrency,
+              benchmarkCapRate,
+              benchmarkRentYield,
+              benchmarkSource,
+              benchmarkDate,
               propertyType: dtype,
               price,
               rent,
@@ -8785,13 +8828,10 @@ export default async function handler(req: any, res: any) {
           })
           .sort((a, b) => b.score - a.score);
 
-        const isFreeLimitedPreview = license.planKey === 'free';
-        const returnedDeals = isFreeLimitedPreview ? deals.slice(0, 2) : deals;
+        const returnedDeals = deals;
         const dealCreatedAt = new Date().toISOString();
         const sourceType = 'GENERATED_SIMULATED_NOT_LIVE_MLS';
-        const dealDisclaimer = isFreeLimitedPreview
-          ? `[GENERATED / SIMULATED — NOT LIVE MLS LISTINGS] Limited Deal Finder Preview (2 of ${deals.length} simulated deals for FREE tier) modeled from ${cityEntry.city} benchmark Cap Rate (${cityEntry.avgCapRate}%). Verify live inventory with a licensed broker.`
-          : `[GENERATED / SIMULATED — NOT LIVE MLS LISTINGS] Modeled deals derived from ${cityEntry.city} benchmark avg cap rate (${cityEntry.avgCapRate}%) for screening illustration. Verify actual listings with a licensed broker.`;
+        const dealDisclaimer = `[GENERATED / SIMULATED — NOT LIVE MLS LISTINGS] 5 ranked simulated deals modeled from ${cityEntry.city} benchmark avg cap rate (${benchmarkCapRate}% | Rent Yield ${benchmarkRentYield}% | ${benchmarkCurrency}) — Source: ${benchmarkSource}, ${benchmarkDate}. Verify actual listings locally before investing.`;
 
         const updatedUser = await recordUserAnalysis(
           userRecord,
@@ -8820,9 +8860,13 @@ export default async function handler(req: any, res: any) {
                 city: cityEntry.city,
                 country: cityEntry.country,
                 countryCode: cityEntry.countryCode,
-                avgCapRate: cityEntry.avgCapRate,
+                currency: benchmarkCurrency,
+                avgCapRate: benchmarkCapRate,
+                avgRentYield: benchmarkRentYield,
+                benchmarkSource,
+                benchmarkDate,
                 sourceType,
-                isLimitedPreview: isFreeLimitedPreview,
+                isLimitedPreview: false,
                 totalAvailableDeals: deals.length,
                 disclaimer: dealDisclaimer,
                 deals: returnedDeals,
@@ -8843,9 +8887,13 @@ export default async function handler(req: any, res: any) {
           city: cityEntry.city,
           country: cityEntry.country,
           countryCode: cityEntry.countryCode,
-          avgCapRate: cityEntry.avgCapRate,
+          currency: benchmarkCurrency,
+          avgCapRate: benchmarkCapRate,
+          avgRentYield: benchmarkRentYield,
+          benchmarkSource,
+          benchmarkDate,
           sourceType,
-          isLimitedPreview: isFreeLimitedPreview,
+          isLimitedPreview: false,
           totalAvailableDeals: deals.length,
           disclaimer: dealDisclaimer,
           deals: returnedDeals,

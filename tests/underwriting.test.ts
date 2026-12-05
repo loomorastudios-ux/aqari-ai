@@ -7211,3 +7211,243 @@ test('68. Prompt 6 Homepage & Gating: 16 requirements (Sidebar Nav, Expiry Lock,
   assert.ok(pricingSrc.includes('openPaddleCreditPackCheckout'));
   assert.equal(pricingSrc.includes('Coming Soon'), false);
 });
+
+test('69. Prompt 7 Analysis page: cleanups, subtle EN/AR footer, 9-city Deal Finder, and plan feature parity across Free/Starter/Pro/Sovereign', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { setAiTestGenerator, clearAiTestCache } = await import('../lib/ai');
+  const { findCityBenchmark } = await import('../lib/marketBenchmarks');
+  const ts = Date.now();
+  const freeEmail = `p7_free_${ts}@example.com`;
+  const starterEmail = `p7_starter_${ts}@example.com`;
+  const proEmail = `p7_pro_${ts}@example.com`;
+  const sovEmail = `p7_sov_${ts}@example.com`;
+
+  await seedTestStoreUser(freeEmail, {
+    email: freeEmail,
+    name: 'P7 Free User',
+    plan: 'free',
+    analyses_total: 3,
+    analyses_left: 3,
+    analyses_used: 0,
+    status: 'active',
+  });
+  await seedTestStoreUser(starterEmail, {
+    email: starterEmail,
+    name: 'P7 Starter User',
+    plan: 'starter',
+    analyses_total: 30,
+    analyses_left: 30,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+  await seedTestStoreUser(proEmail, {
+    email: proEmail,
+    name: 'P7 Pro User',
+    plan: 'pro',
+    analyses_total: 100,
+    analyses_left: 100,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+  await seedTestStoreUser(sovEmail, {
+    email: sovEmail,
+    name: 'P7 Sovereign User',
+    plan: 'enterprise',
+    analyses_total: 300,
+    analyses_left: 300,
+    analyses_used: 0,
+    license_start: Date.now() - 1000,
+    license_end: Date.now() + 30 * 86_400_000,
+    status: 'active',
+  });
+
+  const freeCookie = await createTestSessionCookie(freeEmail, 'P7 Free User');
+  const starterCookie = await createTestSessionCookie(starterEmail, 'P7 Starter User');
+  const proCookie = await createTestSessionCookie(proEmail, 'P7 Pro User');
+  const sovCookie = await createTestSessionCookie(sovEmail, 'P7 Sovereign User');
+
+  t.after(async () => {
+    setAiTestGenerator(null);
+    clearAiTestCache();
+    await deleteTestUsers(freeEmail, starterEmail, proEmail, sovEmail);
+  });
+
+  setAiTestGenerator(async () =>
+    JSON.stringify({
+      summary: 'Compared to city benchmark, asset income profile aligns with current assumptions. Investment analysis from your inputs, not an official valuation.',
+      strengths: ['DSCR coverage above 1.25x'],
+      risks: ['Validate local HOA & tax updates'],
+      recommendation: 'PROCEED',
+      confidence: 'MEDIUM',
+      assumptions: ['User supplied base assumptions'],
+      warnings: [],
+    })
+  );
+
+  // 1. AI Deal Finder works on Free (5 deals) & works for ALL 9 BENCHMARKS cities on paid
+  const freeLondonDf = await invokeApi({
+    action: 'find-deals',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: { city: 'London', budget: 900000, minCapRate: 4, propertyType: 'Apartment', risk: 'Medium' },
+  });
+  assert.equal(freeLondonDf.statusCode, 200);
+  assert.equal(freeLondonDf.data.city, 'London');
+  assert.equal(freeLondonDf.data.deals.length, 5, 'Free Deal Finder should return 5 ranked benchmark deals');
+  assert.equal(freeLondonDf.data.currency, findCityBenchmark('London')!.currency);
+  assert.equal(freeLondonDf.data.avgCapRate, findCityBenchmark('London')!.avgCapRate);
+
+  const proFindAllBenchCities = [
+    'Muscat',
+    'Dubai',
+    'Abu Dhabi',
+    'Riyadh',
+    'Jeddah',
+    'Doha',
+    'Kuwait City',
+    'New York',
+    'London',
+  ];
+  for (const benchCity of proFindAllBenchCities) {
+    const dfRes = await invokeApi({
+      action: 'find-deals',
+      method: 'POST',
+      headers: { cookie: proCookie },
+      body: { city: benchCity, budget: 800000, minCapRate: 4.5, propertyType: 'All', risk: 'Medium' },
+    });
+    assert.equal(dfRes.statusCode, 200, `Deal Finder must succeed for benchmark city ${benchCity}`);
+    assert.equal(dfRes.data.city, benchCity);
+    assert.equal(dfRes.data.deals.length, 5, `${benchCity} must return 5 ranked deals`);
+    const bench = findCityBenchmark(benchCity)!;
+    assert.equal(dfRes.data.avgCapRate, bench.avgCapRate);
+    assert.equal(dfRes.data.avgRentYield, bench.avgRentYield);
+    assert.equal(dfRes.data.currency, bench.currency);
+    assert.ok(String(dfRes.data.disclaimer || '').includes('NOT LIVE MLS'));
+  }
+
+  // 2. Plan capability parity checks (Free vs Starter vs Pro vs Sovereign)
+  const baseDeal = {
+    propertyTitle: 'Dubai Business Bay Tower Unit',
+    country: 'UAE',
+    city: 'Dubai',
+    priceUSD: 600_000,
+    rentUSD: 4_500,
+    downPaymentPct: 30,
+    interestRatePct: 5.0,
+    operatingExpensePct: 16,
+    vacancyRatePct: 5,
+    disableLiveMarket: true,
+  };
+
+  // Free Monte Carlo & Forecast & Excel blocked
+  const freeMc = await invokeApi({
+    action: 'monte-carlo',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: baseDeal,
+  });
+  assert.equal(freeMc.statusCode, 403);
+
+  const freeFc = await invokeApi({
+    action: 'get-forecast',
+    method: 'POST',
+    headers: { cookie: freeCookie },
+    body: { city: 'Dubai', propertyType: 'Apartment', period: '12 months' },
+  });
+  assert.equal(freeFc.statusCode, 403);
+
+  // Starter unlocks Monte Carlo (1000 cycles), Forecast 12M, Sensitivity, Excel, Portfolio
+  const starterMc = await invokeApi({
+    action: 'monte-carlo',
+    method: 'POST',
+    headers: { cookie: starterCookie },
+    body: baseDeal,
+  });
+  assert.equal(starterMc.statusCode, 200);
+  assert.equal(starterMc.data.monteCarlo.cycles, 1000);
+
+  const starterFc = await invokeApi({
+    action: 'get-forecast',
+    method: 'POST',
+    headers: { cookie: starterCookie },
+    body: { city: 'Dubai', propertyType: 'Apartment', period: '12 months' },
+  });
+  assert.equal(starterFc.statusCode, 200);
+
+  const starterDD = await invokeApi({
+    action: 'run-due-diligence',
+    method: 'POST',
+    headers: { cookie: starterCookie },
+    body: { city: 'Dubai', price: 600_000, monthlyRent: 4_500, propertyType: 'Apartment', ownershipType: 'Freehold', buildingAge: 5 },
+  });
+  assert.equal(starterDD.statusCode, 403, 'Due Diligence requires Professional+');
+
+  // Pro unlocks Monte Carlo 5000, Due Diligence, Optimizer, Advisor
+  const proMc = await invokeApi({
+    action: 'monte-carlo',
+    method: 'POST',
+    headers: { cookie: proCookie },
+    body: baseDeal,
+  });
+  assert.equal(proMc.statusCode, 200);
+  assert.equal(proMc.data.monteCarlo.cycles, 5000);
+
+  const proAdv = await invokeApi({
+    action: 'ask-advisor',
+    method: 'POST',
+    headers: { cookie: proCookie },
+    body: { question: 'Muscat vs Dubai yield?', city: 'Dubai', budget: 600_000 },
+  });
+  assert.equal(proAdv.statusCode, 200);
+
+  // Sovereign unlocks 10,000 Monte Carlo cycles
+  const sovMc = await invokeApi({
+    action: 'monte-carlo',
+    method: 'POST',
+    headers: { cookie: sovCookie },
+    body: baseDeal,
+  });
+  assert.equal(sovMc.statusCode, 200);
+  assert.equal(sovMc.data.monteCarlo.cycles, 10000);
+
+  // 3. Static verification of Analysis page UI (TerminalDashboard & feature tabs)
+  const tdSrc = fs.readFileSync(path.resolve('src/components/TerminalDashboard.tsx'), 'utf8');
+  const studioSrc = fs.readFileSync(path.resolve('src/components/features/PropertyStudioTab.tsx'), 'utf8');
+  const fileSrc = fs.readFileSync(path.resolve('src/components/features/AnalyzeFromFileTab.tsx'), 'utf8');
+  const docDdSrc = fs.readFileSync(path.resolve('src/components/features/DocumentDueDiligencePanel.tsx'), 'utf8');
+
+  // Deletions verified
+  assert.equal(tdSrc.includes('<DropdownMenu'), false, 'Top header DropdownMenu must be removed');
+  assert.equal(tdSrc.includes('You locked Launch Price'), false, 'Launch Price banner must be removed from Analysis page');
+
+  // Asset count fixed 7 -> 6
+  assert.ok(tdSrc.includes('6 Prime Global Assets'));
+  assert.equal(tdSrc.includes('7 Prime Global Assets'), false);
+  assert.ok(tdSrc.includes('lg:grid-cols-6'));
+  assert.equal(tdSrc.includes('lg:grid-cols-7'), false);
+
+  // Subtle grey EN + AR disclaimer footer present across result views & references Terms
+  assert.ok(tdSrc.includes('Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in'));
+  assert.ok(tdSrc.includes('تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.'));
+  assert.ok(fileSrc.includes('Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in'));
+  assert.ok(docDdSrc.includes('Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in'));
+
+  // Deal Finder copy & 9 Benchmark Cities wording
+  assert.ok(tdSrc.includes('Benchmark Cities'));
+  assert.ok(tdSrc.includes('Pieces Remaining:'));
+  assert.ok(tdSrc.includes('FIND DEALS (-1 Piece)'));
+  assert.equal(tdSrc.includes('2 SAMPLE DEALS'), false);
+  assert.equal(tdSrc.includes('Free tier returns 2 preview deals'), false);
+
+  // Plan locks explicit copy
+  assert.ok(tdSrc.includes('Upgrade to Starter to unlock'));
+  assert.ok(tdSrc.includes('Upgrade to Professional to unlock'));
+  assert.ok(tdSrc.includes('Upgrade to Sovereign to unlock'));
+  assert.ok(studioSrc.includes('Upgrade to Professional to unlock'));
+});
+

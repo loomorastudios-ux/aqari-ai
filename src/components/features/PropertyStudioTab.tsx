@@ -11,6 +11,7 @@ import {
   Phone,
   Mail,
   User as UserIcon,
+  Lock,
 } from 'lucide-react';
 import {
   BarChart,
@@ -376,11 +377,12 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
                 }
                 setDocType('memorandum');
               }}
-              className={`px-3 py-2 rounded-lg font-bold cursor-pointer transition ${
+              className={`px-3 py-2 rounded-lg font-bold cursor-pointer transition flex items-center gap-1.5 ${
                 docType === 'memorandum' ? 'bg-[#D4AF37] text-black' : 'text-zinc-300 hover:text-white'
               }`}
             >
-              {canMemorandumPdf ? 'Investment Memorandum PDF' : 'Investment Memo PDF (PRO+)'}
+              {!canMemorandumPdf && <Lock className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />}
+              <span>{canMemorandumPdf ? 'Investment Memorandum PDF' : 'Investment Memo PDF — Upgrade to Professional to unlock'}</span>
             </button>
           </div>
         </div>
@@ -732,13 +734,19 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
             onClick={() => handleDownloadPdf('memorandum')}
             className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-200 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
           >
-            {exportingType === 'memorandum' ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+            {exportingType === 'memorandum' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : !canMemorandumPdf ? (
+              <Lock className="w-4 h-4 text-[#D4AF37]" />
+            ) : (
+              <FileText className="w-4 h-4" />
+            )}
             <span>
               {exportingType === 'memorandum'
                 ? 'Exporting...'
                 : canMemorandumPdf
                 ? 'Export Investment Memo PDF (-1 CR)'
-                : 'Investment Memo PDF (PRO+)'}
+                : 'Investment Memo PDF — Upgrade to Professional to unlock'}
             </span>
           </button>
         </div>

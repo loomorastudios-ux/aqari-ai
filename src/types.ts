@@ -412,7 +412,13 @@ export interface LastResultsData {
     city: string;
     country: string;
     countryCode?: string;
+    currency?: string;
     avgCapRate?: number;
+    avgRentYield?: number;
+    benchmarkCapRate?: number;
+    benchmarkRentYield?: number;
+    benchmarkSource?: string;
+    benchmarkDate?: string;
     sourceType?: string;
     disclaimer?: string;
     deals: DealFinderDeal[];
@@ -569,6 +575,11 @@ export interface DealFinderDeal {
   name: string;
   city: string;
   country: string;
+  currency?: string;
+  benchmarkCapRate?: number;
+  benchmarkRentYield?: number;
+  benchmarkSource?: string;
+  benchmarkDate?: string;
   propertyType: 'Apartment' | 'Villa' | 'Commercial' | string;
   price: number;
   rent: number;

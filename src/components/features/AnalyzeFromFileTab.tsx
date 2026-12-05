@@ -45,6 +45,7 @@ interface AnalyzeFromFileTabProps {
   onClearPersisted: () => void;
   onSaveToPortfolio: (report: FileAnalysisReport) => Promise<void>;
   onOpenRenewal: () => void;
+  onOpenLegal?: (slug: 'terms' | 'privacy' | 'refund' | 'disclaimer') => void;
 }
 
 function ProvenanceBadge({ tag }: { tag?: FieldProvenanceTag }) {
@@ -82,6 +83,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
   onClearPersisted,
   onSaveToPortfolio,
   onOpenRenewal,
+  onOpenLegal,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<{
@@ -1002,6 +1004,27 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
             </button>
 
             {saveSuccess && <span className="text-xs font-mono text-emerald-300">{saveSuccess}</span>}
+          </div>
+
+          <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
+            <div>
+              Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+              {onOpenLegal ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('terms')}
+                  className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                >
+                  Terms
+                </button>
+              ) : (
+                'Terms'
+              )}
+              .
+            </div>
+            <div dir="rtl">
+              تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
+            </div>
           </div>
         </div>
       )}

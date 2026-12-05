@@ -139,14 +139,6 @@ import {
   DialogDescription,
   DialogFooter,
 } from './ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-} from './ui/dropdown-menu';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './ui/tabs';
 import {
   TooltipProvider,
@@ -359,6 +351,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [dfDeals, setDfDeals] = useState<DealFinderDeal[]>([]);
   const [dfDisclaimer, setDfDisclaimer] = useState<string | null>(null);
   const [dfResultsCity, setDfResultsCity] = useState<string>('');
+  const [dfBenchmarkMeta, setDfBenchmarkMeta] = useState<{
+    capRate?: number;
+    rentYield?: number;
+    currency?: string;
+    source?: string;
+    date?: string;
+  } | null>(null);
   const [dfCreatedAt, setDfCreatedAt] = useState<string | null>(null);
   const [savingDealId, setSavingDealId] = useState<string | null>(null);
 
@@ -1487,6 +1486,25 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         }
         setDfDeals(lr.deal_finder.deals);
         setDfResultsCity(lr.deal_finder.city || inp?.city || '');
+        const hydratedCap =
+          typeof lr.deal_finder.benchmarkCapRate === 'number'
+            ? lr.deal_finder.benchmarkCapRate
+            : lr.deal_finder.avgCapRate;
+        const hydratedYield =
+          typeof lr.deal_finder.benchmarkRentYield === 'number'
+            ? lr.deal_finder.benchmarkRentYield
+            : lr.deal_finder.avgRentYield;
+        setDfBenchmarkMeta(
+          typeof hydratedCap === 'number'
+            ? {
+                capRate: hydratedCap,
+                rentYield: hydratedYield,
+                currency: lr.deal_finder.currency,
+                source: lr.deal_finder.benchmarkSource,
+                date: lr.deal_finder.benchmarkDate,
+              }
+            : null
+        );
         setDfDisclaimer(
           lr.deal_finder.disclaimer ||
             `AI Deal Finder - Simulated deals based on market avg for ${lr.deal_finder.city} - For illustration, verify with local agent`
@@ -1725,18 +1743,60 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
   };
 
+  const benchmarkCityChoices = useMemo(
+    () =>
+      BENCHMARKS.map((b) => {
+        const entry = findCityEntry(b.city);
+        const fallbackEntry: CityEntry = entry || {
+          city_id: b.city.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+          city: b.city,
+          country: b.country,
+          countryCode: b.country.slice(0, 2).toUpperCase(),
+          currency: b.currency,
+          avgCapRate: b.avgCapRate,
+          taxRate: 0,
+          visaNote: '',
+        };
+        return {
+          benchmark: b,
+          entry: fallbackEntry,
+        };
+      }),
+    []
+  );
+
+  const resolveDealFinderBenchmarkCity = (rawInput: string) => {
+    const cleaned = String(rawInput || '').trim();
+    if (!cleaned) return null;
+    const lower = cleaned.toLowerCase();
+    const strippedParen = cleaned.replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+    const beforeComma = cleaned.split(',')[0].trim().toLowerCase();
+    return (
+      benchmarkCityChoices.find(
+        ({ benchmark, entry }) =>
+          benchmark.city.toLowerCase() === lower ||
+          benchmark.city.toLowerCase() === strippedParen ||
+          benchmark.city.toLowerCase() === beforeComma ||
+          formatCityOptionLabel(entry).toLowerCase() === lower
+      ) || null
+    );
+  };
+
   const dfCityOptions = useMemo(() => {
     const q = dfCityComboInput.trim();
-    const matched = resolveCityFromInput(q);
-    if (matched && q === formatCityOptionLabel(matched)) {
-      return searchCities(matched.city, 25);
+    const matched = resolveDealFinderBenchmarkCity(q);
+    if (!q || (matched && q.toLowerCase() === formatCityOptionLabel(matched.entry).toLowerCase())) {
+      return benchmarkCityChoices;
     }
-    if (q.length >= 1) {
-      return searchCities(q, 25);
-    }
-    const defaults = ['Muscat', 'Dubai', 'Riyadh', 'London', 'New York', 'Singapore', 'Miami', 'Doha', 'Abu Dhabi', 'Cairo'];
-    return defaults.map((n) => findCityEntry(n)).filter((c): c is CityEntry => Boolean(c));
-  }, [dfCityComboInput]);
+    const lower = q.toLowerCase();
+    return benchmarkCityChoices.filter(
+      ({ benchmark, entry }) =>
+        benchmark.city.toLowerCase().includes(lower) ||
+        benchmark.country.toLowerCase().includes(lower) ||
+        benchmark.currency.toLowerCase().includes(lower) ||
+        formatCityOptionLabel(entry).toLowerCase().includes(lower)
+    );
+  }, [dfCityComboInput, benchmarkCityChoices]);
 
   const handleFindDeals = async () => {
     if (isAccountLocked) {
@@ -1746,21 +1806,25 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       return;
     }
     if (!canDealFinder) {
-      setDfError('AI Deal Finder available in PROFESSIONAL / SOVEREIGN - Upgrade');
-      showToast('AI Deal Finder available in PROFESSIONAL / SOVEREIGN - Upgrade');
+      setDfError('Upgrade to Starter to unlock AI Deal Finder.');
+      showToast('Upgrade to Starter to unlock AI Deal Finder.');
       onOpenRenewal();
       return;
     }
     if (!isCreditsLoaded || analysesRemaining <= 0) {
-      setDfError('No analyses left. Renew / Upgrade.');
-      showToast('No analyses left. Renew / Upgrade.');
+      setDfError('No Pieces remaining. Renew / Upgrade.');
+      showToast('No Pieces remaining. Renew / Upgrade.');
       onOpenRenewal();
       return;
     }
-    const cityEntry = resolveCityFromInput(dfCityComboInput);
-    if (!cityEntry) {
-      setDfError('City not found, please select from list');
-      showToast('City not found, please select from list');
+    const matchedBenchmark = resolveDealFinderBenchmarkCity(dfCityComboInput);
+    const cityEntry = matchedBenchmark?.entry || resolveCityFromInput(dfCityComboInput);
+    const resolvedBench =
+      matchedBenchmark?.benchmark ||
+      (cityEntry ? BENCHMARKS.find((b) => b.city.toLowerCase() === cityEntry.city.toLowerCase()) : undefined);
+    if (!cityEntry || !resolvedBench) {
+      setDfError(`Select one of the ${BENCHMARKS.length} Benchmark Cities (Muscat, Dubai, Abu Dhabi, Riyadh, Jeddah, Doha, Kuwait City, New York, London).`);
+      showToast('Please select a Benchmark City from the list.');
       return;
     }
     if (!Number.isFinite(dfBudgetUSD) || dfBudgetUSD <= 0 || !Number.isFinite(dfMinCapPct) || dfMinCapPct <= 0) {
@@ -1779,7 +1843,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           email: user.email,
           login_email: user.email,
           name: user.name,
-          city: cityEntry.city,
+          city: resolvedBench.city,
           city_id: cityEntry.city_id,
           budget: dfBudgetUSD,
           minCapRate: dfMinCapPct,
@@ -1790,7 +1854,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       const data = await res.json().catch(() => ({}));
       if (res.status === 403) {
         applyServerLockFromResponse(data);
-        setDfError(data?.error || 'AI Deal Finder available in PROFESSIONAL / SOVEREIGN - Upgrade');
+        setDfError(data?.error || 'Upgrade to continue using AI Deal Finder.');
         showToast(data?.error || 'Upgrade required');
         onOpenRenewal();
         return;
@@ -1804,7 +1868,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       const nextTotal = Number(data.analyses_total ?? user.analysesTotal ?? license.analysesLimit);
       const createdAtVal = String(data.created_at || data.last_results?.deal_finder?.created_at || new Date().toISOString());
       const dealsArr = Array.isArray(data.deals) ? data.deals : [];
-      const resCity = String(data.city || cityEntry.city);
+      const resCity = String(data.city || resolvedBench.city);
       lastHydratedSigRef.current.deal_finder = `${createdAtVal}|${resCity}|${dealsArr.length}`;
       onUpdateUser({
         ...user,
@@ -1820,12 +1884,29 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
       setDfDeals(dealsArr);
       setDfResultsCity(resCity);
+      setDfBenchmarkMeta({
+        capRate:
+          typeof data.benchmarkCapRate === 'number'
+            ? data.benchmarkCapRate
+            : typeof data.avgCapRate === 'number'
+            ? data.avgCapRate
+            : resolvedBench.avgCapRate,
+        rentYield:
+          typeof data.benchmarkRentYield === 'number'
+            ? data.benchmarkRentYield
+            : typeof data.avgRentYield === 'number'
+            ? data.avgRentYield
+            : resolvedBench.avgRentYield,
+        currency: data.currency || resolvedBench.currency,
+        source: data.benchmarkSource || resolvedBench.sourceName,
+        date: data.benchmarkDate || resolvedBench.sourceDate,
+      });
       setDfCreatedAt(createdAtVal);
       setDfDisclaimer(
         data.disclaimer ||
           `AI Deal Finder - Simulated deals based on market avg for ${resCity} - For illustration, verify with local agent`
       );
-      showToast(`Found ${dealsArr.length || 5} simulated deals in ${resCity} (-1 credit, ${nextLeft} left).`);
+      showToast(`Found ${dealsArr.length || 5} simulated deals in ${resCity} (-1 Piece, ${nextLeft} left).`);
     } catch {
       setDfError('Network error connecting to AI Deal Finder.');
     } finally {
@@ -4599,52 +4680,6 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
             <span>🇺🇸</span>
             <span className="font-semibold">USD</span>
           </div>
-
-          {/* Radix DropdownMenu Quick Actions */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/10 text-xs font-mono text-zinc-200 cursor-pointer transition min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-0 shrink-0"
-                aria-label="Terminal quick menu"
-              >
-                <span className="hidden sm:inline truncate max-w-[110px]">{user.name || user.email.split('@')[0]}</span>
-                <ChevronDown className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#D4AF37]" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>{license.displayName} • {analysesLeftStr}</DropdownMenuLabel>
-              <DropdownMenuItem onSelect={() => setActiveTab('dashboard')}>
-                <BarChart3 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span>Overview Dashboard</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setActiveTab('analyze')}>
-                <Calculator className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Underwriting Workbench</span>
-              </DropdownMenuItem>
-              {hasRunAnalysis && runResult && (
-                <DropdownMenuItem
-                  onSelect={() => handleOpenMobilePdfScreen(runResult.inputs.propertyTitle || propertyName)}
-                >
-                  <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Open Mobile PDF Screen</span>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem onSelect={() => setActiveTab('settings')}>
-                <Settings className="w-3.5 h-3.5 text-zinc-300" />
-                <span>Settings &amp; API Key</span>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={onOpenRenewal}>
-                <Crown className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span>Upgrade / Buy Credits</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => onSignOut(false)} className="text-rose-300 focus:text-rose-200">
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
         </div>
 
       </header>
@@ -4940,6 +4975,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     <Briefcase className="w-4 h-4" />
                     <span>Portfolio</span>
                   </span>
+                  {!canPortfolioAgg && (
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'portfolio' ? 'text-black' : 'text-[#D4AF37]'}`} />
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
@@ -5015,19 +5053,6 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
         {/* Main Content Area */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-8 space-y-8">
-          {license.planKey !== 'free' && !isExpired && user.lockedLaunchPrice && (
-            <div className="max-w-6xl mx-auto p-3.5 rounded-2xl bg-gradient-to-r from-[#D4AF37]/15 via-emerald-500/10 to-[#D4AF37]/15 border border-[#D4AF37]/40 text-xs font-mono text-amber-200 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Flame className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                <span>
-                  You locked Launch Price <strong className="text-white">{user.lockedLaunchPrice}$</strong> - Your next renewal will be at same launch price if you renew before expiry
-                </span>
-              </div>
-              <span className="text-[10px] text-emerald-300 font-bold shrink-0">
-                {daysLeft}d left
-              </span>
-            </div>
-          )}
           
           {/* TAB 1: ANALYZE NEW PROPERTY */}
           {activeTab === 'analyze' && (
@@ -5083,7 +5108,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               <div className="glass-panel p-5 sm:p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm font-mono text-zinc-300">
                   <span>Quick Load Sovereign Reference Listing:</span>
-                  <span className="text-[#D4AF37] font-bold">7 Prime Global Assets</span>
+                  <span className="text-[#D4AF37] font-bold">6 Prime Global Assets</span>
                 </div>
 
                 {/* Searchable City Shortcut Button */}
@@ -5102,8 +5127,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-                  {PROPERTY_LISTINGS.map((p) => {
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  {PROPERTY_LISTINGS.slice(0, 6).map((p) => {
                     const isSelected = selectedPresetId === p.id;
                     return (
                       <button
@@ -6435,9 +6460,6 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                                   {cityCmp.city}, {cityCmp.country} &bull; Avg Cap Rate: {cityCmp.avgCapRate.toFixed(1)}% &bull; Avg Rent Yield: {cityCmp.avgRentYield.toFixed(1)}% &bull; Source: {cityCmp.sourceName} &bull; Date: {cityCmp.sourceDate}
                                 </div>
                               )}
-                              <div className="text-[10px] text-amber-200/90 border-t border-white/[0.08] pt-1.5">
-                                {disclaimerText}
-                              </div>
                             </div>
                           );
                         })()}
@@ -6532,11 +6554,6 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               </div>
                             </div>
                             <p className="text-zinc-200 leading-relaxed">{runResult.aiAnalysis.summary}</p>
-                            {runResult.disclaimer?.valuation && !runResult.aiAnalysis.summary.includes(VALUATION_DISCLAIMER) && (
-                              <div className="text-[10px] text-amber-200/90 border-t border-white/[0.06] pt-1.5">
-                                {runResult.disclaimer.valuation}
-                              </div>
-                            )}
                             {runResult.aiError && (
                               <div className="text-amber-300 text-[10px]">
                                 Note: {runResult.aiError} (showing calculated metrics &amp; safe fallback)
@@ -6566,17 +6583,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           </div>
                         )}
 
-                        <div className="p-3 rounded-xl bg-amber-500/[0.08] border border-amber-500/25 text-[10px] font-mono text-amber-200 space-y-1 leading-relaxed">
+                        <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
                           <div>
-                            {runResult.disclaimer?.valuation || VALUATION_DISCLAIMER}
+                            Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+                            {onOpenLegal ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenLegal('terms')}
+                                className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                              >
+                                Terms
+                              </button>
+                            ) : (
+                              'Terms'
+                            )}
+                            .
                           </div>
-                          <div>
-                            {runResult.disclaimer?.en ||
-                              'This is an AI-assisted estimate, not financial advice. Verify prices, rents, laws with local sources before investing.'}
-                          </div>
-                          <div dir="rtl" className="text-amber-100">
-                            {runResult.disclaimer?.ar ||
-                              'هذا تقدير مدعوم بالذكاء الاصطناعي وليس نصيحة مالية. تحقق من الأسعار والإيجارات والقوانين من المصادر المحلية قبل الاستثمار.'}
+                          <div dir="rtl">
+                            تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
                           </div>
                         </div>
                       </div>
@@ -6626,13 +6650,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  showToast('Excel export unlocked in STARTER or higher - Upgrade');
+                                  showToast('Upgrade to Starter to unlock Excel export.');
                                   onOpenRenewal();
                                 }}
                                 className="w-full py-2.5 px-4 rounded-xl text-xs font-mono font-semibold bg-white/[0.03] text-amber-300 border border-amber-500/30 hover:border-amber-400/60 transition flex items-center justify-center gap-2 cursor-pointer"
                               >
                                 <Lock className="w-3.5 h-3.5 text-amber-400" />
-                                <span>EXPORT EXCEL (.CSV) — Upgrade to remove watermark &amp; unlock</span>
+                                <span>EXPORT EXCEL (.CSV) — Upgrade to Starter to unlock</span>
                               </button>
                             )}
                             <Button
@@ -6649,13 +6673,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              showToast('PDF Export upgrade required');
+                              showToast('Upgrade to Starter to unlock PDF export.');
                               onOpenRenewal();
                             }}
                             className="w-full py-2.5 px-4 rounded-xl text-xs font-mono font-semibold bg-white/[0.03] text-amber-300 border border-amber-500/30 hover:border-amber-400/60 transition flex items-center justify-center gap-2 cursor-pointer"
                           >
                             <Lock className="w-3.5 h-3.5 text-amber-400" />
-                            <span>PDF Export - Upgrade Plan</span>
+                            <span>PDF Export — Upgrade to Starter to unlock</span>
                           </button>
                         )}
                       </div>
@@ -6714,7 +6738,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="flex items-start gap-3">
                         <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                         <div className="text-xs font-mono text-zinc-300 space-y-1">
-                          <div className="font-bold text-white">Available in STARTER - Upgrade</div>
+                          <div className="font-bold text-white">Upgrade to Starter to unlock</div>
                           <div className="text-zinc-400">
                             Unlock -10% / Base / +10% rent &amp; yield sensitivity matrix modeling, Excel export, and full multi-page PDF without watermark.
                           </div>
@@ -6800,7 +6824,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="flex items-start gap-3">
                         <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                         <div className="text-xs font-mono text-zinc-300 space-y-1">
-                          <div className="font-bold text-white">Available in STARTER - Upgrade</div>
+                          <div className="font-bold text-white">Upgrade to Starter to unlock</div>
                           <div className="text-zinc-400">
                             Unlock transfer tax, capital gains rules, and Golden Visa thresholds across 7 global jurisdictions.
                           </div>
@@ -6891,9 +6915,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="flex items-start gap-3">
                         <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                         <div className="text-xs font-mono text-zinc-300 space-y-1">
-                          <div className="font-bold text-white">Available in STARTER+ - Upgrade</div>
+                          <div className="font-bold text-white">Upgrade to Starter to unlock</div>
                           <div className="text-zinc-400">
-                            Simulate 1,000 (Starter/Pro) to 10,000 (Sovereign) stochastic cycles with IRR P10/P50/P90 &amp; combined rate/rent/vacancy stress.
+                            Simulate 1,000 (Starter), 5,000 (Professional), or 10,000 (Sovereign) stochastic cycles with IRR P10/P50/P90 &amp; combined rate/rent/vacancy stress.
                           </div>
                         </div>
                       </div>
@@ -7030,7 +7054,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <span>Multi-Asset Portfolio Aggregation</span>
                     </div>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.05] text-zinc-300">
-                      PROFESSIONAL+
+                      STARTER+
                     </span>
                   </div>
                   {!canPortfolioAgg ? (
@@ -7038,7 +7062,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="flex items-start gap-3">
                         <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                         <div className="text-xs font-mono text-zinc-300 space-y-1">
-                          <div className="font-bold text-white">Available in PROFESSIONAL - Upgrade</div>
+                          <div className="font-bold text-white">Upgrade to Starter to unlock</div>
                           <div className="text-zinc-400">
                             Aggregate AUM, weighted Cap Rate, weighted IRR, and institutional PDF memorandums across saved assets.
                           </div>
@@ -7097,7 +7121,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     <div className="flex items-start gap-3">
                       <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs font-mono text-zinc-300 space-y-1">
-                        <div className="font-bold text-white">Available in SOVEREIGN - Upgrade</div>
+                        <div className="font-bold text-white">Upgrade to Professional to unlock REST API (Upgrade to Sovereign for Analyst Desk)</div>
                         <div className="text-zinc-400">
                           Unlock Full REST API Credentials, 1-on-1 Dedicated Analyst Desk messaging, and White-glove Custom Underwriting intake.
                         </div>
@@ -7108,7 +7132,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       onClick={onOpenRenewal}
                       className="px-5 py-2.5 rounded-xl bg-[#D4AF37] text-black font-bold text-xs font-mono shrink-0 cursor-pointer"
                     >
-                      Upgrade to SOVEREIGN
+                      Upgrade Plan
                     </button>
                   </div>
                 ) : (
@@ -7181,6 +7205,26 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       )}
                     </div>
 
+                    {/* 1-on-1 Dedicated Analyst Desk - Ask Analyst (SOVEREIGN+) */}
+                    {!canAnalystDesk ? (
+                      <div className="p-4 rounded-xl bg-black/50 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-start gap-2.5 text-xs font-mono text-zinc-300">
+                          <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <div>
+                            <div className="font-bold text-white">1-on-1 Dedicated Analyst Desk — Upgrade to Sovereign to unlock</div>
+                            <div className="text-zinc-400 text-[11px]">Direct async deal review thread + custom underwriting intake included in Sovereign.</div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onOpenRenewal}
+                          className="px-4 py-2 rounded-xl bg-[#D4AF37] text-black font-bold text-xs font-mono shrink-0 cursor-pointer"
+                        >
+                          Upgrade to Sovereign
+                        </button>
+                      </div>
+                    ) : (
+                    <>
                     {/* 1-on-1 Dedicated Analyst Desk - Ask Analyst (Async Chat Thread) */}
                     <div className="p-4 rounded-xl bg-white/[0.02] border border-[#D4AF37]/30 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -7520,6 +7564,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         </div>
                       )}
                     </div>
+                    </>
+                    )}
                   </div>
                 )}
               </div>
@@ -7527,38 +7573,23 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
             </div>
           )}
 
-          {/* TAB 1B: AI DEAL FINDER (PROFESSIONAL / SOVEREIGN ONLY) */}
+          {/* TAB 1B: AI DEAL FINDER */}
           {activeTab === 'dealfinder' && (
             <div className="space-y-6 max-w-6xl mx-auto">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
                 <div>
                   <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-300 mb-2">
                     <Radar className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span>GENERATED / SIMULATED SCREENING — NOT LIVE MLS • {license.planKey === 'free' ? '2 SAMPLE DEALS' : '5 MODELED DEALS'}</span>
+                    <span>GENERATED / SIMULATED SCREENING — NOT LIVE MLS • 5 MODELED DEALS</span>
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
                     AI Deal Finder <span className="text-xs font-mono text-amber-300 font-normal ml-2">[Simulated]</span>
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Credits Remaining: <strong className="text-[#D4AF37]">{analysesLeftStr}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
                 </div>
               </div>
-
-              {license.planKey === 'free' && (
-                <div className="p-4 rounded-2xl bg-amber-950/30 border border-[#D4AF37]/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                  <div className="text-xs font-mono text-zinc-200">
-                    <strong className="text-[#D4AF37]">FREE Tier Preview:</strong> Deal Finder returns up to 2 sample ranked deals. Upgrade to STARTER ({starterPriceStr}) or PROFESSIONAL ({proPriceStr}) for full 5-deal scans.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenRenewal}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] text-black font-bold text-xs font-mono uppercase cursor-pointer shrink-0"
-                  >
-                    Upgrade Plan
-                  </button>
-                </div>
-              )}
 
               {!canDealFinder && (
                 <div className="p-5 rounded-2xl bg-amber-950/35 border border-[#D4AF37]/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -7566,7 +7597,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     <Lock className="w-5 h-5 text-[#D4AF37] shrink-0 mt-0.5" />
                     <div className="space-y-1">
                       <div className="text-sm font-mono font-bold text-[#D4AF37]">
-                        {lockBannerMessage}
+                        {isAccountLocked ? lockBannerMessage : 'Upgrade to Starter to unlock AI Deal Finder'}
                       </div>
                     </div>
                   </div>
@@ -7614,10 +7645,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* Target City (750+ Searchable Combobox) */}
+                  {/* Target City (9 Benchmark Cities) */}
                   <div className="space-y-1.5 relative">
                     <label htmlFor="df-city" className="text-xs font-mono text-zinc-300 block">
-                      Target City ({CITIES.length}+ Cities)
+                      Target City ({BENCHMARKS.length} Benchmark Cities)
                     </label>
                     <input
                       id="df-city"
@@ -7633,37 +7664,37 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         setDfCityComboInput(e.target.value);
                         setDfCityOpen(true);
                       }}
-                      placeholder="Type 1+ letter (e.g. M -> Muscat, Madrid...)"
+                      placeholder="Select 1 of 9 Benchmark Cities..."
                       style={EN_INPUT_STYLE}
                       className="w-full px-3 py-2.5 rounded-xl bg-black/50 border border-white/15 focus:border-[#D4AF37] text-white font-mono text-sm outline-none disabled:cursor-not-allowed"
                     />
                     {dfCityOpen && canDealFinder && (
-                      <div className="absolute z-40 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-xl bg-zinc-950 border border-[#D4AF37]/40 shadow-2xl">
+                      <div className="absolute z-40 left-0 right-0 mt-1 max-h-60 overflow-y-auto rounded-xl bg-zinc-950 border border-[#D4AF37]/40 shadow-2xl">
                         {dfCityOptions.length === 0 ? (
                           <div className="px-3 py-2 text-xs font-mono text-rose-300">
-                            City not found, please select from list
+                            Select from the {BENCHMARKS.length} Benchmark Cities
                           </div>
                         ) : (
-                          dfCityOptions.map((c) => (
+                          dfCityOptions.map(({ benchmark, entry }) => (
                             <button
-                              key={`${c.city}-${c.countryCode}`}
+                              key={`${benchmark.city}-${entry.countryCode}`}
                               type="button"
                               onMouseDown={() => {
-                                setDfCityComboInput(formatCityOptionLabel(c));
+                                setDfCityComboInput(formatCityOptionLabel(entry));
                                 setDfCityOpen(false);
                               }}
-                              className="w-full text-left px-3 py-2 text-xs font-mono text-zinc-200 hover:bg-[#D4AF37] hover:text-black transition cursor-pointer flex items-center justify-between"
+                              className="w-full text-left px-3 py-2 text-xs font-mono text-zinc-200 hover:bg-[#D4AF37] hover:text-black transition cursor-pointer flex items-center justify-between gap-2"
                             >
-                              <span>{formatCityOptionLabel(c)}</span>
-                              <span className="text-[10px] opacity-75">{c.avgCapRate}% Cap &bull; {c.currency}</span>
+                              <span>{formatCityOptionLabel(entry)}</span>
+                              <span className="text-[10px] opacity-75 shrink-0">{benchmark.avgCapRate}% Cap &bull; {benchmark.currency}</span>
                             </button>
                           ))
                         )}
                       </div>
                     )}
-                    {dfCityComboInput.trim() && !resolveCityFromInput(dfCityComboInput) && !dfCityOpen && (
+                    {dfCityComboInput.trim() && !resolveDealFinderBenchmarkCity(dfCityComboInput) && !dfCityOpen && (
                       <div className="text-[10px] font-mono text-rose-400 mt-1">
-                        City not found, please select from list
+                        Select 1 of the {BENCHMARKS.length} Benchmark Cities
                       </div>
                     )}
                   </div>
@@ -7782,7 +7813,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     {!canDealFinder ? (
                       <>
                         <Lock className="w-4 h-4" />
-                        <span>Find Deals (-1 CREDIT)</span>
+                        <span>FIND DEALS (-1 Piece)</span>
                       </>
                     ) : isFindingDeals ? (
                       <>
@@ -7794,20 +7825,18 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     ) : analysesRemaining <= 0 ? (
                       <>
                         <Lock className="w-4 h-4 text-rose-400" />
-                        <span>No credits left</span>
+                        <span>0 Pieces Remaining</span>
                       </>
                     ) : (
                       <>
                         <Radar className="w-4 h-4" />
-                        <span>Find Deals (-1 CREDIT)</span>
+                        <span>FIND DEALS (-1 Piece)</span>
                       </>
                     )}
                   </motion.button>
 
                   <span className="text-[11px] font-mono text-zinc-400">
-                    {license.planKey === 'free'
-                      ? 'Free tier returns 2 preview deals (STARTER+ returns 5 ranked deals)'
-                      : 'Returns 5 ranked deals sorted by institutional score (0-100)'}
+                    Returns 5 ranked benchmark-calibrated deals across {BENCHMARKS.length} Benchmark Cities (sorted by score 0-100)
                   </span>
                 </div>
               </div>
@@ -7823,9 +7852,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <h3 className="text-sm font-mono font-bold uppercase text-white mt-0.5 flex flex-wrap items-center gap-2">
                         <span>Ranked Simulated Deals • {dfResultsCity}</span>
                         <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300">
-                          GENERATED / NOT LIVE MLS
+                          GENERATED / SIMULATED SCREENING — NOT LIVE MLS
                         </span>
                       </h3>
+                      {dfBenchmarkMeta?.capRate !== undefined && (
+                        <div className="text-[11px] font-mono text-zinc-400 mt-1">
+                          City Benchmark: {dfBenchmarkMeta.capRate}% Avg Cap • {dfBenchmarkMeta.rentYield}% Avg Yield • {dfBenchmarkMeta.currency || 'USD'} ({dfBenchmarkMeta.source || 'AQARI Benchmark'}, {dfBenchmarkMeta.date || 'Nov 2026'})
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-mono text-emerald-400">
@@ -8007,30 +8041,46 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </Table>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-200">
-                    {dfDisclaimer ||
-                      `AI Deal Finder - Simulated deals based on market avg for ${dfResultsCity} - For illustration, verify with local agent`}
+                  <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
+                    <div>
+                      Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+                      {onOpenLegal ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLegal('terms')}
+                          className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                        >
+                          Terms
+                        </button>
+                      ) : (
+                        'Terms'
+                      )}
+                      .
+                    </div>
+                    <div dir="rtl">
+                      تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
+                    </div>
                   </div>
                 </FadeInCard>
               )}
             </div>
           )}
 
-          {/* TAB 1C: AI MARKET FORECAST (PROFESSIONAL / SOVEREIGN ONLY) */}
+          {/* TAB 1C: AI MARKET FORECAST (STARTER 12M • PRO / SOVEREIGN 3Y & 5Y) */}
           {activeTab === 'forecast' && (
             <div className="space-y-6 max-w-6xl mx-auto">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
                 <div>
                   <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/20 text-xs font-mono text-[#D4AF37] mb-2">
                     <TrendingUp className="w-3.5 h-3.5" />
-                    <span>AI MARKET FORECAST • PROFESSIONAL / SOVEREIGN</span>
+                    <span>AI MARKET FORECAST • STARTER (12M) / PRO+ (3Y, 5Y)</span>
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
                     AI Market Forecast
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Credits Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 analyses left' : analysesLeftStr}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
                 </div>
               </div>
 
@@ -8042,12 +8092,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="text-sm font-mono font-bold text-[#D4AF37]">
                         {isAccountLocked
                           ? lockBannerMessage
-                          : 'AI Market Forecast available in PROFESSIONAL / SOVEREIGN - Upgrade'}
+                          : 'Upgrade to Starter to unlock AI Market Forecast'}
                       </div>
                       <div className="text-xs font-mono text-zinc-300">
                         {isAccountLocked
                           ? 'Upgrade or renew your subscription to unlock city-level Cap Rate, Rent Growth, and Property Appreciation forecasts.'
-                          : 'FREE and STARTER accounts cannot run market forecasts. Upgrade to unlock 12M, 3Y, and 5Y projections.'}
+                          : 'Upgrade to Starter to unlock 12M projections, or Professional for 3Y and 5Y trajectories.'}
                       </div>
                     </div>
                   </div>
@@ -8424,9 +8474,25 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </button>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-200">
-                    {fcResult.disclaimer ||
-                      `Forecast based on market averages for ${fcResult.city} - Not financial advice, verify with local agent`}
+                  <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
+                    <div>
+                      Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+                      {onOpenLegal ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLegal('terms')}
+                          className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                        >
+                          Terms
+                        </button>
+                      ) : (
+                        'Terms'
+                      )}
+                      .
+                    </div>
+                    <div dir="rtl">
+                      تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
+                    </div>
                   </div>
                 </FadeInCard>
               )}
@@ -8447,7 +8513,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Credits Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 analyses left' : analysesLeftStr}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
                 </div>
               </div>
 
@@ -8459,12 +8525,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="text-sm font-mono font-bold text-[#D4AF37]">
                         {isAccountLocked
                           ? lockBannerMessage
-                          : 'AI Due Diligence available in PROFESSIONAL / SOVEREIGN - Upgrade'}
+                          : 'Upgrade to Professional to unlock AI Due Diligence'}
                       </div>
                       <div className="text-xs font-mono text-zinc-300">
                         {isAccountLocked
                           ? 'Upgrade or renew your subscription to unlock automated Legal, Financial, and Market risk audits.'
-                          : 'FREE and STARTER accounts cannot run Due Diligence. Upgrade to audit title, cap rate spreads, and building age risks.'}
+                          : 'Upgrade to Professional to audit title, cap rate spreads, and building age risks.'}
                       </div>
                     </div>
                   </div>
@@ -8872,10 +8938,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </button>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-200 space-y-1">
-                    <div>{ddResult.disclaimer}</div>
-                    <div className="text-[11px] text-amber-300 font-bold">
-                      Source: Official Land Registry &amp; Tax Schedule ({ddResult.country}) • Schedule Ref: 2026-04-01 • Not legal/tax advice.
+                  <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
+                    <div>
+                      Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+                      {onOpenLegal ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLegal('terms')}
+                          className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                        >
+                          Terms
+                        </button>
+                      ) : (
+                        'Terms'
+                      )}
+                      .
+                    </div>
+                    <div dir="rtl">
+                      تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
                     </div>
                   </div>
                 </FadeInCard>
@@ -8915,12 +8995,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   showToast('Document Due Diligence scan complete.');
                 }}
                 onOpenRenewal={onOpenRenewal}
+                onOpenLegal={onOpenLegal}
               />
               </Suspense>
             </div>
           )}
 
-          {/* TAB 1E: GLOBAL PORTFOLIO OPTIMIZER (SOVEREIGN ONLY) */}
+          {/* TAB 1E: GLOBAL PORTFOLIO OPTIMIZER */}
           {activeTab === 'optimizer' && (
             <div className="space-y-6 max-w-6xl mx-auto">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
@@ -8934,7 +9015,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Credits Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 credits left' : analysesLeftStr}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
                 </div>
               </div>
 
@@ -8946,7 +9027,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="text-sm font-mono font-bold text-[#D4AF37]">
                         {isAccountLocked
                           ? lockBannerMessage
-                          : 'Global Portfolio Optimizer available in PROFESSIONAL / SOVEREIGN - Upgrade'}
+                          : 'Upgrade to Professional to unlock Global Portfolio Optimizer'}
                       </div>
                       <div className="text-xs font-mono text-zinc-300">
                         {isAccountLocked
@@ -9339,15 +9420,32 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </button>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-200">
-                    {optResult.disclaimer}
+                  <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
+                    <div>
+                      Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+                      {onOpenLegal ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLegal('terms')}
+                          className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                        >
+                          Terms
+                        </button>
+                      ) : (
+                        'Terms'
+                      )}
+                      .
+                    </div>
+                    <div dir="rtl">
+                      تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
+                    </div>
                   </div>
                 </div>
               )}
             </div>
           )}
 
-          {/* TAB 1F: INSTITUTIONAL AI ADVISOR (SOVEREIGN ONLY) */}
+          {/* TAB 1F: INSTITUTIONAL AI ADVISOR */}
           {activeTab === 'advisor' && (
             <div className="space-y-6 max-w-6xl mx-auto">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
@@ -9361,7 +9459,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Credits Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 credits left' : analysesLeftStr}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
                 </div>
               </div>
 
@@ -9373,7 +9471,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <div className="text-sm font-mono font-bold text-[#D4AF37]">
                         {isAccountLocked
                           ? lockBannerMessage
-                          : 'Institutional AI Advisor available in PROFESSIONAL / SOVEREIGN - Upgrade'}
+                          : 'Upgrade to Professional to unlock Institutional AI Advisor'}
                       </div>
                       <div className="text-xs font-mono text-zinc-300">
                         {isAccountLocked
@@ -9674,8 +9772,25 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </button>
                   </div>
 
-                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs font-mono text-amber-200">
-                    {advResult.disclaimer}
+                  <div className="pt-2 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 space-y-1 leading-relaxed">
+                    <div>
+                      Based on verified benchmarks + your inputs. Verify rents, laws with local sources before investing. Full methodology in{' '}
+                      {onOpenLegal ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLegal('terms')}
+                          className="text-zinc-400 underline hover:text-[#D4AF37] cursor-pointer"
+                        >
+                          Terms
+                        </button>
+                      ) : (
+                        'Terms'
+                      )}
+                      .
+                    </div>
+                    <div dir="rtl">
+                      تقدير مدعوم بمعايير موثّقة + مدخلاتك. تحقق من الإيجارات والقوانين من مصادر محلية قبل الاستثمار.
+                    </div>
                   </div>
                 </div>
               )}
@@ -9750,6 +9865,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 }}
                 onSaveToPortfolio={handleSaveFileAnalysisToPortfolio}
                 onOpenRenewal={onOpenRenewal}
+                onOpenLegal={onOpenLegal}
               />
               </Suspense>
             </div>
@@ -10115,13 +10231,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <div className="max-w-md mx-auto space-y-2">
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 font-mono text-[10px] font-bold uppercase tracking-wider">
                       <Crown className="w-3.5 h-3.5" />
-                      <span>PROFESSIONAL &amp; SOVEREIGN EXCLUSIVE</span>
+                      <span>STARTER &amp; ABOVE</span>
                     </div>
                     <h3 className="text-2xl font-bold text-white tracking-tight">
                       Multi-Asset Portfolio Aggregation
                     </h3>
                     <p className="text-sm text-zinc-400 font-mono leading-relaxed">
-                      Upgrade to Professional to unlock multi-asset portfolio yield aggregation, weighted IRR tracking, and institutional PDF exports.
+                      Upgrade to Starter to unlock multi-asset portfolio yield aggregation, weighted IRR tracking, and PDF exports.
                     </p>
                   </div>
                   <div className="pt-2">
@@ -10129,7 +10245,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       onClick={onOpenRenewal}
                       className="px-6 py-3.5 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] hover:brightness-110 text-black font-black text-xs font-mono uppercase tracking-wider transition cursor-pointer shadow-lg"
                     >
-                      Upgrade to Professional to unlock
+                      Upgrade to Starter to unlock
                     </button>
                   </div>
                 </div>
@@ -10424,7 +10540,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       <span>5 additional markets + full tax &amp; visa rules locked on FREE tier.</span>
                     </span>
                     <button onClick={onOpenRenewal} className="text-[#D4AF37] font-bold underline cursor-pointer min-h-[44px] sm:min-h-0 text-left">
-                      Upgrade to Starter
+                      Upgrade to Starter to unlock
                     </button>
                   </div>
                 )}
@@ -11229,13 +11345,16 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </form>
                 ) : (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono text-zinc-300">
-                    <span>Upgrade to SOVEREIGN ({sovereignPriceStr}) or ENTERPRISE (Contact via WhatsApp / Admin) to customize PDF headers, firm name, accent color &amp; remove default AQARI branding.</span>
+                    <span className="flex items-center gap-2">
+                      <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span>Upgrade to Sovereign to unlock custom PDF headers, firm name, accent color &amp; white-label branding ({sovereignPriceStr}).</span>
+                    </span>
                     <button
                       type="button"
                       onClick={onOpenRenewal}
                       className="px-4 py-2 rounded-xl bg-[#D4AF37] text-black font-bold text-xs shrink-0 cursor-pointer"
                     >
-                      Upgrade Plan
+                      Upgrade to Sovereign
                     </button>
                   </div>
                 )}
@@ -11325,7 +11444,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <div className="flex items-start gap-3">
                     <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
                     <div className="text-xs font-mono text-zinc-300 space-y-1">
-                      <div className="font-bold text-white">REST API Available in PROFESSIONAL+ ({proPriceStr}) - Upgrade</div>
+                      <div className="font-bold text-white">Upgrade to Professional to unlock REST API ({proPriceStr})</div>
                       <div className="text-zinc-400">
                         Unlock REST API Credentials (PRO 100/day, SOVEREIGN 2,000/day, ENTERPRISE 10,000/day), Dedicated Analyst Desk, and White-Label Reporting.
                       </div>
