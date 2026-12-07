@@ -2466,6 +2466,8 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   const prevApiKey = process.env.PADDLE_API_KEY;
   const prevClientTok = process.env.PADDLE_CLIENT_SIDE_TOKEN;
   const prevCredit25 = process.env.PADDLE_PRICE_ID_CREDIT_25;
+  const prevCredit100 = process.env.PADDLE_PRICE_ID_CREDIT_100;
+  const prevCredit500 = process.env.PADDLE_PRICE_ID_CREDIT_500;
   const prevViteC25 = process.env.VITE_PADDLE_CREDIT_25;
   const prevNextC25 = process.env.NEXT_PUBLIC_PADDLE_CREDIT_25_PRICE;
   const prevFetch = globalThis.fetch;
@@ -2475,6 +2477,8 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
   process.env.PADDLE_API_KEY = 'pdl_live_apikey_entitle_rules_key';
   process.env.PADDLE_CLIENT_SIDE_TOKEN = 'live_entitle_rules_tok';
   process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_backend_c25_19';
+  process.env.PADDLE_PRICE_ID_CREDIT_100 = 'pri_backend_c100_59';
+  process.env.PADDLE_PRICE_ID_CREDIT_500 = 'pri_backend_c500_249';
 
   let mockTxnCounter = 0;
   globalThis.fetch = (async (url: any, opts?: any) => {
@@ -2508,6 +2512,10 @@ test('Server enforces single active plan (Rule A block, Rule B switch & feature 
     else process.env.PADDLE_CLIENT_SIDE_TOKEN = prevClientTok;
     if (prevCredit25 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_25;
     else process.env.PADDLE_PRICE_ID_CREDIT_25 = prevCredit25;
+    if (prevCredit100 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_100;
+    else process.env.PADDLE_PRICE_ID_CREDIT_100 = prevCredit100;
+    if (prevCredit500 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_500;
+    else process.env.PADDLE_PRICE_ID_CREDIT_500 = prevCredit500;
     if (prevViteC25 === undefined) delete process.env.VITE_PADDLE_CREDIT_25;
     else process.env.VITE_PADDLE_CREDIT_25 = prevViteC25;
     if (prevNextC25 === undefined) delete process.env.NEXT_PUBLIC_PADDLE_CREDIT_25_PRICE;
@@ -3851,7 +3859,7 @@ test('Phase 6 Paddle Security: rejects fake/expired webhook signatures (401), re
       id: proTxnId,
       currency_code: 'USD',
       customer: { email: buyerEmail },
-      items: [{ price: { id: 'pri_p6_pro_199', name: 'AQARI PRO' }, quantity: 5 }],
+      items: [{ price: { id: 'pri_p6_pro_199', name: 'AQARI PRO' }, quantity: 1 }],
       details: { totals: { total: '19900' } },
       custom_data: { email: buyerEmail, login_email: buyerEmail, plan: 'pro' },
     },
@@ -5606,15 +5614,30 @@ test('API resilience & CSP: /api/app?action=pricing returns 200 during Redis out
     })
   );
 
-  const migratedPricing = await invokeApi({ method: 'GET', action: 'pricing' });
-  assert.equal(migratedPricing.statusCode, 200);
-  assert.equal(migratedPricing.data.plansMap?.starter?.activePrice, 79);
-  assert.equal(migratedPricing.data.plansMap?.starter?.launchPrice, 79);
-  assert.equal(migratedPricing.data.plansMap?.pro?.activePrice, 199);
-  assert.equal(migratedPricing.data.plansMap?.enterprise?.activePrice, 599);
-  assert.equal(migratedPricing.data.availableCreditPacks?.pack_25, true);
-  assert.equal(migratedPricing.data.availableCreditPacks?.pack_100, true);
-  assert.equal(migratedPricing.data.availableCreditPacks?.pack_500, true);
+  const prevC25 = process.env.PADDLE_PRICE_ID_CREDIT_25;
+  const prevC100 = process.env.PADDLE_PRICE_ID_CREDIT_100;
+  const prevC500 = process.env.PADDLE_PRICE_ID_CREDIT_500;
+  process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_test_resilience_c25';
+  process.env.PADDLE_PRICE_ID_CREDIT_100 = 'pri_test_resilience_c100';
+  process.env.PADDLE_PRICE_ID_CREDIT_500 = 'pri_test_resilience_c500';
+  try {
+    const migratedPricing = await invokeApi({ method: 'GET', action: 'pricing' });
+    assert.equal(migratedPricing.statusCode, 200);
+    assert.equal(migratedPricing.data.plansMap?.starter?.activePrice, 79);
+    assert.equal(migratedPricing.data.plansMap?.starter?.launchPrice, 79);
+    assert.equal(migratedPricing.data.plansMap?.pro?.activePrice, 199);
+    assert.equal(migratedPricing.data.plansMap?.enterprise?.activePrice, 599);
+    assert.equal(migratedPricing.data.availableCreditPacks?.pack_25, true);
+    assert.equal(migratedPricing.data.availableCreditPacks?.pack_100, true);
+    assert.equal(migratedPricing.data.availableCreditPacks?.pack_500, true);
+  } finally {
+    if (prevC25 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_25;
+    else process.env.PADDLE_PRICE_ID_CREDIT_25 = prevC25;
+    if (prevC100 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_100;
+    else process.env.PADDLE_PRICE_ID_CREDIT_100 = prevC100;
+    if (prevC500 === undefined) delete process.env.PADDLE_PRICE_ID_CREDIT_500;
+    else process.env.PADDLE_PRICE_ID_CREDIT_500 = prevC500;
+  }
 
   // 2. Even if Redis env vars are missing/down, ?action=pricing returns 200 (NEVER 500)
   const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
@@ -7998,5 +8021,254 @@ test('AI Benchmark Updater Queue, Single-Source 10 Cities, Search Any City, Fres
   assert.ok(simSrc.includes('Sensitivity Buffer') && simSrc.includes('computeBenchmarkFreshness'));
   assert.ok(adminSrc.includes('Run AI Research') && adminSrc.includes('Approve All Verified') && adminSrc.includes('AI Benchmark Research Queue'));
 });
+
+test('Prompt 9: Two-Row Navbar, City Autocomplete (1273 Cities), Paddle Qty=1 Lock, All 9 Paddle Prices Diagnostics, Extra Pieces & Opaque Modals', async (t) => {
+  const crypto = await import('node:crypto');
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { WORLD_CITIES_AUTOCOMPLETE, searchGlobalCitiesAutocomplete } = await import('../data/cities');
+  const {
+    REQUIRED_PADDLE_PRICE_ENVS,
+    PADDLE_QUANTITY_LOCK_MESSAGE,
+    getMissingServerEnvDiagnostics,
+  } = await import('../lib/paddle');
+  const { getUserFromDb } = await import('../lib/serverStore');
+
+  // 1. City Autocomplete dataset (>= 1000 cities, NO benchmark numbers, first-letter match)
+  assert.ok(
+    WORLD_CITIES_AUTOCOMPLETE.length >= 1000,
+    `Expected >= 1000 autocomplete cities, got ${WORLD_CITIES_AUTOCOMPLETE.length}`
+  );
+  const sampleEntry = WORLD_CITIES_AUTOCOMPLETE[0];
+  assert.deepEqual(
+    Object.keys(sampleEntry).sort(),
+    ['city', 'country', 'countryCode'],
+    'Autocomplete entries must not include benchmark numbers'
+  );
+  const dMatches = searchGlobalCitiesAutocomplete('D', 20).map((e) => e.city);
+  for (const expectedCity of ['Dubai', 'Doha', 'Dallas', 'Delhi', 'Dhaka']) {
+    assert.ok(dMatches.includes(expectedCity), `Expected "D" autocomplete to include ${expectedCity}`);
+  }
+
+  // 2. All 9 Required Paddle Price Envs + Pricing Public Payload dynamic booleans (no pri_ leaks)
+  assert.equal(REQUIRED_PADDLE_PRICE_ENVS.length, 9);
+  const savedEnv: Record<string, string | undefined> = {};
+  for (const k of [
+    'PADDLE_ENVIRONMENT',
+    'PADDLE_API_KEY',
+    'PADDLE_WEBHOOK_SECRET',
+    'PADDLE_CLIENT_SIDE_TOKEN',
+    'ADMIN_TOKEN',
+    'AQARI_ADMIN_CODE',
+    ...REQUIRED_PADDLE_PRICE_ENVS,
+    'PADDLE_PRICE_ID_STARTER',
+    'PADDLE_PRICE_ID_PRO',
+    'PADDLE_PRICE_ID_SOVEREIGN',
+  ]) {
+    savedEnv[k] = process.env[k];
+  }
+
+  const origFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  process.env.PADDLE_ENVIRONMENT = 'sandbox';
+  process.env.PADDLE_API_KEY = 'pdl_sandbox_apikey_prompt9_test_key';
+  process.env.PADDLE_WEBHOOK_SECRET = 'pdl_ntfset_prompt9_wh_secret';
+  process.env.PADDLE_CLIENT_SIDE_TOKEN = 'test_prompt9_client_token';
+  process.env.AQARI_ADMIN_CODE = 'test_admin_code_p9';
+  process.env.ADMIN_TOKEN = 'test_admin_token_p9';
+
+  process.env.PADDLE_PRICE_ID_STARTER_MONTHLY = 'pri_01p9startermonthly000001';
+  process.env.PADDLE_PRICE_ID_PRO_MONTHLY = 'pri_01p9promonthly0000000001';
+  process.env.PADDLE_PRICE_ID_SOVEREIGN_MONTHLY = 'pri_01p9sovereignmonthly0001';
+  delete process.env.PADDLE_PRICE_ID_STARTER_YEARLY;
+  delete process.env.PADDLE_PRICE_ID_PRO_YEARLY;
+  delete process.env.PADDLE_PRICE_ID_SOVEREIGN_YEARLY;
+  process.env.PADDLE_PRICE_ID_CREDIT_25 = 'pri_01p9credit25pack00000001';
+  process.env.PADDLE_PRICE_ID_CREDIT_100 = 'pri_01p9credit100pack0000001';
+  delete process.env.PADDLE_PRICE_ID_CREDIT_500;
+
+  const diag = getMissingServerEnvDiagnostics();
+  assert.equal(diag.allPaddlePricesConfigured, false);
+  assert.equal(diag.paddlePricesConfigured.PADDLE_PRICE_ID_STARTER_MONTHLY, true);
+  assert.equal(diag.paddlePricesConfigured.PADDLE_PRICE_ID_CREDIT_25, true);
+  assert.equal(diag.paddlePricesConfigured.PADDLE_PRICE_ID_CREDIT_500, false);
+  assert.ok(diag.missingPaddlePrices.includes('PADDLE_PRICE_ID_PRO_YEARLY'));
+  assert.ok(diag.missingPaddlePrices.includes('PADDLE_PRICE_ID_CREDIT_500'));
+
+  const pricingRes = await invokeApi({
+    action: 'pricing',
+    method: 'GET',
+  });
+  assert.equal(pricingRes.statusCode, 200);
+  const pricingJson = JSON.stringify(pricingRes.data);
+  assert.equal(pricingJson.includes('pri_'), false, 'Public pricing must never expose raw pri_ IDs');
+  assert.equal(pricingRes.data.plansMap.starter.monthlyAvailable, true);
+  assert.equal(pricingRes.data.plansMap.pro.yearlyAvailable, false);
+  assert.equal(pricingRes.data.availableCreditPacks.pack_25, true);
+  assert.equal(pricingRes.data.availableCreditPacks.pack_100, true);
+  assert.equal(pricingRes.data.availableCreditPacks.pack_500, false);
+
+  const adminDiagRes = await invokeApi({
+    action: 'admingetenvdiagnostics',
+    method: 'GET',
+    headers: { 'x-admin-token': 'test_admin_token_p9' },
+  });
+  assert.equal(adminDiagRes.statusCode, 200);
+  assert.equal(adminDiagRes.data.diagnostics.paddlePricesConfigured.PADDLE_PRICE_ID_CREDIT_500, false);
+
+  // 3. Paddle Quantity=1 Lock in both webhook and verify-payment
+  const ts = Date.now();
+  const buyerEmail = `qtylock_${ts}@example.com`;
+  await seedTestStoreUser(buyerEmail, {
+    email: buyerEmail,
+    name: 'Qty Lock User',
+    plan: 'free',
+    analyses_total: 3,
+    analyses_left: 3,
+    extra_credits: 0,
+  });
+
+  const signWh = (raw: string) => {
+    const tSec = String(Math.floor(Date.now() / 1000));
+    const h1 = crypto
+      .createHmac('sha256', 'pdl_ntfset_prompt9_wh_secret')
+      .update(`${tSec}:${raw}`)
+      .digest('hex');
+    return `ts=${tSec};h1=${h1}`;
+  };
+
+  const qty2WhTxn = `txn_p9_qty2_wh_${ts}`;
+  const qty2WhBody = JSON.stringify({
+    event_type: 'transaction.completed',
+    data: {
+      id: qty2WhTxn,
+      currency_code: 'USD',
+      customer: { email: buyerEmail },
+      items: [{ price: { id: 'pri_01p9credit25pack00000001', name: '+25 Pieces' }, quantity: 2 }],
+      details: { totals: { total: '3800' } },
+      custom_data: { email: buyerEmail, login_email: buyerEmail, purchase_type: 'credit_pack', packId: 'pack_25' },
+    },
+  });
+
+  const qty2WhRes = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': signWh(qty2WhBody) },
+    body: qty2WhBody,
+  });
+  assert.equal(qty2WhRes.statusCode, 200);
+  assert.equal(qty2WhRes.data.quantityMismatch, true);
+  assert.equal(qty2WhRes.data.refundNeeded, true);
+  assert.equal(qty2WhRes.data.code, 'QUANTITY_LOCKED_TO_ONE');
+  assert.equal(qty2WhRes.data.warning, PADDLE_QUANTITY_LOCK_MESSAGE);
+
+  const buyerAfterWh = await getUserFromDb(buyerEmail);
+  assert.equal(buyerAfterWh?.extra_credits || 0, 0, 'Multi-quantity webhook must not add credits');
+  assert.equal(buyerAfterWh?.plan, 'free', 'Multi-quantity webhook must not upgrade plan');
+
+  // Admin getpayments surfaces Quantity > 1 - Refund / Manual Review
+  const adminPayments = await invokeAdminApi({
+    action: 'getpayments',
+    method: 'GET',
+    headers: { authorization: 'Bearer test_admin_token_p9' },
+  });
+  assert.equal(adminPayments.statusCode, 200);
+  const flaggedQtyPay = (adminPayments.data.payments || []).find(
+    (p: any) => p.transaction_id === qty2WhTxn
+  );
+  assert.ok(flaggedQtyPay);
+  assert.equal(flaggedQtyPay.status, 'quantity_mismatch_refund_needed');
+  assert.equal(flaggedQtyPay.refundNeeded, true);
+  assert.equal(flaggedQtyPay.label, 'Quantity > 1 - Refund / Manual Review');
+
+  // Verify-payment rejects quantity > 1 and Extra Pieces +25 opens checkout with quantity: 1
+  const userCookie = await createTestSessionCookie(buyerEmail, 'Qty Lock User');
+  let capturedPaddlePayload: any = null;
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const u = String(input);
+    if (u.includes('/transactions/') && (!init?.method || init.method === 'GET')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            id: `txn_p9_verify_qty3_${ts}`,
+            status: 'completed',
+            currency_code: 'USD',
+            customer: { email: buyerEmail },
+            custom_data: { login_email: buyerEmail, email: buyerEmail, plan: 'pro', period: 'monthly' },
+            items: [{ price: { id: 'pri_01p9promonthly0000000001' }, quantity: 3 }],
+            details: { totals: { grand_total: '59700' } },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (u.endsWith('/transactions') && init?.method === 'POST') {
+      capturedPaddlePayload = JSON.parse(String(init.body || '{}'));
+      return new Response(
+        JSON.stringify({
+          data: {
+            id: `txn_p9_created_${ts}`,
+            checkout: { url: 'https://sandbox-buy.paddle.com/checkout/test' },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return origFetch(input, init);
+  }) as any;
+
+  const verifyQty3Res = await invokeApi({
+    action: 'verify-payment',
+    method: 'POST',
+    headers: { cookie: userCookie },
+    body: { transactionId: `txn_p9_verify_qty3_${ts}` },
+  });
+  assert.equal(verifyQty3Res.statusCode, 400);
+  assert.equal(verifyQty3Res.data.quantityMismatch, true);
+  assert.equal(verifyQty3Res.data.code, 'QUANTITY_LOCKED_TO_ONE');
+  assert.equal(verifyQty3Res.data.error, PADDLE_QUANTITY_LOCK_MESSAGE);
+
+  const extra25Checkout = await invokeApi({
+    action: 'createExtraPiecesCheckout',
+    method: 'POST',
+    headers: { cookie: userCookie },
+    body: { pack: 25 },
+  });
+  assert.equal(extra25Checkout.statusCode, 200);
+  assert.equal(extra25Checkout.data.quantity, 1);
+  assert.equal(extra25Checkout.data.credits, 25);
+  assert.equal(capturedPaddlePayload?.items?.[0]?.quantity, 1);
+
+  // 4. Frontend Prompt 9 Source Checks (Two-Row Navbar, Autocomplete, Opaque #0A0A0A Modals, EN Default + notranslate)
+  const navSrc = fs.readFileSync(path.resolve('src/components/Navbar.tsx'), 'utf8');
+  const matrixSrc = fs.readFileSync(path.resolve('src/components/CrossBorderMatrix.tsx'), 'utf8');
+  const pricingSrc = fs.readFileSync(path.resolve('src/components/PricingSection.tsx'), 'utf8');
+  const authModalSrc = fs.readFileSync(path.resolve('src/components/AuthModal.tsx'), 'utf8');
+  const limitModalSrc = fs.readFileSync(path.resolve('src/components/LimitModal.tsx'), 'utf8');
+  const analysisModalSrc = fs.readFileSync(path.resolve('src/components/AnalysisModal.tsx'), 'utf8');
+  const renewalModalSrc = fs.readFileSync(path.resolve('src/components/RenewalModal.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
+
+  assert.ok(navSrc.includes('flex-wrap') && navSrc.includes('HOMEPAGE_NAV_LINKS'));
+  assert.ok(matrixSrc.includes('searchGlobalCitiesAutocomplete') && matrixSrc.includes('role="listbox"'));
+  assert.ok(pricingSrc.includes('PADDLE_QUANTITY_LOCK_MESSAGE') || pricingSrc.includes('Quantity is locked to 1. Multiple quantities will be refunded.'));
+  assert.ok(pricingSrc.includes('bg-[#0A0A0A]') && pricingSrc.includes("document.body.style.overflow = 'hidden'"));
+  assert.ok(pricingSrc.includes('Coming soon'));
+  assert.ok(authModalSrc.includes('bg-[#0A0A0A]') && authModalSrc.includes("document.body.style.overflow = 'hidden'"));
+  assert.ok(limitModalSrc.includes('bg-[#0A0A0A]') && limitModalSrc.includes("document.body.style.overflow = 'hidden'"));
+  assert.ok(analysisModalSrc.includes('bg-[#0A0A0A]') && analysisModalSrc.includes("document.body.style.overflow = 'hidden'"));
+  assert.ok(renewalModalSrc.includes('bg-[#0A0A0A]') && renewalModalSrc.includes("document.body.style.overflow = 'hidden'"));
+  assert.ok(appSrc.includes('bg-[#0A0A0A]') && appSrc.includes("localStorage.getItem('aqari_lang') === 'ar' ? 'ar' : 'en'"));
+  assert.ok(indexHtml.includes('<html lang="en" dir="ltr"') && indexHtml.includes('content="notranslate"'));
+});
+
 
 

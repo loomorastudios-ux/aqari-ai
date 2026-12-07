@@ -93,6 +93,15 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     verifyServerAdminSession();
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const handleVerifySubmit = async (e: React.FormEvent) => {
@@ -181,7 +190,11 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-2xl animate-in fade-in duration-200 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-[#0A0A0A] overflow-y-auto"
+    >
       
       <div className="relative w-full max-w-2xl rounded-[32px] glass-dropdown p-6 sm:p-8 border border-white/10 shadow-[0_30px_90px_rgba(0,0,0,0.9)] overflow-hidden my-auto max-h-[92vh] flex flex-col">
         

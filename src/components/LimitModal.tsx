@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { CurrencyCode, RemoteConfig, User } from '../types';
 import {
   PLANS,
@@ -35,6 +35,15 @@ export const LimitModal: React.FC<LimitModalProps> = ({
   mode = 'quota',
   onRequestEnterpriseDemo,
 }) => {
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const formatMMDDYYYY = (ms: number): string => {
@@ -48,7 +57,11 @@ export const LimitModal: React.FC<LimitModalProps> = ({
 
   if (mode === 'enterprise_showcase') {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl animate-in fade-in duration-200 overflow-y-auto">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A0A0A] overflow-y-auto"
+      >
         <div className="relative w-full max-w-xl rounded-[32px] glass-dropdown p-7 sm:p-10 border border-[#D4AF37]/50 shadow-[0_30px_90px_rgba(0,0,0,0.9)] overflow-hidden my-auto">
           <div className="absolute top-0 right-1/4 w-64 h-64 bg-[#D4AF37]/15 rounded-full blur-3xl pointer-events-none" />
           <button
@@ -140,7 +153,11 @@ export const LimitModal: React.FC<LimitModalProps> = ({
       : `Balance on ${planDisplay}: ${creditsLeft} / ${creditsTotal} Pieces remaining.`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl animate-in fade-in duration-200 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A0A0A] overflow-y-auto"
+    >
       <div className="relative w-full max-w-xl rounded-[32px] glass-dropdown p-7 sm:p-10 border border-[#D4AF37]/40 shadow-[0_30px_90px_rgba(0,0,0,0.9)] overflow-hidden my-auto">
         <div className="absolute top-0 right-1/4 w-72 h-72 bg-[#D4AF37]/15 rounded-full blur-3xl pointer-events-none" />
 

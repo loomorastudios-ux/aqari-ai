@@ -123,6 +123,8 @@ export interface DynamicPlanPublic {
   isContractPricing?: boolean;
   noPublicPrice?: boolean;
   noCheckout?: boolean;
+  monthlyAvailable?: boolean;
+  yearlyAvailable?: boolean;
   features: string[];
   launchDiscountActive?: boolean;
 }

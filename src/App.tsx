@@ -668,6 +668,18 @@ function AppContent() {
   }, [lang]);
 
   useEffect(() => {
+    const anyAppModalOpen = Boolean(
+      selectedNewsArticle || isSampleModalOpen || viewingHistoryItem || isFeedbackModalOpen
+    );
+    if (!anyAppModalOpen || typeof document === 'undefined') return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [selectedNewsArticle, isSampleModalOpen, viewingHistoryItem, isFeedbackModalOpen]);
+
+  useEffect(() => {
     if (!showPwaSplash) return;
     const timer = window.setTimeout(() => setShowPwaSplash(false), 950);
     return () => window.clearTimeout(timer);
@@ -3470,6 +3482,7 @@ function AppContent() {
             onOpenAuth={() => setIsAuthOpen(true)}
             onSignOut={() => handleSignOut(false)}
             onGoToTerminal={handleGoToTerminal}
+            lang={lang}
           />
 
           {/* 5-Second Value Summary + Sample Analysis CTA + 3-Step Onboarding Strip (No Login Required) */}
@@ -3478,13 +3491,19 @@ function AppContent() {
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                 <div className="space-y-2 max-w-2xl">
                   <div className="text-xs font-mono text-[#D4AF37]">
-                    Oman &amp; GCC Property Underwriting · No Auto-Renewing Subscription
+                    {lang === 'ar'
+                      ? 'تقييم عقاري لعُمان والخليج والعالم · دفع لمرة واحدة بدون اشتراك متجدد'
+                      : 'Oman & GCC Property Underwriting · No Auto-Renewing Subscription'}
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight text-balance">
-                    Calculate NOI, Cap Rate, Cash Flow &amp; 5-Year IRR in Seconds
+                    {lang === 'ar'
+                      ? 'احسب صافي الدخل التشغيلي، معدل الرسملة، التدفق النقدي وIRR لـ 5 سنوات خلال ثوانٍ'
+                      : 'Calculate NOI, Cap Rate, Cash Flow & 5-Year IRR in Seconds'}
                   </h2>
                   <p className="text-sm text-zinc-300 leading-relaxed">
-                    Enter your property price, rent, and loan terms to get verified underwriting formulas, a benchmark-aligned brief, and a downloadable PDF report. Start with 3 free Pieces or unlock a 30-day or 360-day one-time pass.
+                    {lang === 'ar'
+                      ? 'أدخل سعر العقار والإيجار وشروط التمويل للحصول على معادلات دقيقة ومقارنة معيارية وتقرير PDF. ابدأ بـ 3 تحليلات مجانية أو اختر باقة 30 أو 360 يوماً لمرة واحدة.'
+                      : 'Enter your property price, rent, and loan terms to get verified underwriting formulas, a benchmark-aligned brief, and a downloadable PDF report. Start with 3 free Pieces or unlock a 30-day or 360-day one-time pass.'}
                   </p>
                 </div>
 
@@ -3495,14 +3514,22 @@ function AppContent() {
                     className="px-5 py-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-[#D4AF37]/50 text-white font-semibold text-sm font-mono transition cursor-pointer flex items-center justify-center gap-2 min-h-[46px] whitespace-nowrap"
                   >
                     <FileText className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                    <span>View Sample Analysis</span>
+                    <span>{lang === 'ar' ? 'معاينة تحليل تجريبي' : 'View Sample Analysis'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => (user ? handleGoToTerminal() : setIsAuthOpen(true))}
                     className="px-5 py-3 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-sm font-mono transition cursor-pointer flex items-center justify-center gap-2 min-h-[46px] whitespace-nowrap"
                   >
-                    <span>{user ? 'Open Terminal' : 'Start 3 Free Pieces'}</span>
+                    <span>
+                      {user
+                        ? lang === 'ar'
+                          ? 'فتح المحطة'
+                          : 'Open Terminal'
+                        : lang === 'ar'
+                        ? 'ابدأ بـ 3 قطع مجانية'
+                        : 'Start 3 Free Pieces'}
+                    </span>
                     <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
                 </div>
@@ -3707,6 +3734,7 @@ function AppContent() {
               const el = document.getElementById('pricing');
               el?.scrollIntoView({ behavior: 'smooth' });
             }}
+            lang={lang}
           />
 
           <PortfolioSummary
@@ -3792,11 +3820,13 @@ function AppContent() {
             {/* In-App News Reader Modal */}
             {selectedNewsArticle && (
               <div
-                className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+                role="dialog"
+                aria-modal="true"
+                className="fixed inset-0 z-50 bg-[#0A0A0A] flex items-center justify-center p-4 overflow-y-auto"
                 onClick={() => setSelectedNewsArticle(null)}
               >
                 <div
-                  className="glass-panel max-w-2xl w-full p-6 sm:p-8 border border-[#D4AF37]/40 space-y-4 shadow-2xl"
+                  className="glass-panel max-w-2xl w-full p-6 sm:p-8 border border-[#D4AF37]/40 space-y-4 shadow-2xl my-auto max-h-[92vh] overflow-y-auto"
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
@@ -3874,9 +3904,13 @@ function AppContent() {
           {/* What You Get: All 10 Features Rendered Dynamically from lib/plans.ts FEATURES */}
           <section id="features" className="px-4 lg:px-8 max-w-7xl mx-auto relative z-10 py-6">
             <div className="mb-6">
-              <div className="text-xs font-mono text-[#D4AF37]">10 Core Terminal Capabilities</div>
+              <div className="text-xs font-mono text-[#D4AF37]">
+                {lang === 'ar' ? '10 قدرات أساسية في المحطة' : '10 Core Terminal Capabilities'}
+              </div>
               <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight mt-1">
-                Built for Transparent Property Underwriting
+                {lang === 'ar'
+                  ? 'مصممة للتقييم العقاري الشفاف والموثّق'
+                  : 'Built for Transparent Property Underwriting'}
               </h2>
             </div>
 
@@ -3913,14 +3947,17 @@ function AppContent() {
             onTestUnlock={handleAdminTestUnlock}
             onGoToTerminal={handleGoToTerminal}
             onOpenLegal={navigateLegal}
+            lang={lang}
           />
 
           {/* 6-Question FAQ */}
           <section id="faq" className="px-4 lg:px-8 max-w-4xl mx-auto relative z-10 py-6">
             <div className="text-center mb-8 space-y-2">
-              <div className="text-xs font-mono text-[#D4AF37]">Frequently Asked Questions</div>
+              <div className="text-xs font-mono text-[#D4AF37]">
+                {lang === 'ar' ? 'الأسئلة الشائعة' : 'Frequently Asked Questions'}
+              </div>
               <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-                Pricing, Privacy &amp; Methodology
+                {lang === 'ar' ? 'الأسعار، الخصوصية والمنهجية' : 'Pricing, Privacy & Methodology'}
               </h2>
             </div>
 
@@ -3999,8 +4036,12 @@ function AppContent() {
         const activeSample =
           SAMPLE_BENCHMARKS.find((s) => s.id === activeSampleCity) || SAMPLE_BENCHMARKS[0];
         return (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-            <div className="max-w-3xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 sm:p-8 space-y-5 my-8 relative">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 bg-[#0A0A0A] flex items-center justify-center p-4 overflow-y-auto"
+          >
+            <div className="max-w-3xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 sm:p-8 space-y-5 my-8 relative max-h-[92vh] overflow-y-auto">
               <div className="flex flex-wrap items-center gap-2 pb-1">
                 {SAMPLE_BENCHMARKS.map((s) => (
                   <button
@@ -4323,8 +4364,12 @@ function AppContent() {
 
       {/* Phase 16 Read-Only Stored Analysis Snapshot Modal (Zero recalculation) */}
       {viewingHistoryItem && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="max-w-2xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 space-y-5 my-8">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#0A0A0A] flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div className="max-w-2xl w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 space-y-5 my-8 max-h-[92vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
               <div>
                 <div className="text-xs font-mono text-[#D4AF37]" dir="ltr">
@@ -4436,8 +4481,12 @@ function AppContent() {
 
       {/* Phase 16 Feedback / Report Issue Modal */}
       {isFeedbackModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="max-w-lg w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 space-y-4 my-8">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#0A0A0A] flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div className="max-w-lg w-full glass-panel rounded-2xl border border-[#D4AF37]/40 p-6 space-y-4 my-8 max-h-[92vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4 border-b border-white/[0.08] pb-3">
               <div>
                 <h3 className="text-lg font-bold text-white tracking-tight">

@@ -1535,3 +1535,50 @@ export function searchCities(query: string, limit = 30): CityEntry[] {
   }
   return [...prefixMatches, ...otherMatches].slice(0, limit);
 }
+
+export interface WorldCityAutocompleteEntry {
+  city: string;
+  country: string;
+  countryCode: string;
+}
+
+/**
+ * Autocomplete-only index of 1,200+ global cities (city + country + code, NO benchmark metrics).
+ */
+export const WORLD_CITIES_AUTOCOMPLETE: WorldCityAutocompleteEntry[] = CITIES.map((c) => ({
+  city: c.city,
+  country: c.country,
+  countryCode: c.countryCode,
+}));
+
+const AUTOCOMPLETE_PRIORITY_CITIES = new Set([
+  'muscat', 'dubai', 'abu dhabi', 'riyadh', 'jeddah', 'doha', 'kuwait city', 'manama',
+  'new york', 'london', 'singapore', 'tokyo', 'paris', 'berlin', 'dallas', 'delhi', 'dhaka',
+  'miami', 'toronto', 'sydney', 'mumbai', 'cairo', 'istanbul', 'madrid', 'bangkok', 'seoul',
+]);
+
+export function searchGlobalCitiesAutocomplete(
+  query: string,
+  limit = 12
+): WorldCityAutocompleteEntry[] {
+  const q = (query || '').trim().toLowerCase();
+  if (q.length < 1) return [];
+  const priorityPrefixes: WorldCityAutocompleteEntry[] = [];
+  const otherPrefixes: WorldCityAutocompleteEntry[] = [];
+  const otherMatches: WorldCityAutocompleteEntry[] = [];
+  for (const item of WORLD_CITIES_AUTOCOMPLETE) {
+    const cl = item.city.toLowerCase();
+    const col = item.country.toLowerCase();
+    if (cl.startsWith(q)) {
+      if (AUTOCOMPLETE_PRIORITY_CITIES.has(cl)) {
+        priorityPrefixes.push(item);
+      } else {
+        otherPrefixes.push(item);
+      }
+    } else if (otherMatches.length < limit && (cl.includes(q) || col.includes(q))) {
+      otherMatches.push(item);
+    }
+  }
+  return [...priorityPrefixes, ...otherPrefixes, ...otherMatches].slice(0, limit);
+}
+

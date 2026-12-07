@@ -38,13 +38,13 @@ import {
 } from 'lucide-react';
 
 export const HOMEPAGE_NAV_LINKS = [
-  { id: 'properties', label: 'Asset Intelligence', href: '#properties', tag: 'ASSETS' },
-  { id: 'yield-simulator', label: 'Yield Simulator', href: '#yield-simulator', tag: 'SIMULATOR' },
-  { id: 'matrix', label: 'Cross-Border Matrix', href: '#matrix', tag: 'MATRIX' },
-  { id: 'portfolio', label: 'Portfolio AUM', href: '#portfolio', tag: 'PORTFOLIO' },
-  { id: 'pricing', label: 'Pricing Tiers', href: '#pricing', tag: 'TIERS' },
-  { id: 'news', label: 'News', href: '#news', tag: 'WIRE' },
-  { id: 'faq', label: 'FAQ', href: '#faq', tag: 'HELP' },
+  { id: 'properties', label: 'Asset Intelligence', labelAr: 'ذكاء الأصول', href: '#properties', tag: 'ASSETS' },
+  { id: 'yield-simulator', label: 'Yield Simulator', labelAr: 'محاكي العائد', href: '#yield-simulator', tag: 'SIMULATOR' },
+  { id: 'matrix', label: 'Cross-Border Matrix', labelAr: 'مصفوفة الأسواق', href: '#matrix', tag: 'MATRIX' },
+  { id: 'portfolio', label: 'Portfolio AUM', labelAr: 'محفظة الأصول', href: '#portfolio', tag: 'PORTFOLIO' },
+  { id: 'pricing', label: 'Pricing Tiers', labelAr: 'باقات الأسعار', href: '#pricing', tag: 'TIERS' },
+  { id: 'news', label: 'News', labelAr: 'الأخبار', href: '#news', tag: 'WIRE' },
+  { id: 'faq', label: 'FAQ', labelAr: 'الأسئلة الشائعة', href: '#faq', tag: 'HELP' },
 ] as const;
 
 interface NavbarProps {
@@ -74,6 +74,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   lang = 'en',
   onToggleLang,
 }) => {
+  const isAr = lang === 'ar';
   // Mobile starts as collapsible left sidebar with explicit show/hide toggle; Desktop transitions on scroll
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [desktopSidebarVisible, setDesktopSidebarVisible] = useState(true);
@@ -102,6 +103,16 @@ export const Navbar: React.FC<NavbarProps> = ({
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
+
+  // Lock background scroll while mobile drawer is open
+  useEffect(() => {
+    if (!mobileSidebarOpen || typeof document === 'undefined') return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [mobileSidebarOpen]);
 
   const isTestMode = getPaddleEnvironment() === 'sandbox';
 
@@ -150,10 +161,28 @@ export const Navbar: React.FC<NavbarProps> = ({
   const piecesLeftDisplay = !user
     ? '--'
     : !isPiecesLoaded
-    ? 'Loading...'
+    ? isAr
+      ? 'جاري التحميل...'
+      : 'Loading...'
     : license?.isUnlimitedAnalyses
-    ? 'Unlimited Pieces left'
+    ? isAr
+      ? 'تحليلات غير محدودة'
+      : 'Unlimited Pieces left'
+    : isAr
+    ? `${license?.analysesLeft ?? 0} قطعة متبقية`
     : `${license?.analysesLeft ?? 0} Pieces left`;
+
+  const daysLeftDisplay = isFreePlan
+    ? isAr
+      ? 'بدون انتهاء'
+      : 'No Expiry'
+    : isExpired
+    ? isAr
+      ? 'منتهي'
+      : 'Expired'
+    : isAr
+    ? `${daysLeft} يوم متبقي`
+    : `${daysLeft} days left`;
 
   const offerActive =
     !isExpiringIn1Day &&
@@ -192,7 +221,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               aria-label="Show navigation sidebar"
             >
               <PanelLeftOpen className="w-4 h-4" />
-              <span>Menu</span>
+              <span>{isAr ? 'القائمة' : 'Menu'}</span>
             </button>
           ) : (
             <aside
@@ -232,13 +261,27 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] space-y-1.5 text-[11px] font-mono">
                     <div className="flex items-center justify-between">
                       <span className="text-[#D4AF37] font-bold uppercase">{license.displayName}</span>
-                      <span className={isExpired ? 'text-rose-400' : 'text-zinc-400'}>
-                        {isFreePlan ? 'No Expiry' : isExpired ? 'Expired' : `${daysLeft}d left`}
+                      <span
+                        dir="ltr"
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                        className={isExpired ? 'text-rose-400' : 'text-zinc-400'}
+                      >
+                        {isFreePlan ? (isAr ? 'بدون انتهاء' : 'No Expiry') : isExpired ? (isAr ? 'منتهي' : 'Expired') : `${daysLeft}d left`}
                       </span>
                     </div>
-                    <div className="text-zinc-200 font-semibold">{piecesLeftDisplay}</div>
+                    <div
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="text-zinc-200 font-semibold"
+                    >
+                      {piecesLeftDisplay}
+                    </div>
                     {extraPieces > 0 && (
-                      <div className="text-emerald-300 flex items-center gap-1">
+                      <div
+                        dir="ltr"
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                        className="text-emerald-300 flex items-center gap-1"
+                      >
                         <Coins className="w-3 h-3 shrink-0" />
                         <span>+{extraPieces} Extra Pieces (No expiry)</span>
                       </div>
@@ -249,7 +292,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         onClick={onOpenPricing}
                         className="w-full mt-1 py-1.5 px-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
                       >
-                        Plan expired - Renew
+                        {isAr ? 'انتهت الباقة - جدد الآن' : 'Plan expired - Renew'}
                       </button>
                     )}
                   </div>
@@ -272,7 +315,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                             : 'text-zinc-300 hover:text-white hover:bg-white/[0.06] border border-transparent'
                         }`}
                       >
-                        <span>{item.label}</span>
+                        <span>{isAr ? item.labelAr : item.label}</span>
                         <span className="text-[9px] font-mono opacity-70">{item.tag}</span>
                       </a>
                     );
@@ -289,7 +332,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 hover:text-[#D4AF37] font-mono text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
                   >
                     <Globe className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span>{lang === 'ar' ? 'English (EN)' : 'العربية (AR)'}</span>
+                    <span>{isAr ? 'English (EN)' : 'العربية (AR)'}</span>
                   </button>
                 )}
                 {!user ? (
@@ -299,7 +342,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     className="w-full py-2.5 px-3 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Sign In to Terminal</span>
+                    <span>{isAr ? 'تسجيل الدخول للمحطة' : 'Sign In to Terminal'}</span>
                   </button>
                 ) : (
                   <>
@@ -309,7 +352,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full py-2.5 px-3 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>Enter Terminal</span>
+                      <span>{isAr ? 'دخول المحطة' : 'Enter Terminal'}</span>
                     </button>
                     <button
                       type="button"
@@ -317,7 +360,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full py-2 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 font-mono text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span>Sign Out</span>
+                      <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
                     </button>
                   </>
                 )}
@@ -327,7 +370,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </>
       )}
 
-      {/* Mobile Persistent Left Sidebar Drawer + Toggle */}
+      {/* Mobile Hamburger Menu Drawer (zero horizontal overflow) */}
       <div className="xl:hidden">
         {!mobileSidebarOpen && (
           <button
@@ -337,23 +380,25 @@ export const Navbar: React.FC<NavbarProps> = ({
             aria-label="Show navigation sidebar"
           >
             <Menu className="w-4 h-4" />
-            <span>Sections</span>
+            <span>{isAr ? 'الأقسام' : 'Sections'}</span>
           </button>
         )}
 
         {mobileSidebarOpen && (
           <div
-            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm"
+            className="fixed inset-0 z-50 bg-[#0A0A0A] overflow-y-auto overflow-x-hidden"
             onClick={() => setMobileSidebarOpen(false)}
           >
             <aside
               aria-label="Mobile Navigation Sidebar"
-              className="fixed top-0 left-0 bottom-0 w-72 bg-zinc-950 border-r border-white/15 p-4 flex flex-col justify-between shadow-2xl"
+              className="fixed top-0 left-0 bottom-0 w-72 max-w-[85vw] bg-[#0A0A0A] border-r border-white/15 p-4 flex flex-col justify-between shadow-2xl overflow-y-auto overflow-x-hidden"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="space-y-4 overflow-y-auto">
+              <div className="space-y-4 overflow-y-auto overflow-x-hidden">
                 <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-                  <span className="font-mono font-bold text-sm text-[#D4AF37]">AQARI SECTIONS</span>
+                  <span className="font-mono font-bold text-sm text-[#D4AF37]">
+                    {isAr ? 'أقسام AQARI' : 'AQARI SECTIONS'}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setMobileSidebarOpen(false)}
@@ -365,16 +410,35 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
 
                 {user && license && (
-                  <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] text-xs font-mono space-y-1">
+                  <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] text-xs font-mono space-y-1.5">
+                    <div className="text-[11px] text-zinc-400 truncate" title={user.email}>
+                      {user.email}
+                    </div>
                     <div className="flex items-center justify-between">
                       <span className="text-[#D4AF37] font-bold">{license.displayName}</span>
-                      <span className="text-zinc-400">
-                        {isFreePlan ? 'No Expiry' : isExpired ? 'Expired' : `${daysLeft}d left`}
+                      <span
+                        dir="ltr"
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                        className="text-zinc-400"
+                      >
+                        {daysLeftDisplay}
                       </span>
                     </div>
-                    <div className="font-bold text-white">{piecesLeftDisplay}</div>
+                    <div
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="font-bold text-white"
+                    >
+                      {piecesLeftDisplay}
+                    </div>
                     {extraPieces > 0 && (
-                      <div className="text-emerald-300">+{extraPieces} Extra Pieces (No expiry)</div>
+                      <div
+                        dir="ltr"
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                        className="text-emerald-300"
+                      >
+                        +{extraPieces} Extra Pieces (No expiry)
+                      </div>
                     )}
                   </div>
                 )}
@@ -396,7 +460,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                             : 'text-zinc-300 hover:text-white hover:bg-white/[0.06] border border-transparent'
                         }`}
                       >
-                        <span>{item.label}</span>
+                        <span>{isAr ? item.labelAr : item.label}</span>
                         <span className="text-[10px] font-mono text-zinc-500">{item.tag}</span>
                       </a>
                     );
@@ -413,7 +477,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     className="w-full py-2.5 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 hover:text-[#D4AF37] font-mono text-xs font-bold flex items-center justify-center gap-2 cursor-pointer min-h-[44px] transition"
                   >
                     <Globe className="w-4 h-4 text-[#D4AF37]" />
-                    <span>{lang === 'ar' ? 'English (EN)' : 'العربية (AR)'}</span>
+                    <span>{isAr ? 'English (EN)' : 'العربية (AR)'}</span>
                   </button>
                 )}
                 {!user ? (
@@ -426,7 +490,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#C5A028] text-black font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 cursor-pointer shadow-md min-h-[44px]"
                   >
                     <Sparkles className="w-4 h-4 text-black shrink-0" />
-                    <span>Sign In to Terminal</span>
+                    <span>{isAr ? 'تسجيل الدخول للمحطة' : 'Sign In to Terminal'}</span>
                   </button>
                 ) : (
                   <>
@@ -439,7 +503,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF37] text-black font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
                     >
                       <Sparkles className="w-4 h-4 shrink-0" />
-                      <span>Enter Terminal</span>
+                      <span>{isAr ? 'دخول المحطة' : 'Enter Terminal'}</span>
                     </button>
                     <button
                       type="button"
@@ -450,7 +514,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full py-2.5 px-4 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
                     >
                       <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
-                      <span>Sign Out</span>
+                      <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
                     </button>
                   </>
                 )}
@@ -460,12 +524,14 @@ export const Navbar: React.FC<NavbarProps> = ({
         )}
       </div>
 
-      {/* Top Header (Always at top on desktop initial load; banners remain clean) */}
-      <header className="sticky top-0 z-40 w-full">
+      {/* Top Two-Row Header (Always visible at top on initial desktop load; never cut off at 1280/1440/1920) */}
+      <header className="sticky top-0 z-40 w-full overflow-x-clip">
         {isTestMode && (
           <div className="bg-amber-950/95 border-b border-amber-500/40 text-amber-200 text-[11px] font-mono py-1.5 px-4 flex items-center justify-center gap-2 z-50">
             <CreditCard className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span className="font-bold">TEST MODE - No real money - Test card 4242 4242 4242 4242</span>
+            <span dir="ltr" className="font-bold">
+              TEST MODE - No real money - Test card 4242 4242 4242 4242
+            </span>
           </div>
         )}
 
@@ -475,7 +541,10 @@ export const Navbar: React.FC<NavbarProps> = ({
               <AlertTriangle className="w-4 h-4 text-white shrink-0" />
               <span>
                 Your <strong className="uppercase">{license?.displayName}</strong> expires tomorrow{' '}
-                <strong style={{ fontVariantNumeric: 'tabular-nums' }}>{expiryDDMMYYYY}</strong>. Renew now to keep access. No auto-charge will happen.
+                <strong dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {expiryDDMMYYYY}
+                </strong>
+                . Renew now to keep access. No auto-charge will happen.
               </span>
             </div>
             <button
@@ -493,7 +562,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Flame className="w-4 h-4 fill-amber-900 text-amber-900 shrink-0" />
             <span>{offerHeadline}</span>
             {(config.discount.percent > 0 || config.discount.code) && (
-              <span className="bg-black text-[#D4AF37] px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider">
+              <span
+                dir="ltr"
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+                className="bg-black text-[#D4AF37] px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider"
+              >
                 {config.discount.percent > 0 ? `-${config.discount.percent}%` : ''}
                 {config.discount.code ? `${config.discount.percent > 0 ? ' • ' : ''}${config.discount.code}` : ''}
               </span>
@@ -503,7 +576,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={onOpenPricing}
               className="ml-2 underline font-bold hover:opacity-80 transition cursor-pointer text-[11px]"
             >
-              Claim Offer &rarr;
+              {isAr ? 'استفد من العرض' : 'Claim Offer'} &rarr;
             </button>
           </div>
         )}
@@ -529,250 +602,319 @@ export const Navbar: React.FC<NavbarProps> = ({
         )}
 
         <nav
-          className={`bg-black/80 backdrop-blur-2xl border-b border-white/[0.08] px-3 sm:px-4 lg:px-8 py-3 transition-all ${
+          aria-label="Primary Navigation"
+          className={`bg-black/85 backdrop-blur-2xl border-b border-white/[0.08] px-3 sm:px-5 lg:px-8 py-2.5 transition-all ${
             isScrolledDesktop ? 'xl:hidden' : ''
           }`}
         >
-          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 sm:gap-4 shrink-0">
-              <button
-                type="button"
-                onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
-                className="xl:hidden p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer transition"
-                aria-label="Toggle mobile navigation sidebar"
-              >
-                {mobileSidebarOpen ? <X className="w-5 h-5 text-[#D4AF37]" /> : <Menu className="w-5 h-5 text-white" />}
-              </button>
-
-              <a
-                href="#/landing"
-                onClick={(e) => {
-                  if (onGoToHome) {
-                    e.preventDefault();
-                    onGoToHome();
-                  }
-                }}
-                className="flex items-center gap-2 sm:gap-2.5 group"
-              >
-                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-[#D4AF37] via-[#B8860B] to-[#996515] p-0.5 shadow-[0_0_15px_rgba(212,175,55,0.4)] group-hover:shadow-[0_0_25px_rgba(212,175,55,0.7)] transition-all duration-300 shrink-0">
-                  <div className="w-full h-full bg-black rounded-[10px] flex items-center justify-center">
-                    <span className="font-mono font-black text-xs sm:text-sm text-[#D4AF37] tracking-tighter">AQ</span>
-                  </div>
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5 sm:gap-2">
-                    <span className="font-bold tracking-tight text-white text-sm sm:text-base lg:text-lg group-hover:text-[#D4AF37] transition whitespace-nowrap">
-                      AQARI
-                    </span>
-                    <span className="text-[9px] sm:text-[10px] uppercase font-mono px-1 sm:px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 tracking-wider hidden xs:inline-block">
-                      TERMINAL
-                    </span>
-                  </div>
-                  <div className="text-[9px] sm:text-[10px] text-zinc-400 font-mono flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span className="hidden sm:inline">INSTITUTIONAL ANALYTICS • </span>
-                    <span className="text-emerald-400 font-semibold">BENCHMARKS</span>
-                  </div>
-                </div>
-              </a>
-
-              {/* Quick Links across all 7 sections */}
-              <div className="hidden xl:flex items-center gap-0.5 ml-4 text-xs text-zinc-400 font-medium">
-                {HOMEPAGE_NAV_LINKS.map((item) => {
-                  const active = activeSectionId === item.id;
-                  return (
-                    <a
-                      key={item.id}
-                      href={item.href}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        scrollToSection(item.id);
-                      }}
-                      className={`px-2.5 py-1.5 rounded-lg transition whitespace-nowrap ${
-                        active
-                          ? 'text-[#D4AF37] bg-[#D4AF37]/10 font-semibold'
-                          : 'hover:text-white hover:bg-white/5'
-                      }`}
-                    >
-                      {item.label}
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              {user && license ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
-                      {isExpiringIn1Day ? (
-                        <button
-                          onClick={onOpenPricing}
-                          className="flex items-center gap-1.5 text-xs font-mono px-2.5 py-0.5 rounded-lg bg-red-950/80 border border-red-500/60 text-red-300 hover:text-white transition cursor-pointer"
-                        >
-                          <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                          <span className="text-red-400 font-bold uppercase tracking-wider">
-                            {license.displayName} • {piecesLeftDisplay} • 1d left
-                          </span>
-                        </button>
-                      ) : (
-                        <div className="flex items-center gap-1.5 text-xs font-mono">
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              isFreePlan ? 'bg-[#D4AF37]' : isExpired ? 'bg-rose-500' : 'bg-emerald-400'
-                            } animate-pulse`}
-                          />
-                          <span
-                            className={`${
-                              isFreePlan ? 'text-[#D4AF37]' : isExpired ? 'text-rose-400' : 'text-emerald-400'
-                            } font-bold uppercase tracking-wider`}
-                          >
-                            {license.displayName}
-                          </span>
-                          <span className="text-zinc-500">•</span>
-                          <span className="text-zinc-200 font-semibold">{piecesLeftDisplay}</span>
-                          {extraPieces > 0 && (
-                            <>
-                              <span className="text-zinc-500">•</span>
-                              <span className="text-emerald-300 font-semibold">+{extraPieces} Extra</span>
-                            </>
-                          )}
-                          <span className="text-zinc-500">•</span>
-                          <span className="text-zinc-300 font-medium">
-                            {isFreePlan ? 'No Expiry' : isExpired ? 'Expired' : `${daysLeft} days left`}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {isFreePlan
-                      ? `Free plan (no time expiry) • ${piecesLeftDisplay}${extraPieces > 0 ? ` • +${extraPieces} Extra Pieces` : ''}`
-                      : isExpired
-                      ? `${license.daysTotal}-day pass expired (${extraPieces} standalone Extra Pieces remaining)`
-                      : `${license.daysTotal}-day one-time pass (No auto-renew) • ${license.displayName} (${daysLeft}d remaining)`}
-                  </TooltipContent>
-                </Tooltip>
-              ) : null}
-
-              {onToggleLang && (
+          <div className="max-w-7xl mx-auto flex flex-col gap-2 w-full min-w-0">
+            {/* ROW 1: Logo + Plan/Pieces/Days + Language Toggle + User Email (Truncated w/ Tooltip) */}
+            <div className="flex items-center justify-between gap-2 sm:gap-3 w-full min-w-0">
+              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={onToggleLang}
-                  aria-label="Toggle language"
-                  title={lang === 'ar' ? 'Switch to English' : 'التبديل إلى العربية'}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs font-mono font-bold text-zinc-200 hover:text-[#D4AF37] transition cursor-pointer min-h-[40px] shrink-0"
+                  onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+                  className="xl:hidden p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer transition shrink-0"
+                  aria-label="Toggle mobile navigation sidebar"
                 >
-                  <Globe className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                  <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
+                  {mobileSidebarOpen ? (
+                    <X className="w-5 h-5 text-[#D4AF37]" />
+                  ) : (
+                    <Menu className="w-5 h-5 text-white" />
+                  )}
                 </button>
-              )}
 
-              {!user ? (
-                <motion.button
-                  type="button"
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.99 }}
-                  transition={{ duration: 0.15 }}
-                  onClick={onOpenAuth}
-                  className="relative inline-flex items-center justify-center p-0.5 overflow-hidden rounded-xl group cursor-pointer min-h-[44px] shrink-0 border border-[#D4AF37]/60 hover:border-[#D4AF37]"
-                  title="Sign in to Terminal"
+                <a
+                  href="#/landing"
+                  onClick={(e) => {
+                    if (onGoToHome) {
+                      e.preventDefault();
+                      onGoToHome();
+                    }
+                  }}
+                  className="flex items-center gap-2 sm:gap-2.5 group shrink-0"
                 >
-                  <span className="w-full h-full bg-gradient-to-br from-[#D4AF37] via-[#C5A028] to-[#996515] group-hover:from-[#F3E5AB] group-hover:to-[#D4AF37] absolute opacity-20 group-hover:opacity-100 transition"></span>
-                  <span className="relative px-2.5 sm:px-4 py-1.5 sm:py-2 transition-all ease-out bg-black rounded-[10px] group-hover:bg-opacity-0 duration-300 flex items-center gap-1.5 sm:gap-2">
-                    <Sparkles className="w-3.5 h-3.5 text-[#D4AF37] group-hover:text-black transition shrink-0" />
-                    <span className="text-xs font-bold text-white group-hover:text-black tracking-wide whitespace-nowrap">
-                      <span className="inline sm:hidden">Sign In</span>
-                      <span className="hidden sm:inline">Sign in to Terminal</span>
-                    </span>
-                  </span>
-                </motion.button>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        className="flex items-center gap-2 px-2 py-1 sm:p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs text-white transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/50 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 justify-center"
-                        title={user.email}
-                      >
-                        <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#D4AF37] to-[#8B5CF6] flex items-center justify-center text-black font-bold text-xs uppercase shadow-sm overflow-hidden shrink-0">
-                          {user.picture ? (
-                            <img src={user.picture} alt={user.email} loading="lazy" className="w-full h-full object-cover" />
-                          ) : (
-                            user.email.charAt(0).toUpperCase()
-                          )}
-                        </div>
-                        <div className="text-left hidden lg:block pr-1">
-                          <div className="text-[11px] font-semibold text-white truncate max-w-[120px] leading-tight">
-                            {user.email}
-                          </div>
-                          <div className="text-[9px] font-mono text-[#D4AF37] uppercase font-bold">
-                            {license?.displayName || 'FREE'}
-                          </div>
-                        </div>
-                        <ChevronDown className="w-3 h-3 text-zinc-400 transition-transform" />
-                      </button>
-                    </DropdownMenuTrigger>
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-[#D4AF37] via-[#B8860B] to-[#996515] p-0.5 shadow-[0_0_15px_rgba(212,175,55,0.4)] group-hover:shadow-[0_0_25px_rgba(212,175,55,0.7)] transition-all duration-300 shrink-0">
+                    <div className="w-full h-full bg-black rounded-[10px] flex items-center justify-center">
+                      <span className="font-mono font-black text-xs sm:text-sm text-[#D4AF37] tracking-tighter">
+                        AQ
+                      </span>
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                      <span className="font-bold tracking-tight text-white text-sm sm:text-base lg:text-lg group-hover:text-[#D4AF37] transition whitespace-nowrap">
+                        AQARI
+                      </span>
+                      <span className="text-[9px] sm:text-[10px] uppercase font-mono px-1 sm:px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 tracking-wider hidden sm:inline-block whitespace-nowrap">
+                        TERMINAL
+                      </span>
+                    </div>
+                    <div className="text-[9px] sm:text-[10px] text-zinc-400 font-mono flex items-center gap-1 whitespace-nowrap">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                      <span className="hidden md:inline">INSTITUTIONAL ANALYTICS • </span>
+                      <span className="text-emerald-400 font-semibold">BENCHMARKS</span>
+                    </div>
+                  </div>
+                </a>
+              </div>
 
-                    <DropdownMenuContent align="end" className="w-64">
-                      <div className="p-3 bg-white/[0.03] rounded-xl border border-white/[0.05] mb-2">
-                        <div className="text-[10px] font-mono text-zinc-400 uppercase tracking-wider">
-                          Active Profile
-                        </div>
-                        <div className="text-xs font-medium text-white truncate mt-0.5">
-                          {user.email}
-                        </div>
-                        <div className="mt-2 pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px]">
-                          <span className="text-zinc-400">Plan:</span>
-                          <span className="text-[#D4AF37] font-bold uppercase font-mono">
-                            {license?.displayName} {isFreePlan ? '' : `• ${daysLeft}d left`}
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
-                          <span className="text-zinc-400">Balance:</span>
-                          <span className="text-emerald-400 font-bold">{piecesLeftDisplay}</span>
-                        </div>
-                        {extraPieces > 0 && (
-                          <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
-                            <span className="text-zinc-400">Extra Pieces:</span>
-                            <span className="text-emerald-300 font-bold">+{extraPieces} Pieces</span>
+              <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 justify-end">
+                {user && license ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.08] whitespace-nowrap shrink-0">
+                        {isExpiringIn1Day ? (
+                          <button
+                            type="button"
+                            onClick={onOpenPricing}
+                            className="flex items-center gap-1.5 text-xs font-mono px-2 py-0.5 rounded-lg bg-red-950/80 border border-red-500/60 text-red-300 hover:text-white transition cursor-pointer"
+                          >
+                            <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                            <span
+                              dir="ltr"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                              className="text-red-400 font-bold uppercase tracking-wider"
+                            >
+                              {license.displayName} • {piecesLeftDisplay} • 1d left
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-1.5 text-xs font-mono">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isFreePlan ? 'bg-[#D4AF37]' : isExpired ? 'bg-rose-500' : 'bg-emerald-400'
+                              } animate-pulse`}
+                            />
+                            <span
+                              className={`${
+                                isFreePlan ? 'text-[#D4AF37]' : isExpired ? 'text-rose-400' : 'text-emerald-400'
+                              } font-bold uppercase tracking-wider`}
+                            >
+                              {license.displayName}
+                            </span>
+                            <span className="text-zinc-500">•</span>
+                            <span
+                              dir="ltr"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                              className="text-zinc-200 font-semibold"
+                            >
+                              {piecesLeftDisplay}
+                            </span>
+                            {extraPieces > 0 && (
+                              <>
+                                <span className="text-zinc-500">•</span>
+                                <span
+                                  dir="ltr"
+                                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                                  className="text-emerald-300 font-semibold"
+                                >
+                                  +{extraPieces} Extra
+                                </span>
+                              </>
+                            )}
+                            <span className="text-zinc-500">•</span>
+                            <span
+                              dir="ltr"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                              className="text-zinc-300 font-medium"
+                            >
+                              {daysLeftDisplay}
+                            </span>
                           </div>
                         )}
                       </div>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {isFreePlan
+                        ? `Free plan (no time expiry) • ${piecesLeftDisplay}${extraPieces > 0 ? ` • +${extraPieces} Extra Pieces` : ''}`
+                        : isExpired
+                        ? `${license.daysTotal}-day pass expired (${extraPieces} standalone Extra Pieces remaining)`
+                        : `${license.daysTotal}-day one-time pass (No auto-renew) • ${license.displayName} (${daysLeft}d remaining)`}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : null}
 
-                      <DropdownMenuItem
-                        onSelect={() => onGoToTerminal()}
-                        className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-black bg-[#D4AF37] hover:brightness-110 focus:bg-[#F3E5AB] focus:text-black mb-1 font-mono font-bold"
-                      >
-                        <Sparkles className="w-3.5 h-3.5 fill-black" />
-                        <span>Enter Terminal</span>
-                      </DropdownMenuItem>
+                {onToggleLang && (
+                  <button
+                    type="button"
+                    onClick={onToggleLang}
+                    aria-label="Toggle language"
+                    title={isAr ? 'Switch to English' : 'التبديل إلى العربية'}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs font-mono font-bold text-zinc-200 hover:text-[#D4AF37] transition cursor-pointer min-h-[38px] shrink-0"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                    <span>{isAr ? 'EN' : 'عربي'}</span>
+                  </button>
+                )}
 
-                      {(user.plan === 'free' || isExpiredLocked) && (
+                {!user ? (
+                  <motion.button
+                    type="button"
+                    whileHover={{ scale: 1.02 }}
+                    whileTap={{ scale: 0.99 }}
+                    transition={{ duration: 0.15 }}
+                    onClick={onOpenAuth}
+                    className="relative inline-flex items-center justify-center p-0.5 overflow-hidden rounded-xl group cursor-pointer min-h-[40px] shrink-0 border border-[#D4AF37]/60 hover:border-[#D4AF37]"
+                    title={isAr ? 'تسجيل الدخول للمحطة' : 'Sign in to Terminal'}
+                  >
+                    <span className="w-full h-full bg-gradient-to-br from-[#D4AF37] via-[#C5A028] to-[#996515] group-hover:from-[#F3E5AB] group-hover:to-[#D4AF37] absolute opacity-20 group-hover:opacity-100 transition"></span>
+                    <span className="relative px-2.5 sm:px-3.5 py-1.5 transition-all ease-out bg-black rounded-[10px] group-hover:bg-opacity-0 duration-300 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#D4AF37] group-hover:text-black transition shrink-0" />
+                      <span className="text-xs font-bold text-white group-hover:text-black tracking-wide whitespace-nowrap">
+                        <span className="inline sm:hidden">{isAr ? 'دخول' : 'Sign In'}</span>
+                        <span className="hidden sm:inline">
+                          {isAr ? 'تسجيل الدخول للمحطة' : 'Sign in to Terminal'}
+                        </span>
+                      </span>
+                    </span>
+                  </motion.button>
+                ) : (
+                  <div className="flex items-center gap-2 shrink-0 min-w-0">
+                    <DropdownMenu>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <DropdownMenuTrigger asChild>
+                            <button
+                              type="button"
+                              className="flex items-center gap-2 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs text-white transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/50 min-h-[40px] max-w-[240px] justify-center"
+                              title={user.email}
+                            >
+                              <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#D4AF37] to-[#8B5CF6] flex items-center justify-center text-black font-bold text-xs uppercase shadow-sm overflow-hidden shrink-0">
+                                {user.picture ? (
+                                  <img
+                                    src={user.picture}
+                                    alt={user.email}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  user.email.charAt(0).toUpperCase()
+                                )}
+                              </div>
+                              <div className="text-left hidden sm:block min-w-0">
+                                <div className="text-[11px] font-semibold text-white truncate max-w-[140px] md:max-w-[170px] leading-tight">
+                                  {user.email}
+                                </div>
+                                <div className="text-[9px] font-mono text-[#D4AF37] uppercase font-bold truncate">
+                                  {license?.displayName || 'FREE'}
+                                </div>
+                              </div>
+                              <ChevronDown className="w-3 h-3 text-zinc-400 transition-transform shrink-0" />
+                            </button>
+                          </DropdownMenuTrigger>
+                        </TooltipTrigger>
+                        <TooltipContent>
+                          <span dir="ltr">{user.email}</span>
+                        </TooltipContent>
+                      </Tooltip>
+
+                      <DropdownMenuContent align="end" className="w-64">
+                        <div className="p-3 bg-white/[0.03] rounded-xl border border-white/[0.05] mb-2">
+                          <div className="text-[10px] font-mono text-zinc-400 uppercase tracking-wider">
+                            {isAr ? 'الحساب النشط' : 'Active Profile'}
+                          </div>
+                          <div className="text-xs font-medium text-white truncate mt-0.5" title={user.email}>
+                            {user.email}
+                          </div>
+                          <div className="mt-2 pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px]">
+                            <span className="text-zinc-400">{isAr ? 'الباقة:' : 'Plan:'}</span>
+                            <span
+                              dir="ltr"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                              className="text-[#D4AF37] font-bold uppercase font-mono"
+                            >
+                              {license?.displayName} {isFreePlan ? '' : `• ${daysLeft}d left`}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
+                            <span className="text-zinc-400">{isAr ? 'الرصيد:' : 'Balance:'}</span>
+                            <span
+                              dir="ltr"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                              className="text-emerald-400 font-bold"
+                            >
+                              {piecesLeftDisplay}
+                            </span>
+                          </div>
+                          {extraPieces > 0 && (
+                            <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
+                              <span className="text-zinc-400">{isAr ? 'رصيد إضافي:' : 'Extra Pieces:'}</span>
+                              <span
+                                dir="ltr"
+                                style={{ fontVariantNumeric: 'tabular-nums' }}
+                                className="text-emerald-300 font-bold"
+                              >
+                                +{extraPieces} Pieces
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
                         <DropdownMenuItem
-                          onSelect={() => onOpenPricing()}
-                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-white bg-white/[0.06] hover:bg-white/[0.12] mb-1"
+                          onSelect={() => onGoToTerminal()}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs text-black bg-[#D4AF37] hover:brightness-110 focus:bg-[#F3E5AB] focus:text-black mb-1 font-mono font-bold"
                         >
-                          <Zap className="w-3.5 h-3.5 text-[#D4AF37]" />
-                          <span>{isExpiredLocked ? 'Renew Plan' : 'Upgrade Plan'}</span>
+                          <Sparkles className="w-3.5 h-3.5 fill-black" />
+                          <span>{isAr ? 'دخول المحطة' : 'Enter Terminal'}</span>
                         </DropdownMenuItem>
-                      )}
 
-                      <DropdownMenuSeparator />
+                        {(user.plan === 'free' || isExpiredLocked) && (
+                          <DropdownMenuItem
+                            onSelect={() => onOpenPricing()}
+                            className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-white bg-white/[0.06] hover:bg-white/[0.12] mb-1"
+                          >
+                            <Zap className="w-3.5 h-3.5 text-[#D4AF37]" />
+                            <span>
+                              {isExpiredLocked
+                                ? isAr
+                                  ? 'تجديد الباقة'
+                                  : 'Renew Plan'
+                                : isAr
+                                ? 'ترقية الباقة'
+                                : 'Upgrade Plan'}
+                            </span>
+                          </DropdownMenuItem>
+                        )}
 
-                      <DropdownMenuItem
-                        onSelect={() => onSignOut(false)}
-                        className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-rose-400 focus:bg-rose-500/15 focus:text-rose-300"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>Sign Out</span>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              )}
+                        <DropdownMenuSeparator />
+
+                        <DropdownMenuItem
+                          onSelect={() => onSignOut(false)}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-rose-400 focus:bg-rose-500/15 focus:text-rose-300"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* ROW 2: Centered Section Navigation Links (wrap allowed, never cut off at 1280/1440/1920) */}
+            <div className="hidden xl:flex items-center justify-center flex-wrap gap-1.5 w-full pt-2 border-t border-white/[0.06] text-xs font-medium text-zinc-400">
+              {HOMEPAGE_NAV_LINKS.map((item) => {
+                const active = activeSectionId === item.id;
+                return (
+                  <a
+                    key={item.id}
+                    href={item.href}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      scrollToSection(item.id);
+                    }}
+                    className={`px-3 py-1 rounded-lg transition whitespace-nowrap ${
+                      active
+                        ? 'text-[#D4AF37] bg-[#D4AF37]/15 border border-[#D4AF37]/40 font-semibold'
+                        : 'hover:text-white hover:bg-white/[0.06] border border-transparent'
+                    }`}
+                  >
+                    {isAr ? item.labelAr : item.label}
+                  </a>
+                );
+              })}
             </div>
           </div>
         </nav>

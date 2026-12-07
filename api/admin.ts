@@ -1725,10 +1725,14 @@ export default async function handler(req: any, res: any) {
             amount: p.amount,
             currency: p.currency || 'USD',
             status: p.status || 'completed',
-            refundNeeded: p.status === 'duplicate_refund_needed',
+            refundNeeded:
+              p.status === 'duplicate_refund_needed' ||
+              p.status === 'quantity_mismatch_refund_needed',
             label:
               p.status === 'duplicate_refund_needed'
                 ? 'Duplicate - Refund needed'
+                : p.status === 'quantity_mismatch_refund_needed'
+                ? 'Quantity > 1 - Refund / Manual Review'
                 : undefined,
             note: p.note,
             refunded_at: p.refunded_at,
@@ -1744,13 +1748,23 @@ export default async function handler(req: any, res: any) {
           for (const p of Array.isArray(u.payments) ? u.payments : []) {
             const oid = String(p.order_id || p.id || '');
             if (!oid || byOrderId.has(oid)) continue;
+            const payStatus = String(p.status || 'completed');
             byOrderId.set(oid, {
               ...p,
               transactionId: oid,
               userId: u.userId || '',
               userEmail: uEmail,
               userName: u.name,
-              status: p.status || 'completed',
+              status: payStatus,
+              refundNeeded:
+                payStatus === 'duplicate_refund_needed' ||
+                payStatus === 'quantity_mismatch_refund_needed',
+              label:
+                payStatus === 'duplicate_refund_needed'
+                  ? 'Duplicate - Refund needed'
+                  : payStatus === 'quantity_mismatch_refund_needed'
+                  ? 'Quantity > 1 - Refund / Manual Review'
+                  : undefined,
             });
           }
         }
@@ -2356,9 +2370,11 @@ export default async function handler(req: any, res: any) {
         if (req.method !== 'GET') {
           return res.status(405).json({ error: 'Method not allowed' });
         }
+        const diag = getMissingServerEnvDiagnostics();
         return res.status(200).json({
           success: true,
-          ...getMissingServerEnvDiagnostics(),
+          ...diag,
+          diagnostics: diag,
         });
       }
 

@@ -123,6 +123,7 @@ import {
   isPlaceholderPriceId,
   isValidPaddlePriceId,
   getMissingServerEnvDiagnostics,
+  PADDLE_QUANTITY_LOCK_MESSAGE,
 } from '../lib/paddle.js';
 import { dispatchEmail, buildEmailLoginLinkEmail } from '../lib/mailer.js';
 import {
@@ -331,6 +332,8 @@ interface DynamicPlanPublic {
   isContractPricing?: boolean;
   noPublicPrice?: boolean;
   noCheckout?: boolean;
+  monthlyAvailable?: boolean;
+  yearlyAvailable?: boolean;
   features: string[];
   launchDiscountActive?: boolean;
 }
@@ -1895,7 +1898,13 @@ interface UsedOrderRecord {
   switched_message?: string | null;
   analyses: number;
   amount: number;
-  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled' | 'duplicate_refund_needed';
+  status?:
+    | 'completed'
+    | 'refunded'
+    | 'chargeback'
+    | 'canceled'
+    | 'duplicate_refund_needed'
+    | 'quantity_mismatch_refund_needed';
   refunded_at?: number;
   refund_reason?: string;
   timestamp?: string;
@@ -2408,12 +2417,24 @@ async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
       : createDefaultPricingConfig();
   const now = Date.now();
   const daysRemaining = Math.max(0, Math.ceil((cfg.launchEndsAt - now) / (24 * 60 * 60 * 1000)));
+  const paddleEnv = resolvePaddleEnvironment();
+  const serverCatalog = getServerPrices(paddleEnv.isSandbox);
   const plansMap = {} as Record<PlanKey, DynamicPlanPublic>;
   const plansList: DynamicPlanPublic[] = [];
 
   for (const k of ['free', 'starter', 'pro', 'enterprise', 'institutional'] as PlanKey[]) {
     const p = cfg.plans[k] || buildStoredPlanEntry(k);
     const def = PLAN_DEFINITIONS[k];
+    const monthlyAvailable =
+      k === 'free'
+        ? true
+        : k === 'starter' || k === 'pro' || k === 'enterprise'
+        ? isValidPaddlePriceId(serverCatalog.plans[k].priceId)
+        : false;
+    const yearlyAvailable =
+      k === 'starter' || k === 'pro' || k === 'enterprise'
+        ? isValidPaddlePriceId(serverCatalog.yearlyPlans[k].priceId)
+        : false;
     const entry: DynamicPlanPublic = {
       id: k,
       key: k,
@@ -2444,6 +2465,8 @@ async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
       isContractPricing: p.isContractPricing ?? Boolean(def.isContractPricing),
       noPublicPrice: p.noPublicPrice ?? Boolean(def.noPublicPrice),
       noCheckout: p.noCheckout ?? Boolean(def.noCheckout),
+      monthlyAvailable,
+      yearlyAvailable,
       features: [...p.features],
       launchDiscountActive: cfg.launchDiscountActive,
     };
@@ -2461,9 +2484,9 @@ async function getPricingPublicPayload(): Promise<PricingPublicPayload> {
     plans: plansList,
     plansMap,
     availableCreditPacks: {
-      pack_25: true,
-      pack_100: true,
-      pack_500: true,
+      pack_25: isValidPaddlePriceId(serverCatalog.packs.pack_25.priceId),
+      pack_100: isValidPaddlePriceId(serverCatalog.packs.pack_100.priceId),
+      pack_500: isValidPaddlePriceId(serverCatalog.packs.pack_500.priceId),
     },
     institutionalCheckoutAvailable: false,
   };
@@ -7540,6 +7563,18 @@ export default async function handler(req: any, res: any) {
           ).trim();
 
           const serverItemMatch = resolveServerItemFromPriceId(itemPriceId, paddleEnv.isSandbox);
+          const verifyItems = Array.isArray(txnData?.items) ? txnData.items : [];
+          const verifyTotalQty =
+            verifyItems.length > 0
+              ? verifyItems.reduce(
+                  (sum: number, it: any) => sum + Math.max(0, Number(it?.quantity ?? 1)),
+                  0
+                )
+              : 1;
+          const verifyInvalidQty =
+            verifyItems.some((it: any) => Number(it?.quantity ?? 1) !== 1) ||
+            verifyTotalQty !== 1;
+
           const matchedCreditPack =
             serverItemMatch?.type === 'credit_pack'
               ? EXTRA_CREDIT_PACKS.find((p) => p.id === serverItemMatch.pack.id)
@@ -7551,6 +7586,62 @@ export default async function handler(req: any, res: any) {
                   amountUSD,
                   prices,
                 });
+
+          if (verifyInvalidQty) {
+            const qtyPlan: PlanKey =
+              serverItemMatch?.type === 'plan'
+                ? serverItemMatch.plan
+                : txnData?.custom_data?.plan && parseAllowlistedCheckoutPlan(String(txnData.custom_data.plan))
+                ? parseAllowlistedCheckoutPlan(String(txnData.custom_data.plan))!
+                : 'pro';
+            const qtyPeriod: BillingPeriod =
+              serverItemMatch?.type === 'plan'
+                ? serverItemMatch.period
+                : normalizeBillingPeriod(txnData?.custom_data?.period);
+            await savePayment(String(txnData.id), {
+              order_id: String(txnData.id),
+              login_email: loginEmail,
+              payment_email: paymentEmail || loginEmail,
+              plan: qtyPlan,
+              plan_display: matchedCreditPack
+                ? matchedCreditPack.label
+                : PLAN_DEFINITIONS[qtyPlan].displayName,
+              period: qtyPeriod,
+              purchase_type: matchedCreditPack ? 'credit_pack' : 'plan',
+              ...(matchedCreditPack ? { pack_id: matchedCreditPack.id } : {}),
+              analyses: 0,
+              credits: 0,
+              amount: amountUSD,
+              currency: String(txnData?.currency_code || 'USD').toUpperCase(),
+              status: 'quantity_mismatch_refund_needed',
+              refund_reason: 'Quantity > 1 - Refund / Manual Review',
+              note: `Rejected multi-quantity transaction (quantity=${verifyTotalQty}). ${PADDLE_QUANTITY_LOCK_MESSAGE}`,
+              test_mode: verifiedBaseUrl.includes('sandbox'),
+              used_at: Date.now(),
+            }).catch(() => {});
+            await logAdminAction({
+              adminEmail: 'paddle-verify',
+              targetEmail: loginEmail,
+              action: 'QUANTITY_MISMATCH_REFUND_NEEDED',
+              details: {
+                transactionId: String(txnData.id),
+                quantity: verifyTotalQty,
+                amount: amountUSD,
+                purchaseType: matchedCreditPack ? 'credit_pack' : 'plan',
+              },
+              ip: getClientIp(req),
+            }).catch(() => {});
+            return res.status(400).json({
+              success: false,
+              verified: false,
+              quantityMismatch: true,
+              quantity: verifyTotalQty,
+              refundNeeded: true,
+              code: 'QUANTITY_LOCKED_TO_ONE',
+              error: PADDLE_QUANTITY_LOCK_MESSAGE,
+              warning: PADDLE_QUANTITY_LOCK_MESSAGE,
+            });
+          }
 
           if (matchedCreditPack) {
             const targetCreditEmail = loginEmail;
@@ -11424,6 +11515,12 @@ export default async function handler(req: any, res: any) {
           const isLaunchPrice = Boolean(pricing.launchDiscountActive);
 
           const validPlan: 'starter' | 'pro' | 'enterprise' = allowlistedPlan;
+          const monthlyEnvCandidates =
+            validPlan === 'starter'
+              ? ['PADDLE_PRICE_ID_STARTER_MONTHLY', 'PADDLE_PRICE_ID_STARTER']
+              : validPlan === 'pro'
+              ? ['PADDLE_PRICE_ID_PRO_MONTHLY', 'PADDLE_PRICE_ID_PRO']
+              : ['PADDLE_PRICE_ID_SOVEREIGN_MONTHLY', 'PADDLE_PRICE_ID_SOVEREIGN'];
           const planPriceEnvName =
             billingPeriod === 'yearly'
               ? validPlan === 'starter'
@@ -11431,11 +11528,8 @@ export default async function handler(req: any, res: any) {
                 : validPlan === 'pro'
                 ? 'PADDLE_PRICE_ID_PRO_YEARLY'
                 : 'PADDLE_PRICE_ID_SOVEREIGN_YEARLY'
-              : validPlan === 'starter'
-              ? 'PADDLE_PRICE_ID_STARTER'
-              : validPlan === 'pro'
-              ? 'PADDLE_PRICE_ID_PRO'
-              : 'PADDLE_PRICE_ID_SOVEREIGN';
+              : monthlyEnvCandidates.find((name) => String(process.env[name] || '').trim()) ||
+                monthlyEnvCandidates[0];
           const rawPlanPriceEnv = String(process.env[planPriceEnvName] || '').trim();
           const serverPlanConfig =
             billingPeriod === 'yearly'
@@ -11849,13 +11943,15 @@ export default async function handler(req: any, res: any) {
           },
           { req }
         );
+        const loginDiag = getMissingServerEnvDiagnostics();
         return res.status(200).json({
           success: true,
           authenticated: true,
           isAdmin: true,
           email: user.email,
           authMethod,
-          envDiagnostics: getMissingServerEnvDiagnostics(),
+          envDiagnostics: loginDiag,
+          diagnostics: loginDiag,
         });
       }
 
@@ -11873,9 +11969,11 @@ export default async function handler(req: any, res: any) {
             error: adminAuth.error,
           });
         }
+        const diag = getMissingServerEnvDiagnostics();
         return res.status(200).json({
           success: true,
-          ...getMissingServerEnvDiagnostics(),
+          ...diag,
+          diagnostics: diag,
         });
       }
 
@@ -12842,6 +12940,75 @@ export default async function handler(req: any, res: any) {
             event_type: eventName,
             order_id: orderId,
             reason: 'One-time fulfillment handles transaction.completed only.',
+          });
+        }
+
+        const whItems = Array.isArray(dataObj?.items) ? dataObj.items : [];
+        const whTotalQty =
+          whItems.length > 0
+            ? whItems.reduce(
+                (sum: number, it: any) => sum + Math.max(0, Number(it?.quantity ?? 1)),
+                0
+              )
+            : 1;
+        const whInvalidQty =
+          whItems.some((it: any) => Number(it?.quantity ?? 1) !== 1) || whTotalQty !== 1;
+
+        if (whInvalidQty) {
+          const qtyTargetEmail = accountEmail || customerEmail || 'unknown@paddle-webhook';
+          await savePayment(orderId, {
+            order_id: orderId,
+            login_email: qtyTargetEmail,
+            payment_email: customerEmail || qtyTargetEmail,
+            plan: resolvedPlan,
+            plan_display:
+              isCreditPackPurchase && matchedCreditPack
+                ? matchedCreditPack.label
+                : PLAN_DEFINITIONS[resolvedPlan].displayName,
+            period: resolvedPeriod,
+            purchase_type: isCreditPackPurchase ? 'credit_pack' : 'plan',
+            ...(matchedCreditPack ? { pack_id: matchedCreditPack.id } : {}),
+            analyses: 0,
+            credits: 0,
+            amount: Number.isFinite(amountUSD) ? amountUSD : 0,
+            currency: String(dataObj?.currency_code || 'USD').toUpperCase(),
+            status: 'quantity_mismatch_refund_needed',
+            refund_reason: 'Quantity > 1 - Refund / Manual Review',
+            note: `Rejected multi-quantity transaction (quantity=${whTotalQty}). ${PADDLE_QUANTITY_LOCK_MESSAGE}`,
+            test_mode: isTestEnv,
+            used_at: Date.now(),
+          }).catch(() => {});
+          await logAdminAction({
+            adminEmail: 'paddle-webhook',
+            targetEmail: qtyTargetEmail,
+            action: 'QUANTITY_MISMATCH_REFUND_NEEDED',
+            details: {
+              transactionId: orderId,
+              eventName,
+              quantity: whTotalQty,
+              amount: Number.isFinite(amountUSD) ? amountUSD : 0,
+              purchaseType: isCreditPackPurchase ? 'credit_pack' : 'plan',
+              plan: resolvedPlan,
+              period: resolvedPeriod,
+            },
+            ip: getClientIp(req),
+          }).catch(() => {});
+
+          return res.status(200).json({
+            ok: true,
+            success: true,
+            received: true,
+            verified: true,
+            ignored: true,
+            blocked: true,
+            quantityMismatch: true,
+            quantity: whTotalQty,
+            refundNeeded: true,
+            code: 'QUANTITY_LOCKED_TO_ONE',
+            warning: PADDLE_QUANTITY_LOCK_MESSAGE,
+            event_type: eventName,
+            order_id: orderId,
+            transaction_id: orderId,
           });
         }
 

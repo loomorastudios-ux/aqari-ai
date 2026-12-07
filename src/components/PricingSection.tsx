@@ -58,6 +58,7 @@ interface PricingSectionProps {
   onGoToTerminal?: () => void;
   onOpenLegal?: (page: 'terms' | 'privacy' | 'refund' | 'disclaimer') => void;
   isStandalonePage?: boolean;
+  lang?: 'en' | 'ar';
 }
 
 type PaidTierCardKey = 'starter' | 'pro' | 'enterprise';
@@ -70,7 +71,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
   onGoToTerminal,
   onOpenLegal,
   isStandalonePage = false,
+  lang = 'en',
 }) => {
+  const isAr = lang === 'ar';
   const [livePricing, setLivePricing] = useState<PricingPublicPayload | null>(externalPricing || null);
   const [periodByPlan, setPeriodByPlan] = useState<Record<PaidTierCardKey, BillingPeriod>>({
     starter: 'monthly',
@@ -140,6 +143,15 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       window.removeEventListener('aqari:open-enterprise-modal', onOpenEnterprise);
     };
   }, []);
+
+  useEffect(() => {
+    if (!showEnterpriseModal || typeof document === 'undefined') return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [showEnterpriseModal]);
 
   const showError = (msg: string, keepOpen = false) => {
     setInfoToast(null);
@@ -325,8 +337,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         onError: (msg) => {
           console.error('[Paddle] Checkout failed in PricingSection:', msg);
           setLoadingPlan(null);
-          setLastFailedChoice({ plan: planId, period });
           const safeMsg = msg || 'Checkout unavailable, please try again in 1 minute';
+          if (/not configured|paddle_config_error|coming soon|missing paddle config/i.test(safeMsg)) {
+            setLastFailedChoice(null);
+            showInfo(isAr ? 'غير متاح حالياً - تواصل مع الدعم' : 'Coming soon - Contact Support');
+            return;
+          }
+          setLastFailedChoice({ plan: planId, period });
           showError(safeMsg, true);
           if (/authentication required|sign in/i.test(safeMsg)) {
             onOpenAuth();
@@ -339,9 +356,17 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     } catch (err: any) {
       console.error('[Paddle] Checkout exception in PricingSection:', err);
       setLoadingPlan(null);
-      setLastFailedChoice({ plan: planId, period });
       const rawMsg = String(err?.message || '');
       const safeMsg = rawMsg || 'Checkout unavailable, please try again in 1 minute';
+      if (
+        err?.code === 'PADDLE_CONFIG_ERROR' ||
+        /not configured|paddle_config_error|coming soon|missing paddle config/i.test(safeMsg)
+      ) {
+        setLastFailedChoice(null);
+        showInfo(isAr ? 'غير متاح حالياً - تواصل مع الدعم' : 'Coming soon - Contact Support');
+        return;
+      }
+      setLastFailedChoice({ plan: planId, period });
       showError(safeMsg, true);
       if (/authentication required|sign in/i.test(safeMsg)) {
         onOpenAuth();
@@ -423,7 +448,14 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
   const enterprise = getTierData('enterprise', sovereignPeriod);
   const institutional = getTierData('institutional', 'monthly');
 
+  const isPlanPriceAvailable = (tierId: PaidTierCardKey, cardPeriod: BillingPeriod): boolean => {
+    const dyn = findPlanPricing(livePricing, tierId);
+    if (!dyn) return true;
+    return cardPeriod === 'yearly' ? dyn.yearlyAvailable !== false : dyn.monthlyAvailable !== false;
+  };
+
   const isPaidTierDisabled = (tierId: PaidTierCardKey, cardPeriod: BillingPeriod): boolean => {
+    if (!isPlanPriceAvailable(tierId, cardPeriod)) return true;
     if (!hasActivePaidPlan || currentPlanKey !== tierId) return false;
     if (activePeriod === cardPeriod) return true;
     if (activePeriod === 'yearly' && cardPeriod === 'monthly') return true;
@@ -436,6 +468,9 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     cardPeriod: BillingPeriod,
     activePrice: number
   ): string => {
+    if (!isPlanPriceAvailable(tierId, cardPeriod)) {
+      return isAr ? 'قريباً' : 'Coming soon';
+    }
     const priceLabel = formatPrice(activePrice, currentCurrency);
     const periodSuffix = cardPeriod === 'yearly' ? ' Yearly' : '';
     if (hasActivePaidPlan && currentPlanKey === tierId) {
@@ -643,13 +678,19 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       <div className="text-center max-w-3xl mx-auto mb-10">
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/25 text-xs font-mono text-[#D4AF37] mb-3">
           <Sparkles className="w-3.5 h-3.5" />
-          <span>ONE-TIME PAYMENT, NO RENEWAL • MONTHLY (30D) OR YEARLY (360D)</span>
+          <span>
+            {isAr
+              ? 'دفع لمرة واحدة بدون تجديد تلقائي • شهري (30 يوم) أو سنوي (360 يوم)'
+              : 'ONE-TIME PAYMENT, NO RENEWAL • MONTHLY (30D) OR YEARLY (360D)'}
+          </span>
         </div>
         <h2 className="text-3xl sm:text-5xl font-bold tracking-tight text-white">
-          Transparent Terminal Pricing
+          {isAr ? 'باقات واضحة للمحطة التحليلية' : 'Transparent Terminal Pricing'}
         </h2>
         <p className="text-zinc-400 text-sm mt-3 leading-relaxed">
-          All plans are One-time payment, no renewal (30-day Monthly or 360-day Yearly passes, Quantity = 1 locked, zero auto-renewal). Toggle Monthly or Yearly per plan below.
+          {isAr
+            ? 'جميع الباقات دفع لمرة واحدة بدون تجديد (باقة 30 يوم أو 360 يوم، الكمية مقفلة على 1). Quantity is locked to 1. Multiple quantities will be refunded.'
+            : 'All plans are One-time payment, no renewal (30-day Monthly or 360-day Yearly passes, zero auto-renewal). Quantity is locked to 1. Multiple quantities will be refunded.'}
         </p>
 
         {launchActive && (
@@ -946,32 +987,47 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 shrink-0">
             {EXTRA_CREDIT_PACKS.map((pack) => {
               const isLoadingPack = loadingPackId === pack.id;
+              const isPackAvailable = livePricing?.availableCreditPacks?.[pack.id] !== false;
               return (
                 <button
                   key={pack.id}
                   type="button"
-                  disabled={loadingPackId !== null}
+                  disabled={loadingPackId !== null || !isPackAvailable}
                   onClick={() => void handleBuyExtraPack(pack.id)}
-                  className="w-full min-h-[44px] p-3.5 rounded-xl border border-[#D4AF37]/40 bg-black/70 hover:bg-[#D4AF37]/15 hover:border-[#D4AF37] text-left transition cursor-pointer disabled:opacity-60 shadow-md"
+                  className={`w-full min-h-[44px] p-3.5 rounded-xl border text-left transition shadow-md ${
+                    !isPackAvailable
+                      ? 'border-white/10 bg-black/40 opacity-60 cursor-not-allowed'
+                      : 'border-[#D4AF37]/40 bg-black/70 hover:bg-[#D4AF37]/15 hover:border-[#D4AF37] cursor-pointer disabled:opacity-60'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-mono font-black text-white">{pack.label}</span>
-                    <span className="text-sm font-mono font-black text-[#D4AF37]">
+                    <span
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="text-sm font-mono font-black text-[#D4AF37]"
+                    >
                       {formatPrice(pack.priceUSD, currentCurrency)}
                     </span>
                   </div>
                   <div className="text-[10px] font-mono text-zinc-400 mt-1">
                     {pack.badge || 'Standalone • Never expires'}
                   </div>
-                  <div className="text-[11px] font-mono font-bold text-emerald-400 mt-2 flex items-center justify-between gap-2">
-                    {isLoadingPack ? (
+                  <div
+                    className={`text-[11px] font-mono font-bold mt-2 flex items-center justify-between gap-2 ${
+                      !isPackAvailable ? 'text-zinc-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    {!isPackAvailable ? (
+                      <span>{isAr ? 'قريباً' : 'Coming soon'}</span>
+                    ) : isLoadingPack ? (
                       <span className="inline-flex items-center gap-1.5">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Opening...</span>
+                        <span>{isAr ? 'جاري الفتح...' : 'Opening...'}</span>
                       </span>
                     ) : (
                       <>
-                        <span>Buy {pack.label}</span>
+                        <span>{isAr ? `شراء ${pack.label}` : `Buy ${pack.label}`}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </>
                     )}
@@ -981,6 +1037,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
             })}
           </div>
         </div>
+        {(livePricing?.availableCreditPacks?.pack_25 === false ||
+          livePricing?.availableCreditPacks?.pack_100 === false ||
+          livePricing?.availableCreditPacks?.pack_500 === false) && (
+          <div className="text-[11px] font-mono text-zinc-400">
+            Extra Pieces coming soon - Contact Support
+          </div>
+        )}
       </div>
 
       {/* Required Checkout Policy Checkbox */}
@@ -1041,14 +1104,19 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           <span>Secure Paddle 256-Bit SSL Checkout</span>
         </span>
         <span className="text-zinc-600">•</span>
-        <span>One-time payment, no renewal (Qty 1 locked)</span>
+        <span>Quantity is locked to 1. Multiple quantities will be refunded.</span>
         <span className="text-zinc-600">•</span>
         <span>Cited Benchmark Sources Only (No live exchange claims or legal/tax guarantees)</span>
       </div>
 
-      {/* Enterprise Contract Inquiry Modal */}
+      {/* Enterprise Contract Inquiry Modal (100% Opaque Fullscreen #0A0A0A Sheet) */}
       {showEnterpriseModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl overflow-y-auto">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="AQARI Enterprise Contract Desk"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A0A0A] overflow-y-auto"
+        >
           <div className="relative w-full max-w-lg rounded-3xl bg-zinc-950 border border-sky-500/40 p-6 sm:p-8 shadow-2xl my-auto max-h-[92vh] overflow-y-auto">
             <button
               type="button"
@@ -1056,7 +1124,8 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 setShowEnterpriseModal(false);
                 setEntSuccessMsg(null);
               }}
-              className="absolute top-4 right-4 p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10"
+              aria-label="Close Enterprise Modal"
+              className="sticky top-0 ml-auto float-right p-2 rounded-full text-zinc-300 hover:text-white bg-black/70 hover:bg-white/15 border border-white/10 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>

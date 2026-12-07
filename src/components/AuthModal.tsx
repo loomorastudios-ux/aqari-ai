@@ -88,6 +88,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   }, [isOpen, initialEmail, isGoogleConfigured]);
 
   useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
     const handleOAuthMessage = async (event: MessageEvent) => {
       if (event.data && typeof event.data === 'object' && event.data.type === 'AQARI_GOOGLE_AUTH_CALLBACK') {
         const { accessToken, idToken, error } = event.data;
@@ -386,7 +395,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   return (
     <div
       id="loginModal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl animate-in fade-in duration-200 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A0A0A] overflow-y-auto"
     >
       <div className="relative w-full max-w-md rounded-[32px] glass-dropdown p-7 sm:p-9 border border-white/10 shadow-[0_25px_80px_rgba(0,0,0,0.85)] overflow-hidden my-auto">
         <div className="absolute -top-16 -right-16 w-44 h-44 bg-[#D4AF37]/20 rounded-full blur-2xl pointer-events-none" />

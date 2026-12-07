@@ -62,7 +62,13 @@ export interface ForensicPaymentEntry {
   amount: number;
   currency: string;
   test_mode: boolean;
-  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled';
+  status?:
+    | 'completed'
+    | 'refunded'
+    | 'chargeback'
+    | 'canceled'
+    | 'duplicate_refund_needed'
+    | 'quantity_mismatch_refund_needed';
   refund_policy_accepted_at?: string;
 }
 
@@ -275,7 +281,13 @@ export interface UsedOrderRecord {
   analyses: number;
   amount: number;
   currency?: string;
-  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled' | 'duplicate_refund_needed';
+  status?:
+    | 'completed'
+    | 'refunded'
+    | 'chargeback'
+    | 'canceled'
+    | 'duplicate_refund_needed'
+    | 'quantity_mismatch_refund_needed';
   note?: string;
   refunded_at?: number;
   refund_reason?: string;

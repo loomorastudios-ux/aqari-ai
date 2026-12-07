@@ -255,11 +255,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     adminCodeConfigured?: boolean;
     adminTokenConfigured?: boolean;
     paddleApiKeyConfigured?: boolean;
+    paddleWebhookSecretConfigured?: boolean;
     sessionSecretConfigured?: boolean;
     resendApiKeyConfigured?: boolean;
     extraPiecesConfigured?: boolean;
+    allPaddlePricesConfigured?: boolean;
+    paddlePricesConfigured?: Record<string, boolean>;
+    missingPaddlePrices?: string[];
     missing?: string[];
     missingExtraPieces?: string[];
+    configured?: string[];
   } | null>(null);
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [savingMaintenance, setSavingMaintenance] = useState(false);
@@ -924,7 +929,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const all = Array.isArray(data?.payments) ? data.payments : [];
         setDuplicatePayments(
           all.filter(
-            (p: any) => p?.refundNeeded || p?.status === 'duplicate_refund_needed'
+            (p: any) =>
+              p?.refundNeeded ||
+              p?.status === 'duplicate_refund_needed' ||
+              p?.status === 'quantity_mismatch_refund_needed'
           )
         );
       }
@@ -936,7 +944,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const res = await fetch('/api/app?action=admingetenvdiagnostics', { credentials: 'include' });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (data?.diagnostics) setEnvDiagnostics(data.diagnostics);
+        setEnvDiagnostics(data?.diagnostics || data);
       }
     } catch {}
   };
@@ -969,7 +977,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const res = await fetch('/api/app?action=admingetenvdiagnostics', { credentials: 'include' });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (data?.diagnostics) setEnvDiagnostics(data.diagnostics);
+        setEnvDiagnostics(data?.diagnostics || data);
         setAdminAuthenticated(true);
         setAdminAuthError(null);
         setAdminAuthEmail(currentUser?.email || 'Owner Admin');
@@ -1735,6 +1743,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 { key: 'ADMIN_CODE', ok: Boolean(envDiagnostics?.adminCodeConfigured) },
                 { key: 'ADMIN_TOKEN', ok: Boolean(envDiagnostics?.adminTokenConfigured) },
                 { key: 'PADDLE_API_KEY', ok: Boolean(envDiagnostics?.paddleApiKeyConfigured) },
+                { key: 'PADDLE_WEBHOOK_SECRET', ok: Boolean(envDiagnostics?.paddleWebhookSecretConfigured) },
                 { key: 'SESSION_SECRET', ok: Boolean(envDiagnostics?.sessionSecretConfigured) },
                 { key: 'RESEND_API_KEY', ok: Boolean(envDiagnostics?.resendApiKeyConfigured) },
                 { key: 'EXTRA_PIECES_PRICES', ok: Boolean(envDiagnostics?.extraPiecesConfigured) },
@@ -1753,22 +1762,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </span>
               ))}
             </div>
-            {((envDiagnostics?.missing?.length || 0) > 0 || (envDiagnostics?.missingExtraPieces?.length || 0) > 0) && (
+            {/* All 9 Required Paddle Price Envs Status */}
+            <div className="pt-1 border-t border-white/[0.08] space-y-1">
+              <div className="text-[10px] text-zinc-400 uppercase font-bold">
+                All 9 Required Paddle Price Envs:
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                {[
+                  'PADDLE_PRICE_ID_STARTER_MONTHLY',
+                  'PADDLE_PRICE_ID_STARTER_YEARLY',
+                  'PADDLE_PRICE_ID_PRO_MONTHLY',
+                  'PADDLE_PRICE_ID_PRO_YEARLY',
+                  'PADDLE_PRICE_ID_SOVEREIGN_MONTHLY',
+                  'PADDLE_PRICE_ID_SOVEREIGN_YEARLY',
+                  'PADDLE_PRICE_ID_CREDIT_25',
+                  'PADDLE_PRICE_ID_CREDIT_100',
+                  'PADDLE_PRICE_ID_CREDIT_500',
+                ].map((envName) => {
+                  const ok = Boolean(envDiagnostics?.paddlePricesConfigured?.[envName]);
+                  return (
+                    <span
+                      key={envName}
+                      className={`px-2 py-0.5 rounded border ${
+                        ok
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : 'bg-rose-500/15 border-rose-500/40 text-rose-300 font-bold'
+                      }`}
+                    >
+                      {envName}: {ok ? 'SET' : 'MISSING'}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+            {((envDiagnostics?.missing?.length || 0) > 0 ||
+              (envDiagnostics?.missingExtraPieces?.length || 0) > 0 ||
+              (envDiagnostics?.missingPaddlePrices?.length || 0) > 0) && (
               <div className="text-[11px] text-amber-300">
                 Missing in Vercel Production:{' '}
-                {[...(envDiagnostics?.missing || []), ...(envDiagnostics?.missingExtraPieces || [])].join(', ')}
+                {Array.from(
+                  new Set([
+                    ...(envDiagnostics?.missing || []),
+                    ...(envDiagnostics?.missingExtraPieces || []),
+                    ...(envDiagnostics?.missingPaddlePrices || []),
+                  ])
+                ).join(', ')}
               </div>
             )}
           </div>
         </div>
 
-        {/* Duplicate Payment Refund Alert Strip */}
+        {/* Duplicate / Quantity > 1 Refund Alert Strip */}
         {duplicatePayments.length > 0 && (
           <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/50 text-xs font-mono text-amber-200 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
-                <strong>Duplicate - Refund needed:</strong> {duplicatePayments.length} transaction(s) flagged for manual refund review.
+                <strong>Refund / Manual Review Needed:</strong> {duplicatePayments.length} transaction(s) flagged (Duplicate or Quantity &gt; 1).
               </span>
             </div>
             <button
@@ -4069,7 +4119,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="flex items-center justify-between text-[11px] text-zinc-300">
                         <span>${Number(p.amount || 0)}</span>
                         <span className="uppercase font-bold">
-                          {p.status === 'duplicate_refund_needed' ? 'Duplicate - Refund needed' : p.status}
+                          {p.status === 'duplicate_refund_needed'
+                            ? 'Duplicate - Refund needed'
+                            : p.status === 'quantity_mismatch_refund_needed'
+                            ? 'Quantity > 1 - Refund / Manual Review'
+                            : p.status}
                         </span>
                       </div>
                     </div>
@@ -4089,10 +4143,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <tbody className="divide-y divide-white/5 text-zinc-300">
                       {selectedUserPayments.map((p: any) => {
                         const isDupRefund = p.status === 'duplicate_refund_needed';
+                        const isQtyRefund = p.status === 'quantity_mismatch_refund_needed';
                         const badgeCls =
                           p.status === 'PAID'
                             ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : p.status === 'REFUNDED' || isDupRefund
+                            : p.status === 'REFUNDED' || isDupRefund || isQtyRefund
                             ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                             : p.status === 'CHARGEBACK'
                             ? 'bg-rose-500/25 text-rose-300 border border-rose-500/50'
@@ -4104,7 +4159,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <td className="py-1.5 pr-3">${Number(p.amount || 0)}</td>
                             <td className="py-1.5 pr-3">
                               <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${badgeCls}`}>
-                                {isDupRefund ? 'Duplicate - Refund needed' : p.status}
+                                {isDupRefund
+                                  ? 'Duplicate - Refund needed'
+                                  : isQtyRefund
+                                  ? 'Quantity > 1 - Refund / Manual Review'
+                                  : p.status}
                               </span>
                             </td>
                             <td className="py-1.5 text-zinc-400">

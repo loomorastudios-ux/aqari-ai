@@ -33,6 +33,7 @@ interface HeroProps {
   onOpenAuth: () => void;
   onSignOut?: () => void;
   onGoToTerminal?: () => void;
+  lang?: 'en' | 'ar';
 }
 
 export const Hero: React.FC<HeroProps> = ({
@@ -43,7 +44,9 @@ export const Hero: React.FC<HeroProps> = ({
   onOpenAuth,
   onSignOut,
   onGoToTerminal,
+  lang = 'en',
 }) => {
+  const isAr = lang === 'ar';
   const [times, setTimes] = useState<{ mct: string; dxb: string; lon: string; nyc: string; ruh: string; sgp: string }>({
     mct: '',
     dxb: '',
@@ -176,21 +179,44 @@ export const Hero: React.FC<HeroProps> = ({
 
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#D4AF37]/15 via-white/[0.05] to-[#8B5CF6]/15 border border-[#D4AF37]/30 text-xs font-mono text-[#D4AF37] shadow-[0_0_20px_rgba(212,175,55,0.15)]">
           <Compass className="w-3.5 h-3.5 text-[#D4AF37]" />
-          <span>CROSS-BORDER REAL ESTATE UNDERWRITING TERMINAL</span>
+          <span>
+            {isAr
+              ? 'محطة التقييم العقاري العابر للحدود'
+              : 'CROSS-BORDER REAL ESTATE UNDERWRITING TERMINAL'}
+          </span>
           <span className="text-white/40">•</span>
-          <span className="text-zinc-300">{BENCHMARKS.length} BENCHMARK MARKETS</span>
+          <span dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }} className="text-zinc-300">
+            {BENCHMARKS.length} {isAr ? 'سوقاً مرجعياً' : 'BENCHMARK MARKETS'}
+          </span>
         </div>
 
         <h1 className="text-4xl sm:text-5xl lg:text-7xl font-bold tracking-tight text-white leading-[1.08]">
-          The Operating System for{' '}
+          {isAr ? 'نظام التشغيل لـ ' : 'The Operating System for '}
           <span className="bg-gradient-to-r from-[#D4AF37] via-[#F5D77F] to-[#E2C05E] bg-clip-text text-transparent">
-            Global Real Estate
+            {isAr ? 'العقار العالمي' : 'Global Real Estate'}
           </span>
         </h1>
 
         <p className="text-base sm:text-xl text-zinc-400 font-normal max-w-2xl mx-auto leading-relaxed">
-          Institutional underwriting across <strong className="text-zinc-200 font-semibold">{BENCHMARKS.length} benchmark markets</strong>. Cap rates &amp; yields labeled{' '}
-          <span className="text-amber-300 font-mono text-sm">Benchmark - {BENCHMARK_SOURCE_DATE}</span> ({BENCHMARK_SOURCE_NAME}).
+          {isAr ? (
+            <>
+              تقييم مؤسسي عبر{' '}
+              <strong dir="ltr" className="text-zinc-200 font-semibold tabular-nums">
+                {BENCHMARKS.length}
+              </strong>{' '}
+              سوقاً مرجعياً. العوائد ومعدلات الرسملة موثّقة بمصدر{' '}
+              <span dir="ltr" className="text-amber-300 font-mono text-sm tabular-nums">
+                Benchmark - {BENCHMARK_SOURCE_DATE}
+              </span>{' '}
+              ({BENCHMARK_SOURCE_NAME}).
+            </>
+          ) : (
+            <>
+              Institutional underwriting across{' '}
+              <strong className="text-zinc-200 font-semibold">{BENCHMARKS.length} benchmark markets</strong>. Cap rates &amp; yields labeled{' '}
+              <span className="text-amber-300 font-mono text-sm">Benchmark - {BENCHMARK_SOURCE_DATE}</span> ({BENCHMARK_SOURCE_NAME}).
+            </>
+          )}
         </p>
 
         {/* Row 1: Primary Product Action CTAs + Install App CTA (Always shown before & after login) */}
@@ -200,7 +226,7 @@ export const Hero: React.FC<HeroProps> = ({
             className="w-full sm:w-auto justify-center group px-6 sm:px-7 py-3.5 rounded-2xl bg-gradient-to-r from-[#D4AF37] via-[#C99D28] to-[#A47614] text-black font-bold text-sm hover:shadow-[0_0_30px_rgba(212,175,55,0.4)] transition-all duration-300 flex items-center gap-2 cursor-pointer min-h-[48px]"
           >
             <Building2 className="w-4 h-4 text-black shrink-0" />
-            <span>Launch Asset Intelligence</span>
+            <span>{isAr ? 'استعراض الأصول العقارية' : 'Launch Asset Intelligence'}</span>
             <ArrowUpRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
           </MagneticButton>
 
@@ -211,7 +237,7 @@ export const Hero: React.FC<HeroProps> = ({
             className="w-full sm:w-auto justify-center px-6 sm:px-7 py-3.5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 hover:border-[#D4AF37]/50 text-white font-semibold text-sm transition-all duration-300 flex items-center gap-2 backdrop-blur-xl cursor-pointer min-h-[48px]"
           >
             <TrendingUp className="w-4 h-4 text-[#D4AF37] shrink-0" />
-            <span>Open Yield Simulator</span>
+            <span>{isAr ? 'افتح محاكي العائد' : 'Open Yield Simulator'}</span>
             <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
           </MagneticButton>
         </div>
@@ -228,7 +254,7 @@ export const Hero: React.FC<HeroProps> = ({
                 onClick={onGoToTerminal}
                 className="w-full sm:w-auto min-w-[210px] h-[48px] px-7 rounded-2xl bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#C99D28] hover:brightness-110 text-black font-bold text-sm font-mono tracking-wide transition-all duration-200 flex items-center justify-center gap-2.5 cursor-pointer shadow-[0_0_25px_rgba(212,175,55,0.35)]"
               >
-                <span>Enter App</span>
+                <span>{isAr ? 'دخول المحطة' : 'Enter App'}</span>
                 <ArrowRight className="w-4 h-4 text-black shrink-0" />
               </motion.button>
 
@@ -241,7 +267,7 @@ export const Hero: React.FC<HeroProps> = ({
                 className="w-full sm:w-auto min-w-[180px] h-[48px] px-7 rounded-2xl bg-rose-950/60 hover:bg-rose-900/70 active:bg-rose-900 border border-rose-500/45 hover:border-rose-400 text-rose-200 font-semibold text-sm font-mono tracking-wide transition-all duration-200 flex items-center justify-center gap-2.5 cursor-pointer shadow-[0_0_15px_rgba(244,63,94,0.15)]"
               >
                 <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>Sign Out</span>
+                <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
               </motion.button>
             </>
           ) : (
@@ -254,7 +280,7 @@ export const Hero: React.FC<HeroProps> = ({
               className="w-full sm:w-auto min-w-[230px] h-[48px] px-7 rounded-2xl bg-transparent hover:bg-white/[0.06] active:bg-white/[0.1] border border-[#D4AF37]/70 hover:border-[#D4AF37] text-white font-semibold text-sm font-mono tracking-wide transition-all duration-300 backdrop-blur-xl cursor-pointer flex items-center justify-center gap-2.5 shadow-[0_0_20px_rgba(212,175,55,0.2)]"
             >
               <LogIn className="w-4 h-4 text-[#D4AF37] shrink-0" />
-              <span>Sign In to Terminal</span>
+              <span>{isAr ? 'تسجيل الدخول للمحطة' : 'Sign In to Terminal'}</span>
             </motion.button>
           )}
         </div>

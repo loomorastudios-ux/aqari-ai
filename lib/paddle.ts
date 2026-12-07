@@ -203,17 +203,17 @@ export function getServerPrices(isSandboxOverride?: boolean): {
   const isSandbox = typeof isSandboxOverride === 'boolean' ? isSandboxOverride : envInfo.isSandbox;
 
   const starterId = pickPriceIdFromEnv(
-    ['PADDLE_PRICE_ID_STARTER'],
+    ['PADDLE_PRICE_ID_STARTER_MONTHLY', 'PADDLE_PRICE_ID_STARTER'],
     PRICING_CONFIG.starter.priceId,
     isSandbox
   );
   const proId = pickPriceIdFromEnv(
-    ['PADDLE_PRICE_ID_PRO'],
+    ['PADDLE_PRICE_ID_PRO_MONTHLY', 'PADDLE_PRICE_ID_PRO'],
     PRICING_CONFIG.professional.priceId,
     isSandbox
   );
   const sovereignId = pickPriceIdFromEnv(
-    ['PADDLE_PRICE_ID_SOVEREIGN'],
+    ['PADDLE_PRICE_ID_SOVEREIGN_MONTHLY', 'PADDLE_PRICE_ID_SOVEREIGN'],
     PRICING_CONFIG.sovereign.priceId,
     isSandbox
   );
@@ -835,37 +835,90 @@ export function resolveServerItemFromPriceId(
   return null;
 }
 
+export const REQUIRED_PADDLE_PRICE_ENVS = [
+  'PADDLE_PRICE_ID_STARTER_MONTHLY',
+  'PADDLE_PRICE_ID_STARTER_YEARLY',
+  'PADDLE_PRICE_ID_PRO_MONTHLY',
+  'PADDLE_PRICE_ID_PRO_YEARLY',
+  'PADDLE_PRICE_ID_SOVEREIGN_MONTHLY',
+  'PADDLE_PRICE_ID_SOVEREIGN_YEARLY',
+  'PADDLE_PRICE_ID_CREDIT_25',
+  'PADDLE_PRICE_ID_CREDIT_100',
+  'PADDLE_PRICE_ID_CREDIT_500',
+] as const;
+
+export const PADDLE_QUANTITY_LOCK_MESSAGE =
+  'Quantity is locked to 1. Multiple quantities will be refunded.';
+
 export function getMissingServerEnvDiagnostics(): {
   missing: string[];
   configured: Record<string, boolean>;
   extraPiecesConfigured: boolean;
+  missingExtraPieces: string[];
+  paddlePricesConfigured: Record<string, boolean>;
+  missingPaddlePrices: string[];
+  allPaddlePricesConfigured: boolean;
+  adminCodeConfigured: boolean;
+  adminTokenConfigured: boolean;
+  paddleApiKeyConfigured: boolean;
+  paddleWebhookSecretConfigured: boolean;
+  sessionSecretConfigured: boolean;
+  resendApiKeyConfigured: boolean;
 } {
-  const keys = [
+  const coreKeys = [
     'ADMIN_TOKEN',
     'ADMIN_CODE',
     'SESSION_SECRET',
     'PADDLE_API_KEY',
     'PADDLE_WEBHOOK_SECRET',
-    'PADDLE_PRICE_ID_CREDIT_25',
-    'PADDLE_PRICE_ID_CREDIT_100',
-    'PADDLE_PRICE_ID_CREDIT_500',
     'RESEND_API_KEY',
     'GOOGLE_CLIENT_ID',
   ];
   const configured: Record<string, boolean> = {};
   const missing: string[] = [];
-  for (const k of keys) {
+  for (const k of coreKeys) {
     const val = cleanEnvStr(getEnv(k));
-    const present =
-      k.startsWith('PADDLE_PRICE_ID_')
-        ? Boolean(val && !isPlaceholderPriceId(val) && isValidPaddlePriceId(val))
-        : Boolean(val);
+    const present = Boolean(val);
     configured[k] = present;
     if (!present) missing.push(k);
   }
-  const extraPiecesConfigured =
-    configured.PADDLE_PRICE_ID_CREDIT_25 &&
-    configured.PADDLE_PRICE_ID_CREDIT_100 &&
-    configured.PADDLE_PRICE_ID_CREDIT_500;
-  return { missing, configured, extraPiecesConfigured };
+
+  const paddlePricesConfigured: Record<string, boolean> = {};
+  const missingPaddlePrices: string[] = [];
+  for (const k of REQUIRED_PADDLE_PRICE_ENVS) {
+    const val = cleanEnvStr(getEnv(k));
+    const present = Boolean(val && !isPlaceholderPriceId(val) && isValidPaddlePriceId(val));
+    configured[k] = present;
+    paddlePricesConfigured[k] = present;
+    if (!present) {
+      missing.push(k);
+      missingPaddlePrices.push(k);
+    }
+  }
+
+  const extraCreditKeys = [
+    'PADDLE_PRICE_ID_CREDIT_25',
+    'PADDLE_PRICE_ID_CREDIT_100',
+    'PADDLE_PRICE_ID_CREDIT_500',
+  ] as const;
+  const missingExtraPieces = extraCreditKeys.filter((k) => !configured[k]);
+  const extraPiecesConfigured = missingExtraPieces.length === 0;
+  const allPaddlePricesConfigured = missingPaddlePrices.length === 0;
+
+  return {
+    missing,
+    configured,
+    extraPiecesConfigured,
+    missingExtraPieces,
+    paddlePricesConfigured,
+    missingPaddlePrices,
+    allPaddlePricesConfigured,
+    adminCodeConfigured: Boolean(configured.ADMIN_CODE),
+    adminTokenConfigured: Boolean(configured.ADMIN_TOKEN),
+    paddleApiKeyConfigured: Boolean(configured.PADDLE_API_KEY),
+    paddleWebhookSecretConfigured: Boolean(configured.PADDLE_WEBHOOK_SECRET),
+    sessionSecretConfigured: Boolean(configured.SESSION_SECRET),
+    resendApiKeyConfigured: Boolean(configured.RESEND_API_KEY),
+  };
 }
+

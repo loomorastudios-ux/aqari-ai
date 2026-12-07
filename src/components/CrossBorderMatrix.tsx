@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CurrencyCode, MarketMatrixRow, User } from '../types';
 import { FALLBACK_CROSS_BORDER_DATA } from '../constants';
 import { formatPrice } from '../utils/formatters';
 import { canUseFeature, isUserPlanExpiredLocked, normalizePlanKey } from '../../lib/plans';
 import { BENCHMARK_SOURCE_DATE } from '../../lib/marketBenchmarks';
-import { Scale, Activity, Lock, Zap, Search, ExternalLink, X } from 'lucide-react';
+import { searchGlobalCitiesAutocomplete, WorldCityAutocompleteEntry } from '../../data/cities';
+import { Scale, Activity, Lock, Zap, Search, ExternalLink, X, MapPin } from 'lucide-react';
 import {
   Table,
   TableHeader,
@@ -23,6 +24,7 @@ interface CrossBorderMatrixProps {
   lastSyncedDisplay?: string;
   user?: User | null;
   onOpenPricing?: () => void;
+  lang?: 'en' | 'ar';
 }
 
 interface SearchCityResultState {
@@ -51,7 +53,9 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
   lastSyncedDisplay = `Updated ${BENCHMARK_SOURCE_DATE}`,
   user,
   onOpenPricing,
+  lang = 'en',
 }) => {
+  const isAr = lang === 'ar';
   const planKey = user ? normalizePlanKey(user.plan) : 'free';
   const isExpiredLocked = isUserPlanExpiredLocked(user);
   const hasFullMatrixFeature = Boolean(
@@ -67,17 +71,65 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
   const lockedRows = isLockedFreeUser ? matrixData.slice(2) : [];
 
   const [cityQuery, setCityQuery] = useState('');
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const [searchingCity, setSearchingCity] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchedCity, setSearchedCity] = useState<SearchCityResultState | null>(null);
 
-  const handleSearchAnyCity = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = cityQuery.trim();
-    if (clean.length < 2) {
-      setSearchError('Enter at least 2 characters to look up any global city.');
+  const verifiedCityLookup = useMemo(() => {
+    const map = new Map<string, MarketMatrixRow>();
+    for (const row of matrixData) {
+      map.set(row.city.trim().toLowerCase(), row);
+    }
+    return map;
+  }, [matrixData]);
+
+  const suggestions: WorldCityAutocompleteEntry[] = useMemo(() => {
+    const q = cityQuery.trim();
+    if (q.length < 1) return [];
+    return searchGlobalCitiesAutocomplete(q, 10);
+  }, [cityQuery]);
+
+  const lookupCity = async (rawCity: string) => {
+    const clean = rawCity.trim();
+    if (!clean) {
+      setSearchError(
+        isAr ? 'اختر مدينة أو اكتب اسم مدينة عالمية للبحث.' : 'Enter a city name to look up.'
+      );
       return;
     }
+
+    setShowSuggestions(false);
+    setHighlightedIdx(-1);
+
+    const verifiedRow = verifiedCityLookup.get(clean.toLowerCase());
+    if (verifiedRow) {
+      setSearchError(null);
+      setSearchedCity({
+        available: true,
+        isVerified: true,
+        confidence: 'Verified',
+        confidencePct: 95,
+        label: 'Verified Official Market Data',
+        city: verifiedRow.city,
+        country: verifiedRow.country,
+        currency: currentCurrency,
+        pricePerSqmUSD: verifiedRow.basePriceSqMUSD,
+        grossYield: verifiedRow.avgGrossYield,
+        avgCapRate: Number((verifiedRow.avgGrossYield * 0.82).toFixed(2)),
+        transferTax: verifiedRow.transferTaxPct,
+        capitalGainsTax: verifiedRow.capitalGainsTax,
+        goldenVisa: verifiedRow.goldenVisaUSD
+          ? formatPrice(verifiedRow.goldenVisaUSD, currentCurrency, { compact: true })
+          : 'N/A',
+        source: verifiedRow.source || verifiedRow.taxSource || 'Official Land Registry',
+        sourceUrl: verifiedRow.sourceUrl,
+        lastUpdated: verifiedRow.updatedDate || BENCHMARK_SOURCE_DATE,
+      });
+      return;
+    }
+
     setSearchingCity(true);
     setSearchError(null);
     try {
@@ -95,7 +147,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             isVerified: true,
             confidence: 'Verified',
             confidencePct: data.confidencePct ?? 95,
-            label: data.label,
+            label: data.label || 'Verified Official Market Data',
             city: b.city,
             country: b.country,
             currency: b.currency,
@@ -111,12 +163,16 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           });
         } else if (data.estimate) {
           const est = data.estimate;
+          const updatedDate = est.lastUpdated || BENCHMARK_SOURCE_DATE;
           setSearchedCity({
             available: true,
             isVerified: false,
             confidence: 'Estimated',
             confidencePct: data.confidencePct ?? est.confidencePct ?? 60,
-            label: data.label || est.label,
+            label:
+              data.label ||
+              est.label ||
+              `Estimated - Public Sources + AI, Updated: ${updatedDate}`,
             city: est.city,
             country: est.country,
             currency: est.currency,
@@ -126,65 +182,178 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             transferTax: est.transferTax,
             capitalGainsTax: est.capitalGainsTax,
             goldenVisa: est.goldenVisa,
-            source: est.source,
-            lastUpdated: est.lastUpdated,
+            source: est.source || 'Public Sources + Gemini AI',
+            lastUpdated: updatedDate,
           });
         }
       } else {
         setSearchedCity(null);
-        setSearchError(data?.message || data?.error || 'Could not retrieve estimate for that city.');
+        setSearchError(
+          data?.message ||
+            data?.error ||
+            (isAr
+              ? 'تعذر جلب التقدير لهذه المدينة حالياً.'
+              : 'Could not retrieve estimate for that city.')
+        );
       }
     } catch {
-      setSearchError('Network error querying city benchmark.');
+      setSearchError(
+        isAr ? 'خطأ في الاتصال أثناء البحث عن المدينة.' : 'Network error querying city benchmark.'
+      );
     } finally {
       setSearchingCity(false);
     }
   };
 
+  const handleSearchAnyCity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (highlightedIdx >= 0 && suggestions[highlightedIdx]) {
+      const picked = suggestions[highlightedIdx];
+      setCityQuery(picked.city);
+      await lookupCity(picked.city);
+      return;
+    }
+    await lookupCity(cityQuery);
+  };
+
+  const handleSelectSuggestion = (entry: WorldCityAutocompleteEntry) => {
+    setCityQuery(entry.city);
+    void lookupCity(entry.city);
+  };
+
   return (
     <section id="matrix" className="py-16 px-4 lg:px-8 max-w-7xl mx-auto relative z-10">
-
       <div className="flex flex-col md:flex-row md:items-end justify-between mb-6 gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-[#D4AF37] mb-2">
             <Scale className="w-4 h-4 text-[#D4AF37]" />
-            <span>Sovereign Arbitrage Radar</span>
+            <span>{isAr ? 'رادار المراجحة السيادية' : 'Sovereign Arbitrage Radar'}</span>
           </div>
           <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-            Cross-Border Capital Matrix
+            {isAr ? 'مصفوفة رأس المال العابرة للحدود' : 'Cross-Border Capital Matrix'}
           </h2>
           <p className="text-zinc-400 text-sm mt-1 max-w-xl">
-            Compare acquisition valuations per square meter, World Bank CPI inflation, transfer tax penalties, and sovereign frameworks across 10 verified financial hubs.
+            {isAr
+              ? 'قارن أسعار المتر المربع، التضخم، ضرائب النقل، وبرامج الإقامة الذهبية عبر 10 أسواق موثّقة أو ابحث عن أي مدينة عالمية.'
+              : 'Compare acquisition valuations per square meter, World Bank CPI inflation, transfer tax penalties, and sovereign frameworks across 10 verified financial hubs.'}
           </p>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2.5">
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/60 border border-white/10 text-xs font-mono text-zinc-300">
+          <div
+            dir="ltr"
+            style={{ fontVariantNumeric: 'tabular-nums' }}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/60 border border-white/10 text-xs font-mono text-zinc-300"
+          >
             <Activity className="w-3.5 h-3.5 text-[#D4AF37]" />
             <span>
               {lastSyncedDisplay} • Sources: Official Land Registries / World Bank / Tax Authorities
             </span>
           </div>
 
-          <div className="text-xs font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-1.5 rounded-xl">
+          <div
+            dir="ltr"
+            style={{ fontVariantNumeric: 'tabular-nums' }}
+            className="text-xs font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-1.5 rounded-xl"
+          >
             10 Verified Cities • Base: <strong className="text-[#D4AF37]">{currentCurrency}</strong>
           </div>
         </div>
       </div>
 
-      {/* Search Any City Outside the Verified 10 */}
-      <div className="mb-6 glass-panel p-4 border border-white/10 space-y-3">
+      {/* Global City Autocomplete + Gemini Lookup Outside Verified 10 */}
+      <div className="mb-6 glass-panel p-4 border border-white/10 space-y-3 relative z-20">
         <form onSubmit={handleSearchAnyCity} className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={cityQuery}
-              onChange={(e) => setCityQuery(e.target.value)}
-              placeholder="Search Any Global City (e.g. Tokyo, Paris, Lisbon, Cairo)..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-black/60 border border-white/15 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#D4AF37]"
+              onChange={(e) => {
+                setCityQuery(e.target.value);
+                setShowSuggestions(true);
+                setHighlightedIdx(-1);
+                if (searchError) setSearchError(null);
+              }}
+              onFocus={() => {
+                if (cityQuery.trim().length >= 1) setShowSuggestions(true);
+              }}
+              onBlur={() => {
+                window.setTimeout(() => setShowSuggestions(false), 120);
+              }}
+              onKeyDown={(e) => {
+                if (!showSuggestions || suggestions.length === 0) return;
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlightedIdx((prev) => (prev + 1) % suggestions.length);
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlightedIdx((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+                } else if (e.key === 'Escape') {
+                  setShowSuggestions(false);
+                }
+              }}
+              aria-autocomplete="list"
+              aria-expanded={showSuggestions && suggestions.length > 0}
+              placeholder={
+                isAr
+                  ? 'ابحث عن أي مدينة عالمية من الحرف الأول (مثال: Dubai, Dallas, Tokyo, Paris)...'
+                  : 'Type any global city from 1st letter (e.g. Dubai, Doha, Dallas, Tokyo, Paris)...'
+              }
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-black/70 border border-white/15 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#D4AF37]"
             />
+
+            {showSuggestions && cityQuery.trim().length >= 1 && (
+              <ul
+                role="listbox"
+                aria-label="Global city suggestions"
+                className="absolute left-0 right-0 top-full mt-1.5 z-50 max-h-72 overflow-y-auto rounded-xl bg-[#0A0A0A] border border-white/15 shadow-2xl divide-y divide-white/[0.06]"
+              >
+                {suggestions.length === 0 ? (
+                  <li className="px-3.5 py-2.5 text-xs font-mono text-zinc-400">
+                    {isAr
+                      ? `لا توجد اقتراحات مطابقة لـ "${cityQuery.trim()}" — اضغط بحث للاستعلام بالذكاء الاصطناعي`
+                      : `No preset city match for "${cityQuery.trim()}" — press Search for Gemini estimate`}
+                  </li>
+                ) : (
+                  suggestions.map((entry, idx) => {
+                    const isVerifiedMatch = verifiedCityLookup.has(entry.city.toLowerCase());
+                    const isActive = idx === highlightedIdx;
+                    return (
+                      <li
+                        key={`${entry.city}-${entry.countryCode}-${idx}`}
+                        role="option"
+                        aria-selected={isActive}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectSuggestion(entry);
+                        }}
+                        className={`px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs cursor-pointer transition ${
+                          isActive ? 'bg-[#D4AF37]/15 text-white' : 'hover:bg-white/[0.06] text-zinc-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <MapPin className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                          <span className="font-semibold text-white truncate">{entry.city}</span>
+                          <span className="text-zinc-400 truncate">{entry.country}</span>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono shrink-0 border ${
+                            isVerifiedMatch
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : 'bg-white/[0.04] text-zinc-300 border-white/10'
+                          }`}
+                        >
+                          {isVerifiedMatch ? 'Verified' : 'AI Estimate'}
+                        </span>
+                      </li>
+                    );
+                  })
+                )}
+              </ul>
+            )}
           </div>
+
           <Button
             type="submit"
             disabled={searchingCity}
@@ -192,7 +361,15 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             className="uppercase tracking-wider min-h-[44px] shrink-0"
           >
             <Search className="w-3.5 h-3.5" />
-            <span>{searchingCity ? 'Researching...' : 'Lookup City Estimate'}</span>
+            <span>
+              {searchingCity
+                ? isAr
+                  ? 'جاري البحث...'
+                  : 'Researching...'
+                : isAr
+                ? 'تقدير المدينة'
+                : 'Lookup City Estimate'}
+            </span>
           </Button>
         </form>
 
@@ -203,13 +380,15 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
         )}
 
         {searchedCity && (
-          <div className="p-4 rounded-xl bg-black/70 border border-white/15 space-y-2.5 font-mono text-xs">
+          <div className="p-4 rounded-xl bg-black/75 border border-white/15 space-y-2.5 font-mono text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-sm font-bold text-white">
                   {searchedCity.city}, {searchedCity.country}
                 </span>
                 <span
+                  dir="ltr"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
                   className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                     searchedCity.isVerified
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
@@ -218,7 +397,11 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                 >
                   [{searchedCity.label}]
                 </span>
-                <span className="text-[11px] text-zinc-400">
+                <span
+                  dir="ltr"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                  className="text-[11px] text-zinc-400"
+                >
                   Confidence: {searchedCity.confidence} ({searchedCity.confidencePct}%)
                 </span>
               </div>
@@ -231,41 +414,47 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 text-[11px]">
+            <div
+              dir="ltr"
+              style={{ fontVariantNumeric: 'tabular-nums' }}
+              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 text-[11px]"
+            >
               <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10">
-                <div className="text-zinc-500 text-[10px]">Price / m²</div>
+                <div className="text-zinc-500 text-[10px]">{isAr ? 'سعر المتر²' : 'Price / m²'}</div>
                 <div className="text-white font-bold">{formatPrice(searchedCity.pricePerSqmUSD, currentCurrency)}</div>
               </div>
               <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10">
-                <div className="text-zinc-500 text-[10px]">Est. Gross Yield</div>
+                <div className="text-zinc-500 text-[10px]">{isAr ? 'العائد الإجمالي' : 'Est. Gross Yield'}</div>
                 <div className="text-[#D4AF37] font-bold">{searchedCity.grossYield}%</div>
               </div>
               <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10">
-                <div className="text-zinc-500 text-[10px]">Est. Cap Rate</div>
+                <div className="text-zinc-500 text-[10px]">{isAr ? 'معدل الرسملة' : 'Est. Cap Rate'}</div>
                 <div className="text-white font-bold">{searchedCity.avgCapRate}%</div>
               </div>
               <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10">
-                <div className="text-zinc-500 text-[10px]">Transfer Tax</div>
+                <div className="text-zinc-500 text-[10px]">{isAr ? 'ضريبة النقل' : 'Transfer Tax'}</div>
                 <div className="text-zinc-200">{searchedCity.transferTax}%</div>
               </div>
               <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10">
-                <div className="text-zinc-500 text-[10px]">Capital Gains</div>
+                <div className="text-zinc-500 text-[10px]">{isAr ? 'الأرباح الرأسمالية' : 'Capital Gains'}</div>
                 <div className="text-zinc-200 truncate" title={searchedCity.capitalGainsTax}>
                   {searchedCity.capitalGainsTax}
                 </div>
               </div>
               <div className="p-2.5 rounded-lg bg-white/[0.03] border border-white/10">
-                <div className="text-zinc-500 text-[10px]">Residency / Visa</div>
+                <div className="text-zinc-500 text-[10px]">{isAr ? 'الإقامة / التأشيرة' : 'Residency / Visa'}</div>
                 <div className="text-cyan-300 truncate">{searchedCity.goldenVisa}</div>
               </div>
             </div>
             <div className="text-[10px] text-zinc-400 flex items-center justify-between flex-wrap gap-2">
-              <span>
+              <span dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 Source: {searchedCity.source} • Updated: {searchedCity.lastUpdated}
               </span>
               {!searchedCity.isVerified && (
                 <span className="text-amber-300">
-                  Public + AI screening estimate only — verify rents &amp; taxes with local sources before investing.
+                  {isAr
+                    ? 'تقدير أولي من مصادر عامة + ذكاء اصطناعي — تحقق محلياً من الإيجارات والضرائب قبل الاستثمار.'
+                    : 'Public + AI screening estimate only — verify rents & taxes with local sources before investing.'}
                 </span>
               )}
             </div>
@@ -273,7 +462,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
         )}
       </div>
 
-      {/* Table Container */}
+      {/* Pinned 10 Verified Cities Table */}
       <FadeInCard className="glass-panel overflow-hidden border border-white/[0.08] relative">
         {/* Mobile Stacked Cards (<768px) */}
         <div className="md:hidden divide-y divide-white/[0.08]">
@@ -309,12 +498,20 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                       </div>
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold shrink-0">
+                  <span
+                    dir="ltr"
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                    className="px-2.5 py-1 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold shrink-0"
+                  >
                     {row.avgGrossYield}%
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 text-[11px] bg-white/[0.02] rounded-xl p-3 border border-white/[0.06]">
+                <div
+                  dir="ltr"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                  className="grid grid-cols-2 gap-2.5 text-[11px] bg-white/[0.02] rounded-xl p-3 border border-white/[0.06]"
+                >
                   <div>
                     <div className="text-zinc-500 text-[10px]">Price / m²</div>
                     <div className="text-white font-bold">{convertedPriceSqM}</div>
@@ -349,8 +546,14 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                   </div>
                 </div>
 
-                <div className="text-[10px] text-zinc-500 truncate flex items-center justify-between gap-2">
-                  <span>{row.taxSource || row.source || 'Official Registry'} • Updated {updatedDate}</span>
+                <div
+                  dir="ltr"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                  className="text-[10px] text-zinc-500 truncate flex items-center justify-between gap-2"
+                >
+                  <span>
+                    {row.taxSource || row.source || 'Official Registry'} • Updated {updatedDate}
+                  </span>
                   {row.sourceUrl && /^https?:\/\//i.test(row.sourceUrl) && (
                     <a
                       href={row.sourceUrl}
@@ -367,150 +570,198 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           })}
 
           {lockedRows.map((row) => (
-            <div key={row.city} className="p-4 opacity-30 blur-[2px] select-none pointer-events-none flex items-center justify-between text-xs font-mono">
-              <span>{row.flag} {row.city}</span>
+            <div
+              key={row.city}
+              className="p-4 opacity-30 blur-[2px] select-none pointer-events-none flex items-center justify-between text-xs font-mono"
+            >
+              <span>
+                {row.flag} {row.city}
+              </span>
               <span>LOCKED</span>
             </div>
           ))}
         </div>
 
         <div className="hidden md:block">
-        <Table>
-          <TableHeader className="bg-white/[0.04] border-b border-white/[0.08]">
-            <TableRow className="hover:bg-transparent">
-              <TableHead className="py-4 px-5 text-[11px]">City &amp; Market</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Price / m² ({currentCurrency})</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Gross Yield</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Transfer Tax</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Capital Gains Tax</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Golden Visa Tier</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Rental YoY</TableHead>
-              <TableHead className="py-4 px-5 text-[11px]">Source &amp; Last Updated</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody className="divide-y divide-white/[0.05] text-zinc-300">
-            {visibleRows.map((row) => {
-              const convertedPriceSqM = formatPrice(row.basePriceSqMUSD, currentCurrency);
-              const goldenVisaDisplay = row.goldenVisaUSD
-                ? formatPrice(row.goldenVisaUSD, currentCurrency, { compact: true })
-                : 'N/A';
+          <Table>
+            <TableHeader className="bg-white/[0.04] border-b border-white/[0.08]">
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="py-4 px-5 text-[11px]">
+                  {isAr ? 'المدينة والسوق' : 'City & Market'}
+                </TableHead>
+                <TableHead className="py-4 px-5 text-[11px]">
+                  {isAr ? `سعر المتر² (${currentCurrency})` : `Price / m² (${currentCurrency})`}
+                </TableHead>
+                <TableHead className="py-4 px-5 text-[11px]">{isAr ? 'العائد' : 'Gross Yield'}</TableHead>
+                <TableHead className="py-4 px-5 text-[11px]">{isAr ? 'ضريبة النقل' : 'Transfer Tax'}</TableHead>
+                <TableHead className="py-4 px-5 text-[11px]">{isAr ? 'الأرباح الرأسمالية' : 'Capital Gains Tax'}</TableHead>
+                <TableHead className="py-4 px-5 text-[11px]">{isAr ? 'الإقامة الذهبية' : 'Golden Visa Tier'}</TableHead>
+                <TableHead className="py-4 px-5 text-[11px]">{isAr ? 'نمو الإيجار' : 'Rental YoY'}</TableHead>
+                <TableHead className="py-4 px-5 text-[11px]">{isAr ? 'المصدر والتحديث' : 'Source & Last Updated'}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody className="divide-y divide-white/[0.05] text-zinc-300">
+              {visibleRows.map((row) => {
+                const convertedPriceSqM = formatPrice(row.basePriceSqMUSD, currentCurrency);
+                const goldenVisaDisplay = row.goldenVisaUSD
+                  ? formatPrice(row.goldenVisaUSD, currentCurrency, { compact: true })
+                  : 'N/A';
 
-              const isTaxHaven = row.capitalGainsTax.includes('0%');
-              const confLabel = row.confidence || 'Verified';
-              const updatedDate = row.updatedDate || BENCHMARK_SOURCE_DATE;
-              const taxVerified = row.taxVerifiedDate || updatedDate;
+                const isTaxHaven = row.capitalGainsTax.includes('0%');
+                const confLabel = row.confidence || 'Verified';
+                const updatedDate = row.updatedDate || BENCHMARK_SOURCE_DATE;
+                const taxVerified = row.taxVerifiedDate || updatedDate;
 
-              return (
-                <TableRow
-                  key={row.city}
-                  className="hover:bg-white/[0.03] transition-colors duration-150 group"
-                >
-                  <TableCell className="py-4 px-5 whitespace-nowrap">
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-lg">{row.flag}</span>
-                      <div>
-                        <div className="font-bold text-white group-hover:text-[#D4AF37] transition flex items-center gap-1.5">
-                          <span>{row.city}</span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
-                              confLabel === 'Verified'
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'bg-amber-500/15 text-amber-300'
-                            }`}
+                return (
+                  <TableRow
+                    key={row.city}
+                    className="hover:bg-white/[0.03] transition-colors duration-150 group"
+                  >
+                    <TableCell className="py-4 px-5 whitespace-nowrap">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-lg">{row.flag}</span>
+                        <div>
+                          <div className="font-bold text-white group-hover:text-[#D4AF37] transition flex items-center gap-1.5">
+                            <span>{row.city}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                                confLabel === 'Verified'
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-amber-500/15 text-amber-300'
+                              }`}
+                            >
+                              [{confLabel}]
+                            </span>
+                          </div>
+                          <div
+                            dir="ltr"
+                            style={{ fontVariantNumeric: 'tabular-nums' }}
+                            className="text-[10px] text-zinc-400"
                           >
-                            [{confLabel}]
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-zinc-400">
-                          {row.country}
-                          {row.inflationPct != null ? ` • CPI ${row.inflationPct}%` : ''}
+                            {row.country}
+                            {row.inflationPct != null ? ` • CPI ${row.inflationPct}%` : ''}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </TableCell>
+                    </TableCell>
 
-                  <TableCell className="py-4 px-5 whitespace-nowrap font-bold text-white text-sm">
-                    {convertedPriceSqM}
-                  </TableCell>
+                    <TableCell
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="py-4 px-5 whitespace-nowrap font-bold text-white text-sm"
+                    >
+                      {convertedPriceSqM}
+                    </TableCell>
 
-                  <TableCell className="py-4 px-5 whitespace-nowrap">
-                    <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold">
-                      {row.avgGrossYield}%
-                    </span>
-                  </TableCell>
-
-                  <TableCell className="py-4 px-5 whitespace-nowrap">
-                    <span className={row.transferTaxPct > 10 ? 'text-rose-400 font-bold' : 'text-zinc-300'}>
-                      {isLockedFreeUser ? '🔒 Starter' : `${row.transferTaxPct}%`}
-                    </span>
-                  </TableCell>
-
-                  <TableCell className="py-4 px-5 whitespace-nowrap">
-                    {isLockedFreeUser ? (
-                      <span className="text-zinc-500">🔒 Locked (FREE)</span>
-                    ) : isTaxHaven ? (
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-bold border border-emerald-500/20">
-                        0% TAX HAVEN
+                    <TableCell className="py-4 px-5 whitespace-nowrap">
+                      <span
+                        dir="ltr"
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                        className="px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#D4AF37] font-bold"
+                      >
+                        {row.avgGrossYield}%
                       </span>
-                    ) : (
-                      <span className="text-zinc-400">{row.capitalGainsTax}</span>
-                    )}
-                  </TableCell>
+                    </TableCell>
 
-                  <TableCell className="py-4 px-5 whitespace-nowrap text-cyan-400 font-medium">
-                    {isLockedFreeUser ? '🔒 Starter+' : goldenVisaDisplay}
-                  </TableCell>
+                    <TableCell
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="py-4 px-5 whitespace-nowrap"
+                    >
+                      <span className={row.transferTaxPct > 10 ? 'text-rose-400 font-bold' : 'text-zinc-300'}>
+                        {isLockedFreeUser ? '🔒 Starter' : `${row.transferTaxPct}%`}
+                      </span>
+                    </TableCell>
 
-                  <TableCell className="py-4 px-5 whitespace-nowrap text-emerald-400 font-bold">
-                    +{row.rentalGrowthYoY}%
-                  </TableCell>
-
-                  <TableCell className="py-4 px-5 text-[10px] font-mono text-zinc-400 max-w-[240px]">
-                    <div className="truncate text-zinc-300 flex items-center gap-1.5" title={row.source || row.taxSource}>
-                      {row.sourceUrl && /^https?:\/\//i.test(row.sourceUrl) ? (
-                        <a
-                          href={row.sourceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="hover:text-[#D4AF37] hover:underline truncate inline-flex items-center gap-1"
-                        >
-                          <span className="truncate">{row.source || row.taxSource || 'Official Registry'}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0" />
-                        </a>
+                    <TableCell
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="py-4 px-5 whitespace-nowrap"
+                    >
+                      {isLockedFreeUser ? (
+                        <span className="text-zinc-500">🔒 Locked (FREE)</span>
+                      ) : isTaxHaven ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-bold border border-emerald-500/20">
+                          0% TAX HAVEN
+                        </span>
                       ) : (
-                        <span>{row.source || row.taxSource || 'Official Registry'}</span>
+                        <span className="text-zinc-400">{row.capitalGainsTax}</span>
                       )}
-                    </div>
-                    <div className="text-zinc-500">
-                      Updated: {updatedDate} • Tax Ref: {taxVerified}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              );
-            })}
+                    </TableCell>
 
-            {lockedRows.map((row) => (
-              <TableRow key={row.city} className="opacity-30 blur-[2px] select-none pointer-events-none">
-                <TableCell className="py-4 px-5 whitespace-nowrap">{row.flag} {row.city}</TableCell>
-                <TableCell className="py-4 px-5 whitespace-nowrap">--</TableCell>
-                <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
-                <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
-                <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
-                <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
-                <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
-                <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+                    <TableCell
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="py-4 px-5 whitespace-nowrap text-cyan-400 font-medium"
+                    >
+                      {isLockedFreeUser ? '🔒 Starter+' : goldenVisaDisplay}
+                    </TableCell>
+
+                    <TableCell
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="py-4 px-5 whitespace-nowrap text-emerald-400 font-bold"
+                    >
+                      +{row.rentalGrowthYoY}%
+                    </TableCell>
+
+                    <TableCell
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="py-4 px-5 text-[10px] font-mono text-zinc-400 max-w-[240px]"
+                    >
+                      <div
+                        className="truncate text-zinc-300 flex items-center gap-1.5"
+                        title={row.source || row.taxSource}
+                      >
+                        {row.sourceUrl && /^https?:\/\//i.test(row.sourceUrl) ? (
+                          <a
+                            href={row.sourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="hover:text-[#D4AF37] hover:underline truncate inline-flex items-center gap-1"
+                          >
+                            <span className="truncate">{row.source || row.taxSource || 'Official Registry'}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <span>{row.source || row.taxSource || 'Official Registry'}</span>
+                        )}
+                      </div>
+                      <div className="text-zinc-500">
+                        Updated: {updatedDate} • Tax Ref: {taxVerified}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+
+              {lockedRows.map((row) => (
+                <TableRow key={row.city} className="opacity-30 blur-[2px] select-none pointer-events-none">
+                  <TableCell className="py-4 px-5 whitespace-nowrap">
+                    {row.flag} {row.city}
+                  </TableCell>
+                  <TableCell className="py-4 px-5 whitespace-nowrap">--</TableCell>
+                  <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
+                  <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
+                  <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
+                  <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
+                  <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
+                  <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </div>
 
         <div className="px-5 py-3 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <span>
+          <span dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }}>
             Verified Official Registries: Oman MoHUP, Dubai DLD/FTA, Abu Dhabi DMT, Saudi REGA/ZATCA, Qatar MOJ, IRS/FHFA, UK HMRC, Singapore URA/IRAS (Ref {BENCHMARK_SOURCE_DATE} — Verify locally).
           </span>
           <span className="font-bold text-amber-300 shrink-0">
-            Not legal/tax advice. Verify rates with licensed local counsel.
+            {isAr
+              ? 'ليست نصيحة قانونية أو ضريبية — تحقق مع مستشار محلي مرخص.'
+              : 'Not legal/tax advice. Verify rates with licensed local counsel.'}
           </span>
         </div>
 
@@ -520,7 +771,11 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
               <Lock className="w-4 h-4 text-[#D4AF37] shrink-0" />
               <span>
                 {isExpiredLocked
-                  ? 'Plan expired - Renew to continue'
+                  ? isAr
+                    ? 'انتهت الباقة - جدد للمتابعة'
+                    : 'Plan expired - Renew to continue'
+                  : isAr
+                  ? 'مدينتان فقط ظاهرتان في المعاينة المجانية. قم بالترقية لفتح الـ 10 أسواق الموثّقة.'
                   : 'Only 2 benchmark cities visible on Free / Guest preview. Upgrade to unlock all 10 verified cities.'}
               </span>
             </div>
@@ -532,13 +787,20 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                 className="uppercase tracking-wider shrink-0"
               >
                 <Zap className="w-3.5 h-3.5 fill-black" />
-                <span>{isExpiredLocked ? 'Renew to continue' : 'Upgrade to unlock all markets'}</span>
+                <span>
+                  {isExpiredLocked
+                    ? isAr
+                      ? 'جدد للمتابعة'
+                      : 'Renew to continue'
+                    : isAr
+                    ? 'ترقية لفتح جميع الأسواق'
+                    : 'Upgrade to unlock all markets'}
+                </span>
               </Button>
             )}
           </div>
         )}
       </FadeInCard>
-
     </section>
   );
 };
