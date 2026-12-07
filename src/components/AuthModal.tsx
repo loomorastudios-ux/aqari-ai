@@ -9,7 +9,6 @@ import {
 import {
   getGoogleClientId,
   isValidGoogleClientId,
-  setCustomGoogleClientId,
   formatOAuthErrorMessage,
   verifyGoogleAccessToken,
   verifyGoogleIdToken,
@@ -21,15 +20,25 @@ import {
   AlertCircle,
   UserPlus,
   ArrowRight,
-  ExternalLink,
   Loader2,
   Trash2,
+  Mail,
+  KeyRound,
+  CheckCircle2,
 } from 'lucide-react';
 
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSignIn: (user: User, authTokens?: { accessToken?: string; idToken?: string }) => void;
+  onSignIn: (
+    user: User,
+    authTokens?: {
+      accessToken?: string;
+      idToken?: string;
+      serverVerifiedSession?: boolean;
+      sessionPayload?: any;
+    }
+  ) => void;
   initialEmail?: string;
 }
 
@@ -42,19 +51,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [rememberedList, setRememberedList] = useState<RememberedAccount[]>([]);
   const [showAccountChooser, setShowAccountChooser] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loadingText, setLoadingText] = useState('Verifying with Google...');
-  const [customClientIdInput, setCustomClientIdInput] = useState('');
-  const [showClientIdConfig, setShowClientIdConfig] = useState(false);
+  const [fallbackMode, setFallbackMode] = useState<'link' | 'code'>('link');
+  const [showEmailFallbacks, setShowEmailFallbacks] = useState(false);
+  const [emailInput, setEmailInput] = useState(initialEmail || '');
+  const [adminCodeInput, setAdminCodeInput] = useState('');
+  const [devMagicUrl, setDevMagicUrl] = useState<string | null>(null);
   const activeHintRef = useRef<string | null>(null);
 
-  // Load remembered accounts when opening modal
+  const googleClientId = getGoogleClientId();
+  const isGoogleConfigured = isValidGoogleClientId(googleClientId);
+
   useEffect(() => {
     if (isOpen) {
       const list = getRememberedAccounts();
       setRememberedList(list);
       setErrorMsg(null);
+      setInfoMsg(null);
       setIsLoading(false);
+      setDevMagicUrl(null);
+      setAdminCodeInput('');
+      if (initialEmail) setEmailInput(initialEmail);
+
+      if (!isGoogleConfigured) {
+        setShowEmailFallbacks(true);
+      }
 
       if (list.length > 0 && !initialEmail) {
         setShowAccountChooser(false);
@@ -62,16 +85,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setShowAccountChooser(true);
       }
     }
-  }, [isOpen, initialEmail]);
+  }, [isOpen, initialEmail, isGoogleConfigured]);
 
-  // Listen for OAuth popup completion messages
   useEffect(() => {
     const handleOAuthMessage = async (event: MessageEvent) => {
-      // Validate origin if coming from same host or google callback
       if (event.data && typeof event.data === 'object' && event.data.type === 'AQARI_GOOGLE_AUTH_CALLBACK') {
         const { accessToken, idToken, error } = event.data;
         if (error) {
           setErrorMsg(formatOAuthErrorMessage(error));
+          setShowEmailFallbacks(true);
           setIsLoading(false);
           return;
         }
@@ -88,6 +110,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           }
         } catch (err) {
           setErrorMsg(formatOAuthErrorMessage(err));
+          setShowEmailFallbacks(true);
           setIsLoading(false);
         }
       }
@@ -121,12 +144,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     onClose();
   };
 
-  /**
-   * Real Google Sign-In with Google Identity Services (GIS) OAuth 2.0 Token Client
-   * Strictly prompts with 'select_account' and passes 'login_hint' when clicking a remembered account.
-   */
   const triggerRealGoogleAuth = async (loginHint?: string) => {
     setErrorMsg(null);
+    setInfoMsg(null);
     setIsLoading(true);
     setLoadingText(loginHint ? `Connecting to Google (${loginHint})...` : 'Opening Google Sign-In...');
     activeHintRef.current = loginHint || null;
@@ -135,10 +155,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     if (!clientId || !isValidGoogleClientId(clientId)) {
       setIsLoading(false);
-      setErrorMsg(
-        'Google OAuth Client ID is not configured. Please create a Web Application OAuth Client ID in Google Cloud Console and set GOOGLE_CLIENT_ID in your .env or Vercel Environment Variables, or enter it below to test.'
-      );
-      setShowClientIdConfig(true);
+      setErrorMsg('Google login unavailable, please use Email login.');
+      setShowEmailFallbacks(true);
       return;
     }
 
@@ -157,15 +175,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
             };
           };
-          id?: {
-            initialize: (config: unknown) => void;
-            prompt: (notification?: unknown) => void;
-          };
         };
       };
     };
 
-    // 1. Try Google Identity Services OAuth 2.0 Token Client (Official modern GIS flow)
     if (win.google?.accounts?.oauth2?.initTokenClient) {
       try {
         const tokenClient = win.google.accounts.oauth2.initTokenClient({
@@ -176,30 +189,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           callback: async (tokenResponse) => {
             if (tokenResponse.error) {
               setErrorMsg(formatOAuthErrorMessage(tokenResponse.error_description || tokenResponse.error));
+              setShowEmailFallbacks(true);
               setIsLoading(false);
               return;
             }
 
             if (!tokenResponse.access_token) {
-              setErrorMsg('No access token returned from Google. Verification failed.');
+              setErrorMsg('Google login unavailable, please use Email login.');
+              setShowEmailFallbacks(true);
               setIsLoading(false);
               return;
             }
 
             try {
               setLoadingText('Verifying token with Google Userinfo API...');
-              // Verify directly against Google's Userinfo API
               const verified = await verifyGoogleAccessToken(tokenResponse.access_token);
               handleSuccessfulGoogleAuth(verified, { accessToken: tokenResponse.access_token });
-            } catch (verifyErr) {
-              console.error('Google token verification failed:', verifyErr);
-              setErrorMsg('Google verification failed. Token rejected by Google API.');
+            } catch {
+              setErrorMsg('Google login unavailable, please use Email login.');
+              setShowEmailFallbacks(true);
               setIsLoading(false);
             }
           },
-          error_callback: (err: unknown) => {
-            console.warn('Google Token Client error:', err);
-            setErrorMsg(formatOAuthErrorMessage(err));
+          error_callback: () => {
+            setErrorMsg('Google login unavailable, please use Email login.');
+            setShowEmailFallbacks(true);
             setIsLoading(false);
           },
         });
@@ -209,12 +223,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           hint: loginHint || undefined,
         });
         return;
-      } catch (gisErr) {
-        console.warn('GIS TokenClient initiation failed, falling back to popup flow:', gisErr);
+      } catch {
+        // Fallback to OAuth redirect/popup flow below
       }
     }
 
-    // 2. Direct Popup OAuth 2.0 Authorization Endpoint Fallback
     try {
       const authUrl = buildGoogleOAuthUrl({ loginHint });
       const width = 500;
@@ -229,12 +242,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       );
 
       if (!popup || popup.closed || typeof popup.closed === 'undefined') {
-        // Popup was blocked by browser
         window.location.href = authUrl;
         return;
       }
 
-      // Poll popup to detect close or URL redirect with tokens
       const pollTimer = setInterval(async () => {
         try {
           if (popup.closed) {
@@ -261,22 +272,102 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             }
           }
         } catch {
-          // Cross-origin access error while on accounts.google.com is expected until redirect
+          // Cross-origin popup transition before redirect
         }
       }, 500);
     } catch (popupErr) {
-      console.error('Failed to open Google auth popup:', popupErr);
       setErrorMsg(formatOAuthErrorMessage(popupErr));
+      setShowEmailFallbacks(true);
       setIsLoading(false);
     }
   };
 
-  // Clicking a remembered account MUST trigger real Google login with login_hint and prompt=select_account
+  const handleRequestEmailLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setDevMagicUrl(null);
+    setIsLoading(true);
+    setLoadingText('Sending Email Sign-In Link...');
+    try {
+      const res = await fetch('/api/app?action=request-email-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setErrorMsg(data?.error || 'Unable to send email sign-in link right now.');
+      } else {
+        setInfoMsg(data.message || `Sign-in link sent to ${cleanEmail}. Check your inbox.`);
+        if (data.devVerifyUrl && typeof data.devVerifyUrl === 'string') {
+          setDevMagicUrl(data.devVerifyUrl);
+        }
+      }
+    } catch {
+      setErrorMsg('Network error sending email login link.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleEmailWithAdminCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = emailInput.trim().toLowerCase();
+    const cleanCode = adminCodeInput.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    if (!cleanCode) {
+      setErrorMsg('Please enter the Admin Code.');
+      return;
+    }
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setIsLoading(true);
+    setLoadingText('Verifying Email + Admin Code...');
+    try {
+      const res = await fetch('/api/app?action=session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          email: cleanEmail,
+          adminCode: cleanCode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.authenticated || !data?.user) {
+        setErrorMsg(data?.error || 'Invalid Admin Code.');
+        setIsLoading(false);
+        return;
+      }
+
+      const { user } = loginOrCreateUser(
+        cleanEmail,
+        'email',
+        data.user.name || cleanEmail.split('@')[0]
+      );
+      setIsLoading(false);
+      onSignIn(user, { serverVerifiedSession: true, sessionPayload: data });
+      onClose();
+    } catch {
+      setErrorMsg('Network error verifying Email + Admin Code.');
+      setIsLoading(false);
+    }
+  };
+
   const handleSelectRememberedAccount = (account: RememberedAccount) => {
     triggerRealGoogleAuth(account.email);
   };
 
-  // Remove account from remembered accounts
   const handleRemoveAccount = (e: React.MouseEvent, email: string) => {
     e.stopPropagation();
     removeRememberedAccount(email);
@@ -295,14 +386,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   return (
     <div
       id="loginModal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-2xl animate-in fade-in duration-200 overflow-y-auto"
     >
-      {/* Modal Dialog */}
-      <div className="relative w-full max-w-md rounded-[32px] glass-dropdown p-7 sm:p-9 border border-white/10 shadow-[0_25px_80px_rgba(0,0,0,0.85)] overflow-hidden">
-        {/* Glow corner */}
+      <div className="relative w-full max-w-md rounded-[32px] glass-dropdown p-7 sm:p-9 border border-white/10 shadow-[0_25px_80px_rgba(0,0,0,0.85)] overflow-hidden my-auto">
         <div className="absolute -top-16 -right-16 w-44 h-44 bg-[#D4AF37]/20 rounded-full blur-2xl pointer-events-none" />
 
-        {/* Close button */}
         <button
           onClick={onClose}
           className="absolute top-5 right-5 p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer"
@@ -311,7 +399,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <X className="w-5 h-5" />
         </button>
 
-        {/* Header */}
         <div className="text-center mb-6">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#D4AF37] to-[#B8860B] p-0.5 mx-auto mb-3 shadow-[0_0_20px_rgba(212,175,55,0.4)]">
             <div className="w-full h-full bg-black rounded-[14px] flex items-center justify-center">
@@ -319,16 +406,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           </div>
           <h3 className="text-2xl font-bold tracking-tight text-white">
-            {isViewingRemembered ? 'Choose an Account' : 'Sign in with Google'}
+            {isViewingRemembered ? 'Choose an Account' : 'Sign in to AQARI'}
           </h3>
           <p className="text-xs text-zinc-400 mt-1 max-w-xs mx-auto">
             {isViewingRemembered
-              ? 'Select your account to verify identity via Google.'
-              : 'Real Google OAuth 2.0 verification. 3 free institutional analyses unlocked.'}
+              ? 'Select your saved account or use Email sign-in below.'
+              : 'Continue with Google or verified Email login. 3 free analyses included.'}
           </p>
         </div>
 
-        {/* Loading Spinner Indicator */}
         {isLoading && (
           <div className="mb-4 p-3.5 rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-amber-200 text-xs flex items-center justify-center gap-2.5 animate-in fade-in duration-200">
             <Loader2 className="w-4 h-4 text-[#D4AF37] animate-spin shrink-0" />
@@ -336,7 +422,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
-        {/* Error Banner */}
         {errorMsg && (
           <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2.5 animate-in fade-in duration-200">
             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -344,20 +429,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         )}
 
-        {/* VIEW 1: REMEMBERED ACCOUNTS LIST */}
+        {infoMsg && (
+          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs space-y-2 animate-in fade-in duration-200">
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span className="font-medium leading-relaxed">{infoMsg}</span>
+            </div>
+            {devMagicUrl && (
+              <a
+                href={devMagicUrl}
+                className="block text-[11px] font-mono underline text-[#D4AF37] break-all pl-6"
+              >
+                Open Dev Sign-In Link
+              </a>
+            )}
+          </div>
+        )}
+
         {isViewingRemembered ? (
           <div className="space-y-4">
             <div className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider flex items-center justify-between">
-              <span>Saved Google Accounts</span>
+              <span>Saved Accounts</span>
               <span>{rememberedList.length} Remembered</span>
             </div>
 
-            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
               {rememberedList.map((account) => (
                 <div
                   key={account.email}
                   onClick={() => !isLoading && handleSelectRememberedAccount(account)}
-                  className={`group relative flex items-center justify-between p-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/[0.12] border border-white/10 hover:border-[#D4AF37]/50 transition-all cursor-pointer shadow-sm hover:shadow-[0_0_20px_rgba(212,175,55,0.15)] ${
+                  className={`group relative flex items-center justify-between p-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/[0.12] border border-white/10 hover:border-[#D4AF37]/50 transition-all cursor-pointer shadow-sm ${
                     isLoading ? 'opacity-60 pointer-events-none' : ''
                   }`}
                 >
@@ -412,8 +513,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               ))}
             </div>
 
-            {/* "Use another account" button - triggers real Google login with prompt=select_account */}
-            <div className="pt-2 border-t border-white/[0.08]">
+            <div className="pt-2 border-t border-white/[0.08] space-y-2">
               <button
                 type="button"
                 disabled={isLoading}
@@ -426,12 +526,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <UserPlus className="w-4 h-4 text-[#D4AF37]" />
                 <span>Use another account</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAccountChooser(true);
+                  setShowEmailFallbacks(true);
+                }}
+                className="w-full py-2 text-center text-xs font-mono text-zinc-400 hover:text-[#D4AF37] transition cursor-pointer"
+              >
+                Or continue with Email Link / Admin Code
+              </button>
             </div>
           </div>
         ) : (
-          /* VIEW 2: GOOGLE SIGN IN SCREEN */
           <div className="space-y-4">
-            {/* Main Google Login Action */}
             <button
               type="button"
               onClick={() => triggerRealGoogleAuth()}
@@ -457,65 +565,119 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 />
               </svg>
               <span className="text-zinc-900 font-bold">
-                {isLoading ? 'Connecting to Google...' : 'Continue with Google'}
+                {isLoading ? 'Connecting...' : 'Continue with Google'}
               </span>
             </button>
 
-            {/* Back to remembered accounts if any exist */}
             {hasRemembered && (
-              <div className="pt-2 border-t border-white/[0.08]">
+              <div className="pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     setErrorMsg(null);
                     setShowAccountChooser(false);
                   }}
-                  className="w-full py-2 text-center text-xs font-mono text-zinc-400 hover:text-[#D4AF37] transition cursor-pointer"
+                  className="w-full py-1.5 text-center text-xs font-mono text-zinc-400 hover:text-[#D4AF37] transition cursor-pointer"
                 >
                   ← Back to remembered accounts ({rememberedList.length})
                 </button>
               </div>
             )}
 
-            {/* Real Client ID Configuration / Live Testing */}
-            <div className="pt-2 border-t border-white/[0.08]">
+            {/* Email Fallbacks (Email Link + Email + Admin Code) */}
+            <div className="pt-3 border-t border-white/[0.08] space-y-3">
               <button
                 type="button"
-                onClick={() => setShowClientIdConfig(!showClientIdConfig)}
-                className="w-full text-left text-[11px] font-mono text-zinc-400 hover:text-[#D4AF37] transition flex items-center justify-between cursor-pointer py-1"
+                onClick={() => setShowEmailFallbacks((prev) => !prev)}
+                className="w-full text-left text-xs font-mono text-zinc-300 hover:text-[#D4AF37] transition flex items-center justify-between cursor-pointer py-1"
               >
-                <span>Google Cloud Client ID Setup</span>
-                <span className="text-[10px] text-zinc-500">{showClientIdConfig ? '▲ Hide' : '▼ View / Test'}</span>
+                <span className="flex items-center gap-2">
+                  <Mail className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>Continue with Email Link / Admin Code</span>
+                </span>
+                <span className="text-[10px] text-zinc-500">{showEmailFallbacks ? '▲ Hide' : '▼ Open'}</span>
               </button>
 
-              {showClientIdConfig && (
-                <div className="mt-2 p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.08] space-y-2.5 animate-in fade-in duration-150">
-                  <div className="text-[10px] text-zinc-300 font-mono leading-relaxed">
-                    Paste your Google OAuth 2.0 Web Client ID:
+              {showEmailFallbacks && (
+                <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08] space-y-3">
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/50 border border-white/10 text-[11px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFallbackMode('link');
+                        setErrorMsg(null);
+                      }}
+                      className={`py-2 px-2 rounded-lg font-bold transition cursor-pointer ${
+                        fallbackMode === 'link'
+                          ? 'bg-[#D4AF37] text-black'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Email Link
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFallbackMode('code');
+                        setErrorMsg(null);
+                      }}
+                      className={`py-2 px-2 rounded-lg font-bold transition cursor-pointer ${
+                        fallbackMode === 'code'
+                          ? 'bg-[#D4AF37] text-black'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Email + Admin Code
+                    </button>
                   </div>
-                  <input
-                    type="text"
-                    value={customClientIdInput}
-                    onChange={(e) => setCustomClientIdInput(e.target.value)}
-                    placeholder="xxxxxxxx.apps.googleusercontent.com"
-                    className="w-full px-3 py-2 rounded-lg bg-black/60 border border-white/10 focus:border-[#D4AF37] text-white text-xs font-mono outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!customClientIdInput.trim()) return;
-                      setCustomGoogleClientId(customClientIdInput);
-                      setErrorMsg(null);
-                      setShowClientIdConfig(false);
-                      triggerRealGoogleAuth();
-                    }}
-                    className="w-full py-2 rounded-lg bg-[#D4AF37]/20 hover:bg-[#D4AF37] text-[#D4AF37] hover:text-black font-mono text-xs font-bold transition cursor-pointer min-h-[38px]"
-                  >
-                    Save & Test Google Sign-In
-                  </button>
-                  <div className="text-[10px] text-zinc-400 font-mono pt-1">
-                    Origin: <span className="text-zinc-200">{typeof window !== 'undefined' ? window.location.origin : 'https://aqari-ai-rho.vercel.app'}</span>
-                  </div>
+
+                  {fallbackMode === 'link' ? (
+                    <form onSubmit={handleRequestEmailLink} className="space-y-2.5">
+                      <input
+                        type="email"
+                        required
+                        value={emailInput}
+                        onChange={(e) => setEmailInput(e.target.value)}
+                        placeholder="you@example.com"
+                        className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 focus:border-[#D4AF37] text-white text-xs font-mono outline-none min-h-[44px]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-mono text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer min-h-[44px] disabled:opacity-60"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Continue with Email Link</span>
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleEmailWithAdminCode} className="space-y-2.5">
+                      <input
+                        type="email"
+                        required
+                        value={emailInput}
+                        onChange={(e) => setEmailInput(e.target.value)}
+                        placeholder="you@example.com"
+                        className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 focus:border-[#D4AF37] text-white text-xs font-mono outline-none min-h-[44px]"
+                      />
+                      <input
+                        type="password"
+                        required
+                        value={adminCodeInput}
+                        onChange={(e) => setAdminCodeInput(e.target.value)}
+                        placeholder="Admin Code"
+                        className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 focus:border-[#D4AF37] text-white text-xs font-mono outline-none min-h-[44px]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-mono text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer min-h-[44px] disabled:opacity-60"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Continue with Email + Admin Code</span>
+                      </button>
+                    </form>
+                  )}
                 </div>
               )}
             </div>
@@ -524,7 +686,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         <div className="mt-6 text-center text-[10px] text-zinc-400 font-mono flex items-center justify-center gap-1.5">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Real Google OAuth 2.0 • Scopes: openid, email, profile</span>
+          <span>Encrypted Session Cookie • Google OAuth 2.0 &amp; Email Link</span>
         </div>
       </div>
     </div>

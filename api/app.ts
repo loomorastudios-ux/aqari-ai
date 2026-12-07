@@ -7,6 +7,11 @@ import {
   verifyGoogleIdToken,
   requireAdmin,
   applyAdminOnlyCors,
+  verifyAdminCode,
+  verifyAdminTokenValue,
+  getConfiguredAdminEmail,
+  getConfiguredAdminCode,
+  getConfiguredAdminToken,
 } from '../lib/auth.js';
 import {
   StorageUnavailableError,
@@ -67,6 +72,14 @@ import {
   FeedbackType,
   getMarketBenchmarksFromDb,
   upsertMarketBenchmarkInDb,
+  getAppSettingsFromDb,
+  saveAppSettingsToDb,
+  isRateLimitExceeded,
+  clearRateLimitKey,
+  claimOneTimeNonce,
+  getLiveCityBenchmarksFromDb,
+  getAiResearchQueueFromDb,
+  getAiResearchMetaFromDb,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -74,6 +87,8 @@ import {
   BENCHMARK_SOURCE_NAME,
   BENCHMARK_SOURCE_DATE,
   VALUATION_DISCLAIMER,
+  computeBenchmarkFreshness,
+  computeSensitivityBuffer,
   findMarketBenchmark,
   compareWithMarketBenchmark,
   findCityBenchmark,
@@ -85,6 +100,7 @@ import {
 } from '../lib/marketBenchmarks.js';
 import {
   PRICING_CONFIG,
+  PRODUCTION_URL,
   THREE_SIXTY_DAYS_MS,
   BillingPeriod,
   normalizeBillingPeriod,
@@ -106,7 +122,9 @@ import {
   isSandboxPriceIdValue,
   isPlaceholderPriceId,
   isValidPaddlePriceId,
+  getMissingServerEnvDiagnostics,
 } from '../lib/paddle.js';
+import { dispatchEmail, buildEmailLoginLinkEmail } from '../lib/mailer.js';
 import {
   calculateUnderwriting,
   calculateMonthlyMortgage,
@@ -115,7 +133,20 @@ import {
   computePortfolioAggregation,
   type UnderwritingInputs,
 } from '../lib/underwriting.js';
-import { getMarketData } from '../lib/marketData.js';
+import {
+  getMarketData,
+  getLiveMarketDataWithCache,
+  getDeterministicMarketData,
+  type LiveMarketCity,
+  type LiveMarketResponse,
+} from '../lib/marketData.js';
+import { fetchGoogleMarketNews } from '../lib/marketNews.js';
+import {
+  runAiBenchmarkResearch,
+  reviewAiBenchmarkQueueItem,
+  editLiveCityBenchmark,
+  searchAnyCityBenchmark,
+} from '../lib/benchmarkUpdater.js';
 import {
   AI_MODEL,
   AI_TEMPERATURE,
@@ -1332,6 +1363,171 @@ async function getSessionEmailFromReq(req: any): Promise<string | null> {
   return null;
 }
 
+export function signEmailLoginToken(email: string): string {
+  const norm = normalizeEmail(email);
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = Buffer.from(
+    JSON.stringify({
+      purpose: 'email_login',
+      email: norm,
+      nonce,
+      exp: Date.now() + 15 * 60 * 1000,
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyEmailLoginTokenPayload(
+  token?: string | null
+): { email: string; nonce: string } | null {
+  const raw = String(token || '').trim();
+  if (!raw || !raw.includes('.')) return null;
+  const [payload, sig] = raw.split('.');
+  if (!payload || !sig) return null;
+  try {
+    const expected = crypto
+      .createHmac('sha256', getSessionSecret())
+      .update(payload)
+      .digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (decoded?.purpose !== 'email_login') return null;
+    if (typeof decoded?.exp !== 'number' || decoded.exp <= Date.now()) return null;
+    const email = normalizeEmail(String(decoded?.email || ''));
+    const nonce = String(decoded?.nonce || '').trim();
+    if (!email || !email.includes('@') || !nonce) return null;
+    return { email, nonce };
+  } catch {
+    return null;
+  }
+}
+
+async function processCreditPackCheckout(params: {
+  req: any;
+  res: any;
+  email: string;
+  rawPackInput: unknown;
+  requestedPriceId: string;
+  refundAcceptedAt: string;
+  startTime: number;
+}) {
+  const { req, res, email, rawPackInput, requestedPriceId, refundAcceptedAt, startTime } = params;
+  const validPack = parseAllowlistedCreditPack(rawPackInput);
+  if (!validPack) {
+    return res.status(400).json({
+      success: false,
+      error: `Invalid Extra Pieces pack '${String(rawPackInput ?? '')}'. Allowed packs: 25, 100, 500 (pack_25, pack_100, pack_500).`,
+      code: 'INVALID_CREDIT_PACK',
+    });
+  }
+
+  const creds = validatePaddleServerCredentials();
+  if (!creds.ok) {
+    return res.status(400).json({
+      success: false,
+      error: creds.error,
+      ...(creds.fix ? { fix: creds.fix } : {}),
+      ...(creds.missing?.length ? { missing: creds.missing } : {}),
+      code: creds.code || 'PADDLE_CONFIG_ERROR',
+    });
+  }
+
+  const userId = getUserIdForEmail(email);
+  const serverCatalog = getServerPrices(creds.isSandbox);
+  const serverPack = serverCatalog.packs[validPack];
+  const packEnvName =
+    validPack === 'pack_25'
+      ? 'PADDLE_PRICE_ID_CREDIT_25'
+      : validPack === 'pack_100'
+      ? 'PADDLE_PRICE_ID_CREDIT_100'
+      : 'PADDLE_PRICE_ID_CREDIT_500';
+  const rawPackPriceEnv = String(process.env[packEnvName] || '').trim();
+  const resolvedPackPriceId = serverPack.priceId;
+
+  if (
+    !creds.isSandbox &&
+    (isSandboxPriceIdValue(rawPackPriceEnv) ||
+      isSandboxPriceIdValue(requestedPriceId) ||
+      isSandboxPriceIdValue(resolvedPackPriceId))
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'Price ID is Sandbox, need Live Price ID',
+      code: 'SANDBOX_PRICE_ID',
+    });
+  }
+
+  if (
+    !resolvedPackPriceId ||
+    isPlaceholderPriceId(resolvedPackPriceId) ||
+    !isValidPaddlePriceId(resolvedPackPriceId)
+  ) {
+    return res.status(400).json({
+      success: false,
+      comingSoon: true,
+      error: 'Extra Pieces coming soon - Contact Support',
+      code: 'EXTRA_PIECES_NOT_CONFIGURED',
+      missing: [packEnvName],
+    });
+  }
+
+  if (requestedPriceId && requestedPriceId !== resolvedPackPriceId) {
+    return res.status(400).json({
+      success: false,
+      error: 'Invalid Paddle config: Price ID not in allowed list',
+      code: 'INVALID_PRICE_ID',
+    });
+  }
+
+  const txnRes = await createPaddleServerTransaction({
+    priceId: resolvedPackPriceId,
+    email,
+    userId,
+    customData: {
+      purchase_type: 'credit_pack',
+      packId: validPack,
+      one_time_only: true,
+    },
+    baseUrl: creds.baseUrl,
+    apiKey: creds.apiKey,
+    isSandbox: creds.isSandbox,
+  });
+
+  if (!txnRes.ok) {
+    return res.status(502).json({
+      success: false,
+      error: 'Checkout unavailable, please try again',
+      code: 'CHECKOUT_FAILED',
+      paddleErrorCode: txnRes.code || null,
+      paddleStatus: txnRes.status,
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    provider: 'paddle',
+    environment: creds.environment,
+    purchaseType: 'credit_pack',
+    packId: validPack,
+    credits: serverPack.credits,
+    pieces: serverPack.credits,
+    transactionId: txnRes.transactionId,
+    checkoutUrl: txnRes.checkoutUrl,
+    url: txnRes.checkoutUrl,
+    success_url: `${SUCCESS_REDIRECT}&transaction_id=${encodeURIComponent(txnRes.transactionId)}`,
+    cancel_url: CANCEL_REDIRECT,
+    testMode: creds.isSandbox,
+    durationMs: Date.now() - startTime,
+    quantity: 1,
+    oneTimeOnly: true,
+    activePriceUSD: serverPack.amount,
+    refundAcceptedAt,
+  });
+}
+
 function signEntitlementToken(data: Omit<SignedEntitlementPayload, 'exp'>): string {
   const payloadObj: SignedEntitlementPayload = {
     ...data,
@@ -1508,6 +1704,8 @@ interface PersistedLastResults {
       currency: string;
     } | null;
     comparison?: string | null;
+    freshness?: any;
+    sensitivityBuffer?: any;
     aiAnalysis?: any;
     aiError?: string | null;
     aiMeta?: any;
@@ -1531,6 +1729,8 @@ interface PersistedLastResults {
     avgRentYield?: number;
     benchmarkSource?: string;
     benchmarkDate?: string;
+    benchmarkConfidence?: string;
+    freshness?: any;
     sourceType?: string;
     isLimitedPreview?: boolean;
     totalAvailableDeals?: number;
@@ -1695,7 +1895,7 @@ interface UsedOrderRecord {
   switched_message?: string | null;
   analyses: number;
   amount: number;
-  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled';
+  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled' | 'duplicate_refund_needed';
   refunded_at?: number;
   refund_reason?: string;
   timestamp?: string;
@@ -3796,63 +3996,7 @@ async function getAllOrdersFromDb(usersList?: ServerUserRecord[]): Promise<any[]
 // 4. INLINED MARKET DATA, MARKET NEWS & DEMO ANALYSES
 // =========================================================================
 
-interface LiveMarketCity {
-  city: string;
-  country: string;
-  countryIso3: string;
-  flag: string;
-  code: string;
-  timezone: string;
-  price_per_m2: number;
-  gross_yield: number;
-  transfer_tax: number;
-  capital_gains_tax: string;
-  golden_visa_tier: string;
-  rental_yoy: number;
-  inflation_pct: number | null;
-  benchmark_label: string;
-  source: string;
-  last_updated: number;
-}
-
-interface LiveMacroData {
-  us_10y_yield: number;
-  us_2y_yield: number;
-  yield_curve_bps: number;
-  inflation_by_country: Record<string, { value: number; year: string }>;
-  fx_rates: Record<string, number>;
-}
-
-interface LiveMarketResponse {
-  cities: LiveMarketCity[];
-  macro: LiveMacroData;
-  metrics: {
-    markets_tracked: number;
-    sovereign_spread_bps: number;
-    muscat_vs_us10y_bps: number;
-    tax_havens: string;
-    prime_yield_spread: string;
-    fx_usd_omr: number;
-    fx_usd_aed: number;
-    fx_usd_gbp: number;
-    us_10y_yield: number;
-    dubai_dld_index: number;
-  };
-  sources: string[];
-  data_type?: 'Actual' | 'Estimated' | 'Demo';
-  macro_data_type?: 'Actual' | 'Estimated' | 'Demo';
-  benchmark_data_type?: 'Actual' | 'Estimated' | 'Demo';
-  updated_date?: string;
-  last_updated: number;
-  last_synced_iso: string;
-  last_synced_display: string;
-  cache_ttl_hours: number;
-  stale: boolean;
-}
-
-const MARKET_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-let cachedMarketResponse: LiveMarketResponse | null = null;
-let cachedMarketAt = 0;
+// Live market response types & caches live in ../lib/marketData.js (single source of truth).
 
 interface InlinedCityEntry {
   city_id: string;
@@ -4078,515 +4222,8 @@ function findInlinedCity(rawCity?: string | null, rawCityId?: string | null): In
   return null;
 }
 
-const OFFICIAL_CITIES = [
-  {
-    city: 'Muscat',
-    country: 'Oman',
-    countryIso3: 'OMN',
-    flag: '🇴🇲',
-    code: 'MCT',
-    timezone: 'Asia/Muscat',
-    price_per_m2: 1612,
-    gross_yield: 8.4,
-    transfer_tax: 3.0,
-    capital_gains_tax: '0% (Tax-Free)',
-    golden_visa_tier: '$650K',
-    rental_yoy: 7.2,
-    benchmark_label: 'Cap Rate 7.4% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'Dubai',
-    country: 'UAE',
-    countryIso3: 'ARE',
-    flag: '🇦🇪',
-    code: 'DXB',
-    timezone: 'Asia/Dubai',
-    price_per_m2: 4120,
-    gross_yield: 8.8,
-    transfer_tax: 4.0,
-    capital_gains_tax: '0% (Tax-Free)',
-    golden_visa_tier: '$545K',
-    rental_yoy: 11.5,
-    benchmark_label: 'Cap Rate 7.1% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'Abu Dhabi',
-    country: 'UAE',
-    countryIso3: 'ARE',
-    flag: '🇦🇪',
-    code: 'AUH',
-    timezone: 'Asia/Dubai',
-    price_per_m2: 3450,
-    gross_yield: 7.6,
-    transfer_tax: 2.0,
-    capital_gains_tax: '0% (Tax-Free)',
-    golden_visa_tier: '$545K',
-    rental_yoy: 8.1,
-    benchmark_label: 'Cap Rate 6.5% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'Riyadh',
-    country: 'Saudi Arabia',
-    countryIso3: 'SAU',
-    flag: '🇸🇦',
-    code: 'RUH',
-    timezone: 'Asia/Riyadh',
-    price_per_m2: 2250,
-    gross_yield: 8.8,
-    transfer_tax: 5.0,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: '$1.06M',
-    rental_yoy: 14.8,
-    benchmark_label: 'Cap Rate 7.5% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'Jeddah',
-    country: 'Saudi Arabia',
-    countryIso3: 'SAU',
-    flag: '🇸🇦',
-    code: 'JED',
-    timezone: 'Asia/Riyadh',
-    price_per_m2: 1920,
-    gross_yield: 8.1,
-    transfer_tax: 5.0,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: '$1.06M',
-    rental_yoy: 9.2,
-    benchmark_label: 'Cap Rate 6.9% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'Doha',
-    country: 'Qatar',
-    countryIso3: 'QAT',
-    flag: '🇶🇦',
-    code: 'DOH',
-    timezone: 'Asia/Qatar',
-    price_per_m2: 3680,
-    gross_yield: 7.2,
-    transfer_tax: 0.25,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: '$1M',
-    rental_yoy: 5.4,
-    benchmark_label: 'Cap Rate 6.2% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'Kuwait City',
-    country: 'Kuwait',
-    countryIso3: 'KWT',
-    flag: '🇰🇼',
-    code: 'KWI',
-    timezone: 'Asia/Kuwait',
-    price_per_m2: 3150,
-    gross_yield: 6.8,
-    transfer_tax: 0.0,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: 'GCC Citizens / Approved',
-    rental_yoy: 4.1,
-    benchmark_label: 'Cap Rate 5.9% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'New York',
-    country: 'United States',
-    countryIso3: 'USA',
-    flag: '🇺🇸',
-    code: 'NYC',
-    timezone: 'America/New_York',
-    price_per_m2: 16800,
-    gross_yield: 4.6,
-    transfer_tax: 2.0,
-    capital_gains_tax: '20% Fed + NY State',
-    golden_visa_tier: '$800K',
-    rental_yoy: 4.9,
-    benchmark_label: 'Cap Rate 4.2% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-  {
-    city: 'London',
-    country: 'United Kingdom',
-    countryIso3: 'GBR',
-    flag: '🇬🇧',
-    code: 'LON',
-    timezone: 'Europe/London',
-    price_per_m2: 14200,
-    gross_yield: 4.8,
-    transfer_tax: 7.5,
-    capital_gains_tax: '18%-28% Non-Resident',
-    golden_visa_tier: 'None',
-    rental_yoy: 5.8,
-    benchmark_label: 'Cap Rate 4.1% (Benchmark - Nov 2026)',
-    source: BENCHMARK_SOURCE_NAME,
-  },
-];
-
-async function fetchWorldBankInflation(): Promise<Record<string, { value: number; year: string }>> {
-  const result: Record<string, { value: number; year: string }> = {};
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch(
-      'https://api.worldbank.org/v2/country/USA;ARE;GBR;SGP;SAU;OMN/indicator/FP.CPI.TOTL.ZG?format=json&mrnev=1',
-      { signal: controller.signal }
-    );
-    if (!res.ok) return result;
-    const json = await res.json();
-    const rows = Array.isArray(json) && Array.isArray(json[1]) ? json[1] : [];
-    for (const row of rows) {
-      const iso3 = row?.countryiso3code;
-      const val = row?.value;
-      const yr = row?.date;
-      if (iso3 && typeof val === 'number') {
-        result[iso3] = { value: Number(val.toFixed(2)), year: String(yr || '') };
-      }
-    }
-  } finally {
-    clearTimeout(timer);
-  }
-  return result;
-}
-
-async function fetchFredSeriesLatest(seriesId: string): Promise<number | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch(
-      `https://fred.stlouisfed.org/graph/fredgraph.csv?id=${encodeURIComponent(seriesId)}`,
-      { signal: controller.signal }
-    );
-    if (!res.ok) return null;
-    const text = await res.text();
-    const lines = text.trim().split('\n');
-    for (let i = lines.length - 1; i >= 1; i--) {
-      const parts = lines[i].split(',');
-      const num = parseFloat(parts[1]);
-      if (Number.isFinite(num)) {
-        return Number(num.toFixed(2));
-      }
-    }
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function fetchExchangeRates(): Promise<Record<string, number> | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch('https://api.exchangerate-api.com/v4/latest/USD', {
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    const r = json?.rates;
-    if (!r) return null;
-    return {
-      USD: 1,
-      OMR: Number((r.OMR || 0.385).toFixed(4)),
-      AED: Number((r.AED || 3.6725).toFixed(4)),
-      SAR: Number((r.SAR || 3.75).toFixed(4)),
-      GBP: Number((r.GBP || 0.79).toFixed(4)),
-      SGD: Number((r.SGD || 1.34).toFixed(4)),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function buildMarketResponse(params: {
-  now: number;
-  inflation: Record<string, { value: number; year: string }>;
-  dgs10: number;
-  dgs2: number;
-  fxRates: Record<string, number>;
-  stale: boolean;
-}): LiveMarketResponse {
-  const cities: LiveMarketCity[] = OFFICIAL_CITIES.map((c) => ({
-    city: c.city,
-    country: c.country,
-    countryIso3: c.countryIso3,
-    flag: c.flag,
-    code: c.code,
-    timezone: c.timezone,
-    price_per_m2: c.price_per_m2,
-    gross_yield: c.gross_yield,
-    transfer_tax: c.transfer_tax,
-    capital_gains_tax: c.capital_gains_tax,
-    golden_visa_tier: c.golden_visa_tier,
-    rental_yoy: c.rental_yoy,
-    inflation_pct: params.inflation[c.countryIso3]?.value ?? null,
-    benchmark_label: c.benchmark_label,
-    source: c.source,
-    last_updated: params.now,
-  }));
-
-  const muscat = cities.find((c) => c.city === 'Muscat')?.gross_yield || 8.4;
-  const singapore = cities.find((c) => c.city === 'Singapore')?.gross_yield || 3.9;
-  const spreadBps = Math.round((muscat - singapore) * 100);
-  const muscatVsUs10yBps = Math.round((muscat - params.dgs10) * 100);
-  const yieldCurveBps = Math.round((params.dgs10 - params.dgs2) * 100);
-  const iso = new Date(params.now).toISOString();
-  const display = new Date(params.now).toUTCString().replace(' GMT', ' UTC');
-
-  return {
-    cities,
-    macro: {
-      us_10y_yield: params.dgs10,
-      us_2y_yield: params.dgs2,
-      yield_curve_bps: yieldCurveBps,
-      inflation_by_country: params.inflation,
-      fx_rates: params.fxRates,
-    },
-    metrics: {
-      markets_tracked: cities.length,
-      sovereign_spread_bps: spreadBps,
-      muscat_vs_us10y_bps: muscatVsUs10yBps,
-      tax_havens: 'Oman & UAE (0% CGT)',
-      prime_yield_spread: `${muscat}% vs ${singapore}%`,
-      fx_usd_omr: params.fxRates.OMR || 0.385,
-      fx_usd_aed: params.fxRates.AED || 3.6725,
-      fx_usd_gbp: params.fxRates.GBP || 0.79,
-      us_10y_yield: params.dgs10,
-      dubai_dld_index: 184.2,
-    },
-    sources: ['World Bank', 'FRED', 'ExchangeRate-API', 'DLD', 'ONS', 'JLL', 'Savills', 'IRAS', 'StreetEasy'],
-    data_type: 'Estimated',
-    macro_data_type: params.stale ? 'Estimated' : 'Actual',
-    benchmark_data_type: 'Estimated',
-    updated_date: iso.slice(0, 10),
-    last_updated: params.now,
-    last_synced_iso: iso,
-    last_synced_display: display,
-    cache_ttl_hours: 6,
-    stale: params.stale,
-  };
-}
-
-function getDeterministicMarketData(now = Date.now()): LiveMarketResponse {
-  if (cachedMarketResponse) return cachedMarketResponse;
-  return buildMarketResponse({
-    now,
-    inflation: {
-      OMN: { value: 1.1, year: '2025' },
-      ARE: { value: 2.0, year: '2025' },
-      SAU: { value: 1.8, year: '2025' },
-      USA: { value: 2.8, year: '2025' },
-      GBR: { value: 2.5, year: '2025' },
-      SGP: { value: 2.3, year: '2025' },
-    },
-    dgs10: 4.28,
-    dgs2: 4.12,
-    fxRates: {
-      USD: 1,
-      OMR: 0.385,
-      AED: 3.6725,
-      SAR: 3.75,
-      GBP: 0.79,
-      SGD: 1.34,
-    },
-    stale: true,
-  });
-}
-
-async function getLiveMarketDataWithCache(forceRefresh = false): Promise<LiveMarketResponse> {
-  const now = Date.now();
-  if (!forceRefresh && cachedMarketResponse && now - cachedMarketAt < MARKET_CACHE_TTL_MS) {
-    return cachedMarketResponse;
-  }
-
-  const [wbRes, dgs10Res, dgs2Res, fxRes] = await Promise.allSettled([
-    fetchWorldBankInflation(),
-    fetchFredSeriesLatest('DGS10'),
-    fetchFredSeriesLatest('DGS2'),
-    fetchExchangeRates(),
-  ]);
-
-  const anySuccess =
-    (wbRes.status === 'fulfilled' && Object.keys(wbRes.value).length > 0) ||
-    (dgs10Res.status === 'fulfilled' && dgs10Res.value !== null) ||
-    (fxRes.status === 'fulfilled' && fxRes.value !== null);
-
-  if (!anySuccess && cachedMarketResponse) {
-    return { ...cachedMarketResponse, stale: true };
-  }
-
-  const fallback = getDeterministicMarketData(now);
-  const inflation =
-    wbRes.status === 'fulfilled' && Object.keys(wbRes.value).length > 0
-      ? { ...fallback.macro.inflation_by_country, ...wbRes.value }
-      : cachedMarketResponse?.macro.inflation_by_country || fallback.macro.inflation_by_country;
-
-  const dgs10 =
-    dgs10Res.status === 'fulfilled' && dgs10Res.value !== null
-      ? dgs10Res.value
-      : cachedMarketResponse?.macro.us_10y_yield || fallback.macro.us_10y_yield;
-
-  const dgs2 =
-    dgs2Res.status === 'fulfilled' && dgs2Res.value !== null
-      ? dgs2Res.value
-      : cachedMarketResponse?.macro.us_2y_yield || fallback.macro.us_2y_yield;
-
-  const fxRates =
-    fxRes.status === 'fulfilled' && fxRes.value !== null
-      ? fxRes.value
-      : cachedMarketResponse?.macro.fx_rates || fallback.macro.fx_rates;
-
-  const built = buildMarketResponse({
-    now,
-    inflation,
-    dgs10,
-    dgs2,
-    fxRates,
-    stale: !anySuccess,
-  });
-
-  cachedMarketResponse = built;
-  cachedMarketAt = now;
-  return built;
-}
-
-interface MarketNewsArticle {
-  title: string;
-  link: string;
-  pubDate: string;
-  source: string;
-  category?: 'Real Estate' | 'World Bank / FRED';
-}
-
-const NEWS_CACHE_MS = 6 * 60 * 60 * 1000;
-const MAX_NEWS_ITEMS = 12;
-let cachedArticles: MarketNewsArticle[] = [];
-let cachedNewsAt = 0;
-
-function decodeXmlEntities(str: string): string {
-  return (str || '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .trim();
-}
-
-function extractXmlTag(xmlBlock: string, tag: string): string {
-  const match = xmlBlock.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
-  return match ? decodeXmlEntities(match[1]) : '';
-}
-
-async function fetchRssFeedItems(
-  url: string,
-  defaultSource: string,
-  category: 'Real Estate' | 'World Bank / FRED',
-  limitCount: number
-): Promise<MarketNewsArticle[]> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; AQARI-Terminal/1.0)',
-      },
-    });
-    if (!res.ok) return [];
-    const xml = await res.text();
-    const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
-    const parsed: MarketNewsArticle[] = [];
-    for (const item of items.slice(0, limitCount)) {
-      const title = extractXmlTag(item, 'title');
-      const link = extractXmlTag(item, 'link');
-      const pubDate = extractXmlTag(item, 'pubDate');
-      const source = extractXmlTag(item, 'source') || defaultSource;
-      if (title && link) {
-        parsed.push({ title, link, pubDate, source, category });
-      }
-    }
-    return parsed;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function fetchGoogleMarketNews(): Promise<{
-  success: boolean;
-  articles: MarketNewsArticle[];
-  lastSyncedIso: string;
-  stale?: boolean;
-}> {
-  const now = Date.now();
-  if (cachedArticles.length > 0 && now - cachedNewsAt < NEWS_CACHE_MS) {
-    return {
-      success: true,
-      articles: cachedArticles.slice(0, MAX_NEWS_ITEMS),
-      lastSyncedIso: new Date(cachedNewsAt).toISOString(),
-      stale: false,
-    };
-  }
-
-  const [reRes, macroRes] = await Promise.allSettled([
-    fetchRssFeedItems(
-      'https://news.google.com/rss/search?q=global+real+estate+market+Dubai+London+Oman&hl=en-US&gl=US&ceid=US:en',
-      'Google News',
-      'Real Estate',
-      10
-    ),
-    fetchRssFeedItems(
-      'https://news.google.com/rss/search?q=("World Bank"+OR+"FRED"+OR+"Federal+Reserve")+housing+OR+inflation+OR+interest+rates&hl=en-US&gl=US&ceid=US:en',
-      'World Bank / FRED Wire',
-      'World Bank / FRED',
-      4
-    ),
-  ]);
-
-  const reList = reRes.status === 'fulfilled' ? reRes.value : [];
-  const macroList = macroRes.status === 'fulfilled' ? macroRes.value : [];
-  const seenTitles = new Set<string>();
-  const combined: MarketNewsArticle[] = [];
-
-  for (const item of [...reList, ...macroList]) {
-    const key = item.title.toLowerCase().trim();
-    if (!key || seenTitles.has(key)) continue;
-    seenTitles.add(key);
-    combined.push(item);
-    if (combined.length >= MAX_NEWS_ITEMS) break;
-  }
-
-  if (combined.length > 0) {
-    cachedArticles = combined;
-    cachedNewsAt = now;
-    return {
-      success: true,
-      articles: combined,
-      lastSyncedIso: new Date(now).toISOString(),
-      stale: false,
-    };
-  }
-
-  if (cachedArticles.length > 0) {
-    return {
-      success: true,
-      articles: cachedArticles.slice(0, MAX_NEWS_ITEMS),
-      lastSyncedIso: new Date(cachedNewsAt || now).toISOString(),
-      stale: true,
-    };
-  }
-
-  return {
-    success: false,
-    articles: [],
-    lastSyncedIso: new Date(now).toISOString(),
-    stale: true,
-  };
-}
+// Single-source city benchmarks, macro live cache, and 7-day filtered RSS news
+// are imported from ../lib/marketBenchmarks.js, ../lib/marketData.js, and ../lib/marketNews.js.
 
 const DEMO_ANALYSES: Record<string, any> = {
   tribeca: {
@@ -5199,7 +4836,7 @@ function getServerCityMarketStats(cityEntry: InlinedCityEntry): {
 }
 
 function getGlobalMarketIntelligenceData() {
-  const verifiedDate = '2026-04-01';
+  const verifiedDate = BENCHMARK_SOURCE_DATE;
   return [
     {
       city: 'Muscat',
@@ -6632,6 +6269,7 @@ export default async function handler(req: any, res: any) {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const benchmarks = await getMarketBenchmarksFromDb();
+        const cityBenchmarks = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           success: true,
@@ -6640,7 +6278,7 @@ export default async function handler(req: any, res: any) {
           sourceName: BENCHMARK_SOURCE_NAME,
           sourceDate: BENCHMARK_SOURCE_DATE,
           benchmarks,
-          cityBenchmarks: BENCHMARKS,
+          cityBenchmarks,
         });
       }
 
@@ -6767,6 +6405,210 @@ export default async function handler(req: any, res: any) {
           benchmark: saved.updated,
           benchmarks: saved.benchmarks,
         });
+      }
+
+      case 'refreshbenchmarksai': {
+        const adminAuth = await verifyAdminRequest(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const adminEmail = adminAuth.email || getConfiguredAdminEmail() || 'admin@aqari.local';
+        const rl = await checkRateLimit(`refreshAiBenchmarks:${adminEmail}`, 20, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'too many requests',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
+        const result = await runAiBenchmarkResearch({
+          force: parsedBody?.force !== false,
+          disableAi: parsedBody?.disableAi === true,
+        });
+        await logAdminAction({
+          adminEmail,
+          targetEmail: 'benchmarks:ai-queue',
+          action: 'refreshBenchmarksAI',
+          details: {
+            unavailable: result.unavailable,
+            queuedCount: result.queue.length,
+            urgentLawCount: result.urgentLawAlerts.length,
+          },
+          ip: getClientIp(req),
+        }).catch(() => {});
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json(result);
+      }
+
+      case 'admingetbenchmarkqueue': {
+        const adminAuth = await verifyAdminRequest(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const [cityBenchmarks, queue, meta] = await Promise.all([
+          getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]),
+          getAiResearchQueueFromDb().catch(() => []),
+          getAiResearchMetaFromDb(),
+        ]);
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          cityBenchmarks,
+          queue,
+          meta,
+        });
+      }
+
+      case 'admineditlivebenchmark': {
+        const adminAuth = await verifyAdminRequest(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const cityName = String(parsedBody?.city || '').replace(/[<>]/g, '').trim();
+        if (!cityName || !findCityBenchmark(cityName)) {
+          return res.status(400).json({
+            success: false,
+            error: 'Valid verified city is required.',
+            code: 'INVALID_INPUTS',
+          });
+        }
+        const priceNum = Number(parsedBody?.pricePerSqmUSD);
+        const grossYieldNum = Number(parsedBody?.grossYield);
+        const avgCapRateNum = Number(parsedBody?.avgCapRate);
+        const transferTaxNum = Number(parsedBody?.transferTax);
+        const rentalGrowthNum = Number(parsedBody?.rentalGrowthYoY);
+        const cleanStr = (v: unknown) => String(v || '').replace(/[<>]/g, '').trim();
+
+        const patch: Record<string, any> = {};
+        if (Number.isFinite(priceNum) && priceNum > 0) patch.pricePerSqmUSD = Math.round(priceNum);
+        if (Number.isFinite(grossYieldNum) && grossYieldNum > 0) {
+          patch.grossYield = Number(grossYieldNum.toFixed(2));
+          patch.avgRentYield = Number(grossYieldNum.toFixed(2));
+        }
+        if (Number.isFinite(avgCapRateNum) && avgCapRateNum > 0) {
+          patch.avgCapRate = Number(avgCapRateNum.toFixed(2));
+        }
+        if (Number.isFinite(transferTaxNum) && transferTaxNum >= 0) {
+          patch.transferTax = Number(transferTaxNum.toFixed(2));
+        }
+        if (Number.isFinite(rentalGrowthNum)) {
+          patch.rentalGrowthYoY = Number(rentalGrowthNum.toFixed(2));
+        }
+        if (parsedBody?.capitalGainsTax) patch.capitalGainsTax = cleanStr(parsedBody.capitalGainsTax);
+        if (parsedBody?.goldenVisa) patch.goldenVisa = cleanStr(parsedBody.goldenVisa);
+        if (parsedBody?.source) patch.source = cleanStr(parsedBody.source);
+        if (parsedBody?.sourceUrl && /^https?:\/\//i.test(cleanStr(parsedBody.sourceUrl))) {
+          patch.sourceUrl = cleanStr(parsedBody.sourceUrl);
+        }
+
+        const edited = await editLiveCityBenchmark({ city: cityName, patch });
+        const adminEmail = adminAuth.email || getConfiguredAdminEmail() || 'admin@aqari.local';
+        await logAdminAction({
+          adminEmail,
+          targetEmail: `cityBenchmark:${edited.updated.city}`,
+          action: 'adminEditLiveBenchmark',
+          details: patch,
+          ip: getClientIp(req),
+        }).catch(() => {});
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          success: true,
+          updated: edited.updated,
+          cityBenchmarks: edited.cityBenchmarks,
+          queue: edited.queue,
+        });
+      }
+
+      case 'adminreviewaibenchmark': {
+        const adminAuth = await verifyAdminRequest(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const decisionRaw = String(parsedBody?.decision || parsedBody?.reviewAction || '').trim();
+        const decision =
+          decisionRaw === 'approve' || decisionRaw === 'reject' || decisionRaw === 'approveAllVerified'
+            ? decisionRaw
+            : null;
+        if (!decision) {
+          return res.status(400).json({
+            success: false,
+            error: 'decision must be approve, reject, or approveAllVerified.',
+            code: 'INVALID_INPUTS',
+          });
+        }
+        const adminEmail = adminAuth.email || getConfiguredAdminEmail() || 'admin@aqari.local';
+        const outcome = await reviewAiBenchmarkQueueItem({
+          action: decision,
+          city: parsedBody?.city,
+          id: parsedBody?.id,
+          adminEmail,
+        });
+        await logAdminAction({
+          adminEmail,
+          targetEmail: `benchmarks:review:${decision}`,
+          action: 'adminReviewAiBenchmark',
+          details: {
+            decision,
+            approvedCities: outcome.approvedCities,
+            rejectedCities: outcome.rejectedCities,
+            skippedCities: outcome.skippedCities,
+          },
+          ip: getClientIp(req),
+        }).catch(() => {});
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json(outcome);
+      }
+
+      case 'searchcitybenchmark': {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const ip = getClientIp(req);
+        const rl = await checkRateLimit(`searchCity:${ip}`, 30, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'too many requests',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
+        const cityInput =
+          getQueryParam(req, url, 'city') ||
+          String(parsedBody?.city || '').trim();
+        const countryInput =
+          getQueryParam(req, url, 'country') ||
+          String(parsedBody?.country || '').trim();
+        const searchOut = await searchAnyCityBenchmark({
+          city: cityInput,
+          country: countryInput,
+          disableAi: parsedBody?.disableAi === true,
+        });
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(searchOut.success ? 200 : 404).json(searchOut);
       }
 
       case 'me': {
@@ -7121,7 +6963,10 @@ export default async function handler(req: any, res: any) {
           payment_intent_id: dbUser.payment_intent_id || null,
           payment_customer_email: dbUser.payment_customer_email || null,
           name: dbUser.name,
-          isAdmin: Boolean(sessionEmail && isAdminEmail(dbUser.email)),
+          isAdmin: Boolean(
+            (await getSessionFromRequest(req))?.isAdminSession === true ||
+              (sessionEmail && isAdminEmail(dbUser.email))
+          ),
           plan: license.displayName,
           plan_name: license.displayName,
           planKey: license.planKey,
@@ -8305,12 +8150,26 @@ export default async function handler(req: any, res: any) {
         });
 
         const inputCountry = String(body.country || cityEntry.country || '').trim();
-        const cityBenchmark = findCityBenchmark(city, inputCountry);
+        const liveCityBenchmarks = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+        const cityBenchmark = findCityBenchmark(city, inputCountry, liveCityBenchmarks);
         const cityBenchmarkComparison = compareWithCityBenchmark({
           city,
           country: inputCountry,
           userCapRate: uw.capRate,
           userGrossYield: uw.grossYieldPct,
+          sourceBenchmarks: liveCityBenchmarks,
+        });
+        const freshness = computeBenchmarkFreshness(
+          cityBenchmark?.lastUpdated || BENCHMARK_SOURCE_DATE
+        );
+        const sensitivityBuffer = computeSensitivityBuffer({
+          priceUSD,
+          rentUSD,
+          downPaymentPct,
+          interestRatePct,
+          operatingExpensePct,
+          vacancyRatePct,
+          loanTermYears,
         });
 
         const isTestEnvForAi =
@@ -8382,7 +8241,22 @@ export default async function handler(req: any, res: any) {
             : 'Market data not available for this city - analysis based on your inputs only',
           data: marketData.data,
         };
-        const aiPayload = aiRun.ok ? aiRun.analysis : aiRun.fallback;
+        const rawAiPayload = aiRun.ok ? aiRun.analysis : aiRun.fallback;
+        const aiPayload = freshness.blockBuy
+          ? {
+              ...rawAiPayload,
+              recommendation:
+                rawAiPayload.recommendation === 'BUY'
+                  ? ('NEEDS_REVIEW' as const)
+                  : rawAiPayload.recommendation,
+              warnings: Array.from(
+                new Set([
+                  ...(rawAiPayload.warnings || []),
+                  'Stale - Do not rely, verify with local agent',
+                ])
+              ),
+            }
+          : rawAiPayload;
         const aiError = aiTimedOut
           ? 'Analysis timeout, please try again'
           : aiRun.ok
@@ -8403,19 +8277,26 @@ export default async function handler(req: any, res: any) {
           en: AI_DISCLAIMER_EN,
           ar: AI_DISCLAIMER_AR,
           valuation: cityBenchmark
-            ? `${VALUATION_DISCLAIMER} Benchmark source: ${cityBenchmark.sourceName}, ${cityBenchmark.sourceDate}.`
+            ? `${VALUATION_DISCLAIMER} Benchmark source: ${cityBenchmark.sourceName}, ${cityBenchmark.lastUpdated || cityBenchmark.sourceDate}.`
             : VALUATION_DISCLAIMER,
-          benchmarkSource: cityBenchmark ? `${cityBenchmark.sourceName}, ${cityBenchmark.sourceDate}` : null,
+          benchmarkSource: cityBenchmark
+            ? `${cityBenchmark.sourceName}, ${cityBenchmark.lastUpdated || cityBenchmark.sourceDate}`
+            : null,
         };
         const benchmarkSummaryPayload = cityBenchmark
           ? {
               avgCapRate: cityBenchmark.avgCapRate,
               avgRentYield: cityBenchmark.avgRentYield,
+              pricePerSqmUSD: cityBenchmark.pricePerSqmUSD,
               source: cityBenchmark.sourceName,
-              date: cityBenchmark.sourceDate,
+              sourceUrl: cityBenchmark.sourceUrl,
+              date: cityBenchmark.lastUpdated || cityBenchmark.sourceDate,
+              lastUpdated: cityBenchmark.lastUpdated || cityBenchmark.sourceDate,
+              confidence: cityBenchmark.confidence,
               country: cityBenchmark.country,
               city: cityBenchmark.city,
               currency: cityBenchmark.currency,
+              freshness,
             }
           : null;
         const benchmarkComparisonText = cityBenchmarkComparison.available
@@ -8427,14 +8308,17 @@ export default async function handler(req: any, res: any) {
         const marketBenchmarksPayload = {
           avgGrossYield: cityBenchmark?.avgRentYield ?? cityEntry.avgCapRate,
           avgCapRate: cityBenchmark?.avgCapRate ?? null,
-          transferTaxPct: cityStats.transferTaxPct ?? cityEntry.taxRate,
-          capitalGainsTax: cityStats.capitalGainsTax,
+          transferTaxPct: cityBenchmark?.transferTax ?? cityStats.transferTaxPct ?? cityEntry.taxRate,
+          capitalGainsTax: cityBenchmark?.capitalGainsTax ?? cityStats.capitalGainsTax,
           source: cityBenchmark
             ? cityBenchmark.sourceName
             : marketPayload.available
             ? marketPayload.source
             : cityStats.source || 'Static Reference Schedule',
-          updatedDate: cityBenchmark ? cityBenchmark.sourceDate : marketPayload.timestamp || 'Not live',
+          updatedDate: cityBenchmark
+            ? cityBenchmark.lastUpdated || cityBenchmark.sourceDate
+            : marketPayload.timestamp || BENCHMARK_SOURCE_DATE,
+          confidence: cityBenchmark?.confidence || 'Estimated',
         };
 
         const allCuratedBenchmarks = await getMarketBenchmarksFromDb();
@@ -8479,6 +8363,8 @@ export default async function handler(req: any, res: any) {
                 comparison: benchmarkComparisonText,
                 cityBenchmarkComparison,
                 benchmarkComparison,
+                freshness,
+                sensitivityBuffer,
                 aiAnalysis: aiPayload,
                 aiError,
                 aiMeta,
@@ -8507,6 +8393,8 @@ export default async function handler(req: any, res: any) {
               comparison: benchmarkComparisonText,
               cityBenchmarkComparison,
               benchmarkComparison,
+              freshness,
+              sensitivityBuffer,
               monteCarlo,
               aiAnalysis: aiPayload,
               aiError,
@@ -8534,6 +8422,8 @@ export default async function handler(req: any, res: any) {
           comparison: benchmarkComparisonText,
           cityBenchmarkComparison,
           benchmarkComparison,
+          freshness,
+          sensitivityBuffer,
           aiAnalysis: aiPayload,
           aiError,
           fallback: aiFallback,
@@ -8630,7 +8520,8 @@ export default async function handler(req: any, res: any) {
 
         const rawCityInput = String(body.city || '').trim();
         const rawCityId = String(body.city_id || body.cityId || '').trim();
-        const directBenchmark = findCityBenchmark(rawCityInput);
+        const liveCityBenchmarks = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+        const directBenchmark = findCityBenchmark(rawCityInput, undefined, liveCityBenchmarks);
         const cityEntry =
           findInlinedCity(rawCityInput, rawCityId) ||
           (directBenchmark
@@ -8638,24 +8529,11 @@ export default async function handler(req: any, res: any) {
                 city_id: `bench-${directBenchmark.city.toLowerCase().replace(/\s+/g, '-')}`,
                 city: directBenchmark.city,
                 country: directBenchmark.country,
-                countryCode:
-                  directBenchmark.city === 'Dubai' || directBenchmark.city === 'Abu Dhabi'
-                    ? 'AE'
-                    : directBenchmark.city === 'Riyadh' || directBenchmark.city === 'Jeddah'
-                    ? 'SA'
-                    : directBenchmark.city === 'Muscat'
-                    ? 'OM'
-                    : directBenchmark.city === 'Doha'
-                    ? 'QA'
-                    : directBenchmark.city === 'Kuwait City'
-                    ? 'KW'
-                    : directBenchmark.city === 'London'
-                    ? 'GB'
-                    : 'US',
+                countryCode: directBenchmark.countryCode,
                 avgCapRate: directBenchmark.avgCapRate,
                 currency: directBenchmark.currency,
-                taxRate: 2.5,
-                visaNote: 'Market Benchmark City',
+                taxRate: directBenchmark.transferTax,
+                visaNote: directBenchmark.goldenVisa || 'Market Benchmark City',
               }
             : null);
         if (!cityEntry) {
@@ -8667,12 +8545,14 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const cityBenchmark = findCityBenchmark(cityEntry.city, cityEntry.country);
+        const cityBenchmark = findCityBenchmark(cityEntry.city, cityEntry.country, liveCityBenchmarks);
         const benchmarkCapRate = cityBenchmark?.avgCapRate ?? cityEntry.avgCapRate;
         const benchmarkRentYield = cityBenchmark?.avgRentYield ?? Number((benchmarkCapRate * 1.15).toFixed(1));
         const benchmarkCurrency = cityBenchmark?.currency ?? cityEntry.currency ?? 'USD';
         const benchmarkSource = cityBenchmark?.sourceName || BENCHMARK_SOURCE_NAME;
-        const benchmarkDate = cityBenchmark?.sourceDate || BENCHMARK_SOURCE_DATE;
+        const benchmarkDate = cityBenchmark?.lastUpdated || cityBenchmark?.sourceDate || BENCHMARK_SOURCE_DATE;
+        const benchmarkConfidence = cityBenchmark?.confidence || 'Verified';
+        const freshness = computeBenchmarkFreshness(benchmarkDate);
 
         const budget = parseEnglishNumberServer(body.budget ?? body.maxBudget ?? body.priceUSD);
         const minCapRate = parseEnglishNumberServer(body.minCapRate ?? body.min_cap_rate ?? 0);
@@ -8865,6 +8745,8 @@ export default async function handler(req: any, res: any) {
                 avgRentYield: benchmarkRentYield,
                 benchmarkSource,
                 benchmarkDate,
+                benchmarkConfidence,
+                freshness,
                 sourceType,
                 isLimitedPreview: false,
                 totalAvailableDeals: deals.length,
@@ -8892,6 +8774,8 @@ export default async function handler(req: any, res: any) {
           avgRentYield: benchmarkRentYield,
           benchmarkSource,
           benchmarkDate,
+          benchmarkConfidence,
+          freshness,
           sourceType,
           isLimitedPreview: false,
           totalAvailableDeals: deals.length,
@@ -9096,7 +8980,7 @@ export default async function handler(req: any, res: any) {
         const baselineSource =
           intelEntry?.historicalSource ||
           `${cityEntry.country} Land Registry & Global Benchmark Calibration`;
-        const updatedDate = intelEntry?.historicalDate || '2026-04-01';
+        const updatedDate = intelEntry?.historicalDate || BENCHMARK_SOURCE_DATE;
 
         const forecast = {
           id: `fc_${Date.now()}`,
@@ -11449,115 +11333,15 @@ export default async function handler(req: any, res: any) {
 
           // Standalone Extra Pieces Pack checkout (one-time, zero day expiry)
           if (rawPackInput) {
-            const validPack = parseAllowlistedCreditPack(rawPackInput);
-            if (!validPack) {
-              return res.status(400).json({
-                success: false,
-                error: `Invalid Extra Pieces pack '${rawPackInput}'. Allowed packs: pack_25, pack_100, pack_500.`,
-                code: 'INVALID_CREDIT_PACK',
-              });
-            }
-
-            const creds = validatePaddleServerCredentials();
-            if (!creds.ok) {
-              return res.status(400).json({
-                success: false,
-                error: creds.error,
-                ...(creds.fix ? { fix: creds.fix } : {}),
-                ...(creds.missing?.length ? { missing: creds.missing } : {}),
-                code: creds.code || 'PADDLE_CONFIG_ERROR',
-              });
-            }
-
-            const userId = getUserIdForEmail(email);
             const refundAcceptedAt = body.refundAcceptedAt || new Date().toISOString();
-            const serverCatalog = getServerPrices(creds.isSandbox);
-            const serverPack = serverCatalog.packs[validPack];
-            const packEnvName =
-              validPack === 'pack_25'
-                ? 'PADDLE_PRICE_ID_CREDIT_25'
-                : validPack === 'pack_100'
-                ? 'PADDLE_PRICE_ID_CREDIT_100'
-                : 'PADDLE_PRICE_ID_CREDIT_500';
-            const rawPackPriceEnv = String(process.env[packEnvName] || '').trim();
-            const resolvedPackPriceId = serverPack.priceId;
-
-            if (
-              !creds.isSandbox &&
-              (isSandboxPriceIdValue(rawPackPriceEnv) ||
-                isSandboxPriceIdValue(requestedPriceId) ||
-                isSandboxPriceIdValue(resolvedPackPriceId))
-            ) {
-              return res.status(400).json({
-                success: false,
-                error: 'Price ID is Sandbox, need Live Price ID',
-                code: 'SANDBOX_PRICE_ID',
-              });
-            }
-
-            if (
-              !resolvedPackPriceId ||
-              isPlaceholderPriceId(resolvedPackPriceId) ||
-              !isValidPaddlePriceId(resolvedPackPriceId)
-            ) {
-              return res.status(400).json({
-                success: false,
-                error: `Extra Pieces Price ID for ${serverPack.label} (${packEnvName}) is not configured yet.`,
-                code: 'PADDLE_CONFIG_ERROR',
-              });
-            }
-
-            if (requestedPriceId && requestedPriceId !== resolvedPackPriceId) {
-              return res.status(400).json({
-                success: false,
-                error: 'Invalid Paddle config: Price ID not in allowed list',
-                code: 'INVALID_PRICE_ID',
-              });
-            }
-
-            const txnRes = await createPaddleServerTransaction({
-              priceId: resolvedPackPriceId,
+            return processCreditPackCheckout({
+              req,
+              res,
               email,
-              userId,
-              customData: {
-                purchase_type: 'credit_pack',
-                packId: validPack,
-                one_time_only: true,
-              },
-              baseUrl: creds.baseUrl,
-              apiKey: creds.apiKey,
-              isSandbox: creds.isSandbox,
-            });
-
-            if (!txnRes.ok) {
-              return res.status(502).json({
-                success: false,
-                error: 'Checkout unavailable, please try again',
-                code: 'CHECKOUT_FAILED',
-                paddleErrorCode: txnRes.code || null,
-                paddleStatus: txnRes.status,
-              });
-            }
-
-            return res.status(200).json({
-              success: true,
-              provider: 'paddle',
-              environment: creds.environment,
-              purchaseType: 'credit_pack',
-              packId: validPack,
-              credits: serverPack.credits,
-              pieces: serverPack.credits,
-              transactionId: txnRes.transactionId,
-              checkoutUrl: txnRes.checkoutUrl,
-              url: txnRes.checkoutUrl,
-              success_url: `${SUCCESS_REDIRECT}&transaction_id=${encodeURIComponent(txnRes.transactionId)}`,
-              cancel_url: CANCEL_REDIRECT,
-              testMode: creds.isSandbox,
-              durationMs: Date.now() - startTime,
-              quantity: 1,
-              oneTimeOnly: true,
-              activePriceUSD: serverPack.amount,
+              rawPackInput,
+              requestedPriceId,
               refundAcceptedAt,
+              startTime,
             });
           }
 
@@ -11937,6 +11721,321 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'createextrapiecescheckout': {
+        const startTime = Date.now();
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        if (!sessionEmail) {
+          return res.status(401).json({ success: false, error: 'Authentication required for checkout' });
+        }
+        const email = normalizeEmail(sessionEmail);
+        const rl = await checkRateLimit(`checkout:${email}`, 20, 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Rate limit exceeded. Please wait briefly.',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
+        const body = parsedBody || {};
+        const rawPack =
+          body.pack !== undefined && body.pack !== null
+            ? body.pack
+            : body.packId !== undefined && body.packId !== null
+            ? body.packId
+            : body.pack_id;
+        const requestedPriceId =
+          body.priceId !== undefined && body.priceId !== null ? String(body.priceId).trim() : '';
+        const refundAcceptedAt = body.refundAcceptedAt || new Date().toISOString();
+        return processCreditPackCheckout({
+          req,
+          res,
+          email,
+          rawPackInput: rawPack,
+          requestedPriceId,
+          refundAcceptedAt,
+          startTime,
+        });
+      }
+
+      case 'adminlogin': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const ip = getClientIp(req);
+        const lockKey = `admin_login_fail:${ip}`;
+        const preLock = await isRateLimitExceeded(lockKey, 5);
+        if (preLock.locked) {
+          return res.status(429).json({
+            success: false,
+            error: 'Too many failed Admin attempts. Try again in 5 minutes.',
+            code: 'ADMIN_LOCKED_OUT',
+            retryAfterSec: 300,
+          });
+        }
+
+        const body = parsedBody || {};
+        const providedCode = typeof body.code === 'string' ? body.code.trim() : '';
+        const providedToken = typeof body.token === 'string' ? body.token.trim() : '';
+        const providedEmail = typeof body.email === 'string' ? normalizeEmail(body.email) : '';
+
+        if (!providedCode && !providedToken) {
+          return res.status(400).json({
+            success: false,
+            error: 'Admin code or token is required.',
+          });
+        }
+
+        let authMethod: 'admin_code' | 'admin_token' = 'admin_code';
+        let authorized = false;
+
+        if (providedCode) {
+          if (!getConfiguredAdminCode()) {
+            return res.status(503).json({
+              success: false,
+              error: 'ADMIN_CODE missing in Main Vercel - Redeploy Main',
+              code: 'ADMIN_CODE_MISSING',
+              missing: ['ADMIN_CODE'],
+            });
+          }
+          authorized = verifyAdminCode(providedCode);
+          authMethod = 'admin_code';
+        } else if (providedToken) {
+          if (!getConfiguredAdminToken()) {
+            return res.status(503).json({
+              success: false,
+              error: 'ADMIN_TOKEN missing in Main Vercel - Redeploy Main',
+              code: 'ADMIN_TOKEN_MISSING',
+              missing: ['ADMIN_TOKEN'],
+            });
+          }
+          authorized = verifyAdminTokenValue(providedToken);
+          authMethod = 'admin_token';
+        }
+
+        if (!authorized) {
+          const rlFail = await persistentRateLimit(lockKey, 5, 5 * 60 * 1000);
+          if (!rlFail.allowed || rlFail.remaining <= 0) {
+            return res.status(429).json({
+              success: false,
+              error: 'Too many failed Admin attempts. Try again in 5 minutes.',
+              code: 'ADMIN_LOCKED_OUT',
+              retryAfterSec: rlFail.retryAfterSec,
+            });
+          }
+          return res.status(401).json({
+            success: false,
+            error: authMethod === 'admin_code' ? 'Invalid Admin Code.' : 'Invalid Admin Token.',
+            remainingAttempts: rlFail.remaining,
+          });
+        }
+
+        await clearRateLimitKey(lockKey);
+        const adminEmail =
+          (providedEmail && providedEmail.includes('@') ? providedEmail : '') ||
+          getConfiguredAdminEmail() ||
+          'admin@aqari.local';
+        const user = await recordUserLogin(adminEmail, 'AQARI Admin');
+        await createSession(
+          res,
+          {
+            email: user.email,
+            name: user.name || 'AQARI Admin',
+            verifiedViaGoogle: false,
+            isAdminSession: true,
+            authMethod,
+          },
+          { req }
+        );
+        return res.status(200).json({
+          success: true,
+          authenticated: true,
+          isAdmin: true,
+          email: user.email,
+          authMethod,
+          envDiagnostics: getMissingServerEnvDiagnostics(),
+        });
+      }
+
+      case 'adminlogout': {
+        await destroySession(req, res);
+        clearEntitlementCookie(res);
+        return res.status(200).json({ success: true });
+      }
+
+      case 'admingetenvdiagnostics': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        return res.status(200).json({
+          success: true,
+          ...getMissingServerEnvDiagnostics(),
+        });
+      }
+
+      case 'appconfig': {
+        const settings = await getAppSettingsFromDb();
+        return res.status(200).json({
+          success: true,
+          ...settings,
+        });
+      }
+
+      case 'adminsetmaintenance': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const nextMaint = Boolean(parsedBody?.maintenance);
+        const updated = await saveAppSettingsToDb({
+          maintenance: nextMaint,
+          updatedBy: adminAuth.user.email,
+        });
+        await logAdminAction({
+          adminEmail: adminAuth.user.email,
+          targetEmail: 'system:maintenance',
+          action: 'ADMIN_SET_MAINTENANCE',
+          details: { maintenance: nextMaint },
+          ip: getClientIp(req),
+        }).catch(() => {});
+        return res.status(200).json({
+          success: true,
+          ...updated,
+        });
+      }
+
+      case 'request-email-login': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ success: false, error: 'Method not allowed' });
+        }
+        const ip = getClientIp(req);
+        const rl = await checkRateLimit(`email_login_req:${ip}`, 5, 10 * 60 * 1000);
+        if (!rl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Too many login link requests. Please wait a few minutes.',
+            retryAfterSec: rl.retryAfterSec,
+          });
+        }
+        const rawEmail = normalizeEmail(String(parsedBody?.email || ''));
+        if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawEmail)) {
+          return res.status(400).json({
+            success: false,
+            error: 'Please enter a valid email address.',
+          });
+        }
+
+        const emailRl = await checkRateLimit(`email_login_addr:${rawEmail}`, 5, 10 * 60 * 1000);
+        if (!emailRl.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: 'Too many login link requests for this email. Wait a few minutes.',
+            retryAfterSec: emailRl.retryAfterSec,
+          });
+        }
+
+        const loginToken = signEmailLoginToken(rawEmail);
+        const reqOrigin = String(req?.headers?.origin || '').trim();
+        const baseAppUrl = /^https?:\/\/(localhost|127\.0\.0\.1|[\w-]+\.vercel\.app)/i.test(reqOrigin)
+          ? reqOrigin
+          : PRODUCTION_URL;
+        const verifyUrl = `${baseAppUrl}/?email_login_token=${encodeURIComponent(loginToken)}`;
+        const mailTpl = buildEmailLoginLinkEmail({ email: rawEmail, verifyUrl });
+        const mailRes = await dispatchEmail({
+          to: rawEmail,
+          subject: mailTpl.subject,
+          text: mailTpl.text,
+          html: mailTpl.html,
+          type: 'email_login_link',
+        });
+
+        if (!mailRes.success) {
+          return res.status(503).json({
+            success: false,
+            code: 'EMAIL_SERVICE_NOT_CONFIGURED',
+            error: 'Email link delivery is unavailable right now. Please use Email + Admin Code or contact loomorastudios@gmail.com.',
+            missing: mailRes.has_resend_key ? [] : ['RESEND_API_KEY'],
+          });
+        }
+
+        return res.status(200).json({
+          success: true,
+          message: `Sign-in link sent to ${rawEmail}. Check your inbox (and spam folder).`,
+        });
+      }
+
+      case 'verify-email-login': {
+        const rawToken = String(
+          parsedBody?.token || getQueryParam(req, url, 'token') || ''
+        ).trim();
+        const verified = verifyEmailLoginTokenPayload(rawToken);
+        if (!verified) {
+          return res.status(401).json({
+            success: false,
+            error: 'Invalid or expired email sign-in link.',
+          });
+        }
+        const claimed = await claimOneTimeNonce(verified.nonce, 900);
+        if (!claimed) {
+          return res.status(401).json({
+            success: false,
+            error: 'This sign-in link has already been used.',
+          });
+        }
+
+        const user = await recordUserLogin(verified.email);
+        await createSession(
+          res,
+          {
+            email: user.email,
+            name: user.name,
+            verifiedViaGoogle: false,
+            authMethod: 'email_link',
+          },
+          { req }
+        );
+        const pricing = await getPricingPublicPayload();
+        const license = await computeServerLicenseStatus(user, pricing);
+        const cancellationEligibility = evaluateCancelRefundEligibility(user);
+        const sessionQuotas = resolveEffectiveQuotas(user);
+        const maxSaved = sessionQuotas.savedLimit ?? 0;
+
+        return res.status(200).json({
+          success: true,
+          authenticated: true,
+          userId: user.userId || getUserIdForEmail(user.email),
+          email: user.email,
+          isAdmin: isAdminEmail(user.email),
+          plan: license.displayName,
+          planKey: license.planKey,
+          analyses_left: license.analysesLeft,
+          analyses_total: license.analysesLimit,
+          analyses_used: license.analysesUsed,
+          successful_analyses: user.successful_analyses || 0,
+          saved_count: user.saved_analyses.length,
+          maxSaved,
+          last_results: user.last_results || {},
+          user: sanitizeUserForClient(user),
+          license,
+          cancellationEligibility,
+          features:
+            findPlanPricing(pricing, license.planKey)?.features ||
+            PLAN_DEFINITIONS[license.planKey].features,
+        });
+      }
+
       case 'session': {
         if (req.method === 'DELETE') {
           await destroySession(req, res);
@@ -11945,7 +12044,8 @@ export default async function handler(req: any, res: any) {
         }
 
         if (req.method === 'GET') {
-          const sessionEmail = await getSessionEmailFromReq(req);
+          const currentSession = await getSessionFromRequest(req);
+          const sessionEmail = currentSession?.email ? String(currentSession.email).trim().toLowerCase() : null;
           if (!sessionEmail) {
             return res.status(200).json({ authenticated: false, email: null, isAdmin: false });
           }
@@ -11957,7 +12057,7 @@ export default async function handler(req: any, res: any) {
             authenticated: true,
             userId: user.userId || getUserIdForEmail(user.email),
             email: user.email,
-            isAdmin: isAdminEmail(user.email),
+            isAdmin: Boolean(currentSession?.isAdminSession === true || isAdminEmail(user.email)),
             last_results: user.last_results || {},
             user: sanitizeUserForClient(user),
             license,
@@ -11979,10 +12079,16 @@ export default async function handler(req: any, res: any) {
           const body = parsedBody || {};
           const rawIdToken = typeof body.idToken === 'string' ? body.idToken.trim() : typeof body.credential === 'string' ? body.credential.trim() : '';
           const rawAccessToken = typeof body.accessToken === 'string' ? body.accessToken.trim() : '';
+          const rawEmailLoginToken = typeof body.emailLoginToken === 'string' ? body.emailLoginToken.trim() : '';
+          const rawAdminCode = typeof body.adminCode === 'string' ? body.adminCode.trim() : '';
+          const rawFallbackEmail = typeof body.email === 'string' ? normalizeEmail(body.email) : '';
 
           let verifiedEmail = '';
           let verifiedName: string | undefined;
           let verifiedPicture: string | undefined;
+          let verifiedViaGoogle = false;
+          let isAdminSession = false;
+          let authMethod: 'google' | 'email_link' | 'admin_code' = 'google';
 
           if (rawIdToken) {
             const claims = await verifyGoogleIdToken(rawIdToken);
@@ -11995,6 +12101,8 @@ export default async function handler(req: any, res: any) {
             verifiedEmail = normalizeEmail(claims.email);
             verifiedName = claims.name;
             verifiedPicture = claims.picture;
+            verifiedViaGoogle = true;
+            authMethod = 'google';
           } else if (rawAccessToken) {
             const claims = await verifyGoogleAccessTokenServer(rawAccessToken);
             if (!claims || !claims.email || !claims.email_verified) {
@@ -12006,17 +12114,78 @@ export default async function handler(req: any, res: any) {
             verifiedEmail = normalizeEmail(claims.email);
             verifiedName = claims.name;
             verifiedPicture = claims.picture;
+            verifiedViaGoogle = true;
+            authMethod = 'google';
+          } else if (rawEmailLoginToken) {
+            const claims = verifyEmailLoginTokenPayload(rawEmailLoginToken);
+            if (!claims) {
+              return res.status(401).json({
+                success: false,
+                error: 'Invalid or expired email sign-in token',
+              });
+            }
+            const claimed = await claimOneTimeNonce(claims.nonce, 900);
+            if (!claimed) {
+              return res.status(401).json({
+                success: false,
+                error: 'This sign-in link has already been used.',
+              });
+            }
+            verifiedEmail = claims.email;
+            authMethod = 'email_link';
+          } else if (rawAdminCode && rawFallbackEmail) {
+            const lockKey = `admin_login_fail:${ip}`;
+            const preLock = await isRateLimitExceeded(lockKey, 5);
+            if (preLock.locked) {
+              return res.status(429).json({
+                success: false,
+                error: 'Too many failed Admin attempts. Try again in 5 minutes.',
+                retryAfterSec: 300,
+              });
+            }
+            if (!getConfiguredAdminCode()) {
+              return res.status(503).json({
+                success: false,
+                error: 'ADMIN_CODE missing in Main Vercel - Redeploy Main',
+                missing: ['ADMIN_CODE'],
+              });
+            }
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawFallbackEmail)) {
+              return res.status(400).json({
+                success: false,
+                error: 'Valid email address is required.',
+              });
+            }
+            if (!verifyAdminCode(rawAdminCode)) {
+              const rlFail = await persistentRateLimit(lockKey, 5, 5 * 60 * 1000);
+              if (!rlFail.allowed || rlFail.remaining <= 0) {
+                return res.status(429).json({
+                  success: false,
+                  error: 'Too many failed Admin attempts. Try again in 5 minutes.',
+                  code: 'ADMIN_LOCKED_OUT',
+                  retryAfterSec: rlFail.retryAfterSec,
+                });
+              }
+              return res.status(401).json({
+                success: false,
+                error: 'Invalid Admin Code.',
+              });
+            }
+            await clearRateLimitKey(lockKey);
+            verifiedEmail = rawFallbackEmail;
+            isAdminSession = true;
+            authMethod = 'admin_code';
           } else {
             return res.status(401).json({
               success: false,
-              error: 'Valid Google token is required to create session',
+              error: 'Valid sign-in credentials required to create session',
             });
           }
 
           if (!verifiedEmail || !verifiedEmail.includes('@')) {
             return res.status(401).json({
               success: false,
-              error: 'Verified Google email required',
+              error: 'Verified email required',
             });
           }
 
@@ -12027,7 +12196,9 @@ export default async function handler(req: any, res: any) {
               email: user.email,
               name: user.name,
               picture: verifiedPicture,
-              verifiedViaGoogle: true,
+              verifiedViaGoogle,
+              isAdminSession,
+              authMethod,
             },
             { req }
           );
@@ -12042,7 +12213,7 @@ export default async function handler(req: any, res: any) {
             authenticated: true,
             userId: user.userId || getUserIdForEmail(user.email),
             email: user.email,
-            isAdmin: isAdminEmail(user.email),
+            isAdmin: Boolean(isAdminSession || isAdminEmail(user.email)),
             plan: license.displayName,
             planKey: license.planKey,
             analyses_left: license.analysesLeft,
@@ -12118,7 +12289,8 @@ export default async function handler(req: any, res: any) {
       }
 
       case 'news': {
-        const result = await fetchGoogleMarketNews();
+        const forceNews = getQueryParam(req, url, 'refresh') === 'true';
+        const result = await fetchGoogleMarketNews(forceNews);
         res?.setHeader?.('Cache-Control', 'public, max-age=21600, stale-while-revalidate=43200');
         return res.status(200).json(result);
       }
@@ -12734,6 +12906,36 @@ export default async function handler(req: any, res: any) {
               samePlanBlocked = true;
               samePlanBlockedError = ruleCheck.error;
               finalUserRecord = existingDb || (await getOrCreateServerUser(targetEmail));
+              const periodTerms = getBillingPlanTerms(resolvedPlan, resolvedPeriod);
+              await savePayment(orderId, {
+                order_id: orderId,
+                login_email: targetEmail,
+                payment_email: customerEmail || targetEmail,
+                plan: resolvedPlan,
+                plan_display: PLAN_DEFINITIONS[resolvedPlan].displayName,
+                period: resolvedPeriod,
+                purchase_type: 'plan',
+                analyses: periodTerms.analyses,
+                amount: amountUSD > 0 ? amountUSD : periodTerms.price,
+                status: 'duplicate_refund_needed',
+                refund_reason: 'Duplicate - Refund needed',
+                note: ruleCheck.error || 'Duplicate purchase while same plan/period is active',
+                test_mode: isTestEnv,
+                used_at: purchaseNow,
+              }).catch(() => {});
+              await logAdminAction({
+                adminEmail: 'paddle-webhook',
+                targetEmail,
+                action: 'DUPLICATE_PAYMENT_REFUND_NEEDED',
+                details: {
+                  transactionId: orderId,
+                  plan: resolvedPlan,
+                  period: resolvedPeriod,
+                  amount: amountUSD > 0 ? amountUSD : periodTerms.price,
+                  reason: ruleCheck.error,
+                },
+                ip: getClientIp(req),
+              }).catch(() => {});
             } else {
               switchedFromPlan = ruleCheck.isSwitch ? ruleCheck.previousPlan : null;
               switchMessage = switchedFromPlan
@@ -12800,7 +13002,7 @@ export default async function handler(req: any, res: any) {
           duplicate: duplicateIgnored,
           ignored: duplicateIgnored || samePlanBlocked,
           ...(samePlanBlocked
-            ? { blocked: true, code: 'SAME_PLAN_ACTIVE', reason: samePlanBlockedError }
+            ? { blocked: true, duplicateRefundNeeded: true, code: 'SAME_PLAN_ACTIVE', reason: samePlanBlockedError }
             : {}),
           event_type: eventName,
           order_id: orderId,
@@ -14179,7 +14381,7 @@ export default async function handler(req: any, res: any) {
               transferTaxPct: stats.transferTaxPct,
               capitalGainsTax: stats.capitalGainsTax,
               source: stats.source,
-              updatedDate: '2026-04-01',
+              updatedDate: BENCHMARK_SOURCE_DATE,
             };
           })(),
           riskScore,
@@ -15049,7 +15251,7 @@ Return JSON with:
             goldenVisaUSD: stats.goldenVisaUSD,
             riskScore,
             liquidityScore,
-            taxSource: `${stats.source} (Schedule Ref 2026-04-01)`,
+            taxSource: `${stats.source} (Ref ${BENCHMARK_SOURCE_DATE})`,
           };
         });
 
@@ -16229,6 +16431,11 @@ Return JSON with:
             'adminGetGrowth',
             'getMarketBenchmarks',
             'adminUpdateBenchmark',
+            'refreshBenchmarksAI',
+            'adminGetBenchmarkQueue',
+            'adminEditLiveBenchmark',
+            'adminReviewAiBenchmark',
+            'searchCityBenchmark',
           ],
         });
     }

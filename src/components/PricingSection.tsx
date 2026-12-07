@@ -84,6 +84,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     period: BillingPeriod;
   } | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [infoToast, setInfoToast] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
   const [refundAccepted, setRefundAccepted] = useState<boolean>(false);
   const [highlightPolicy, setHighlightPolicy] = useState<boolean>(false);
@@ -141,10 +142,17 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
   }, []);
 
   const showError = (msg: string, keepOpen = false) => {
+    setInfoToast(null);
     setErrorToast(msg);
     if (!keepOpen) {
       setTimeout(() => setErrorToast(null), 6500);
     }
+  };
+
+  const showInfo = (msg: string) => {
+    setErrorToast(null);
+    setInfoToast(msg);
+    setTimeout(() => setInfoToast(null), 7000);
   };
 
   const showSuccess = (msg: string) => {
@@ -212,6 +220,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     const acceptedAt = new Date().toISOString();
     setLoadingPackId(packId);
     setErrorToast(null);
+    setInfoToast(null);
     setSuccessToast(null);
 
     try {
@@ -227,6 +236,10 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         onError: (msg) => {
           setLoadingPackId(null);
           const safeMsg = msg || 'Checkout unavailable, please try again in 1 minute';
+          if (/coming soon|extra_pieces_not_configured|not configured/i.test(safeMsg)) {
+            showInfo('Extra Pieces coming soon - Contact Support');
+            return;
+          }
           showError(safeMsg, true);
           if (/authentication required|sign in/i.test(safeMsg)) {
             onOpenAuth();
@@ -239,6 +252,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
     } catch (err: any) {
       setLoadingPackId(null);
       const safeMsg = String(err?.message || '') || 'Checkout unavailable, please try again in 1 minute';
+      if (
+        err?.code === 'EXTRA_PIECES_NOT_CONFIGURED' ||
+        /coming soon|extra_pieces_not_configured|not configured/i.test(safeMsg)
+      ) {
+        showInfo('Extra Pieces coming soon - Contact Support');
+        return;
+      }
       showError(safeMsg, true);
       if (/authentication required|sign in/i.test(safeMsg)) {
         onOpenAuth();
@@ -561,6 +581,24 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           <button
             onClick={() => setSuccessToast(null)}
             className="text-zinc-400 hover:text-white ml-2 text-sm font-bold min-h-[44px] min-w-[44px] flex items-center justify-center"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {infoToast && (
+        <div
+          role="status"
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-50 p-4 rounded-xl bg-amber-950/95 border border-[#D4AF37]/60 text-amber-100 text-xs font-mono flex items-center gap-3 shadow-2xl animate-in slide-in-from-bottom-4 duration-200 sm:max-w-md"
+        >
+          <Coins className="w-5 h-5 text-[#D4AF37] shrink-0" />
+          <span className="flex-1">{infoToast}</span>
+          <button
+            type="button"
+            onClick={() => setInfoToast(null)}
+            aria-label="Dismiss notice"
+            className="text-zinc-400 hover:text-white ml-1 text-sm font-bold min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
           >
             ×
           </button>
@@ -900,7 +938,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
             {user && (
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs font-mono text-emerald-300">
                 <span>Extra Pieces Balance:</span>
-                <strong className="text-white">+{extraPiecesBalance} Pieces</strong>
+                <strong className="text-white">{extraPiecesBalance} Pieces</strong>
               </div>
             )}
           </div>

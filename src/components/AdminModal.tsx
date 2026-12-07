@@ -37,6 +37,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [adminCode, setAdminCode] = useState('');
 
   // Form State
   const [starterPrice, setStarterPrice] = useState(config.prices.starter);
@@ -70,8 +71,8 @@ export const AdminModal: React.FC<AdminModalProps> = ({
         const data = await res.json().catch(() => ({}));
         setAuthError(
           res.status === 401
-            ? 'Access denied — Please sign in with your Google Admin account.'
-            : data?.error || 'Access denied — Admin authorization required.'
+            ? 'Enter your Admin Code to access administrative controls.'
+            : data?.error || 'Admin authorization required.'
         );
       }
     } catch {
@@ -86,6 +87,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     if (!isOpen) {
       setIsAuthenticated(false);
       setAuthError(null);
+      setAdminCode('');
       return;
     }
     verifyServerAdminSession();
@@ -93,9 +95,33 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleVerifySubmit = (e: React.FormEvent) => {
+  const handleVerifySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    verifyServerAdminSession();
+    if (!adminCode.trim()) {
+      await verifyServerAdminSession();
+      return;
+    }
+    setCheckingAuth(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/app?action=adminLogin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ code: adminCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setIsAuthenticated(true);
+        setAuthError(null);
+      } else {
+        setAuthError(data?.error || 'Invalid Admin Code.');
+      }
+    } catch {
+      setAuthError('Network error verifying Admin Code.');
+    } finally {
+      setCheckingAuth(false);
+    }
   };
 
   const handleSave = () => {
@@ -180,11 +206,18 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 Terminal Admin Console
               </h3>
               <p className="text-xs text-zinc-400 mt-1 font-mono">
-                Server-verified Google Admin session required to access terminal administrative controls.
+                Enter your Admin Code (or use an active Admin session) to access administrative controls.
               </p>
             </div>
 
             <form onSubmit={handleVerifySubmit} className="max-w-xs mx-auto space-y-3">
+              <input
+                type="password"
+                value={adminCode}
+                onChange={(e) => setAdminCode(e.target.value)}
+                placeholder="Admin Code"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-black/60 border border-white/15 focus:border-[#D4AF37] text-white text-xs font-mono outline-none"
+              />
               {authError && (
                 <div className="text-xs text-rose-400 font-mono">
                   {authError}
@@ -196,7 +229,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 disabled={checkingAuth}
                 className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono tracking-wider transition cursor-pointer disabled:opacity-60"
               >
-                {checkingAuth ? 'Verifying Session...' : 'Verify Admin Session'}
+                {checkingAuth ? 'Verifying...' : 'Unlock Admin Session'}
               </button>
             </form>
           </div>

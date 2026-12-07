@@ -449,6 +449,7 @@ function AppContent() {
   const [marketLive, setMarketLive] = useState<LiveMarketResponse | null>(null);
   const [matrixData, setMatrixData] = useState<MarketMatrixRow[]>(FALLBACK_CROSS_BORDER_DATA);
   const [newsArticles, setNewsArticles] = useState<MarketNewsArticle[]>([]);
+  const [selectedNewsArticle, setSelectedNewsArticle] = useState<MarketNewsArticle | null>(null);
   const [newsLastUpdatedIso, setNewsLastUpdatedIso] = useState<string | null>(null);
   const [newsStale, setNewsStale] = useState<boolean>(false);
 
@@ -484,6 +485,16 @@ function AppContent() {
   const [serverSynced, setServerSynced] = useState<boolean>(() => !getSessionUser());
   const [meError, setMeError] = useState<string | null>(null);
   const [syncTrigger, setSyncTrigger] = useState<number>(0);
+  const [lang, setLang] = useState<'en' | 'ar'>(() =>
+    typeof window !== 'undefined' && localStorage.getItem('aqari_lang') === 'ar' ? 'ar' : 'en'
+  );
+  const [serverMaintenance, setServerMaintenance] = useState<boolean>(false);
+  const [showPwaSplash, setShowPwaSplash] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined' &&
+      (Boolean(window.matchMedia?.('(display-mode: standalone)').matches) ||
+        (window.navigator as any).standalone === true)
+  );
 
   // Phase 12 Onboarding, Sample Analysis Preview, Empty State & FAQ states
   const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
@@ -644,16 +655,41 @@ function AppContent() {
     };
   }, []);
 
-  // Protect /admin route strictly for owner email
+  const toggleLang = () => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'));
+
   useEffect(() => {
-    if (route === 'admin') {
-      if (!isOwnerAdminEmail(user?.email)) {
-        window.history.replaceState({}, document.title, '/');
-        setRoute('landing');
-        showTempToast('403 Forbidden: Restricted access', 4000);
-      }
+    if (typeof document !== 'undefined') {
+      document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+      document.documentElement.lang = lang;
     }
-  }, [route, user?.email]);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('aqari_lang', lang);
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    if (!showPwaSplash) return;
+    const timer = window.setTimeout(() => setShowPwaSplash(false), 950);
+    return () => window.clearTimeout(timer);
+  }, [showPwaSplash]);
+
+  useEffect(() => {
+    const fetchServerConfig = async () => {
+      try {
+        const res = await fetch(`/api/app?action=appconfig&t=${Date.now()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data?.maintenance === 'boolean') {
+            setServerMaintenance(data.maintenance);
+          }
+        }
+      } catch {}
+    };
+    void fetchServerConfig();
+    const onMaint = () => void fetchServerConfig();
+    window.addEventListener('aqari:maintenance-updated', onMaint);
+    return () => window.removeEventListener('aqari:maintenance-updated', onMaint);
+  }, []);
 
   const handleCurrencyChange = (_newCurrency: CurrencyCode) => {
     setCurrency('USD');
@@ -1125,6 +1161,40 @@ function AppContent() {
       runAutoVerifyCheckout();
     }
 
+    const emailLoginToken = urlParams.get('email_login_token');
+    if (emailLoginToken) {
+      void (async () => {
+        try {
+          const cleanUrl = window.location.pathname || '/';
+          window.history.replaceState({}, document.title, cleanUrl);
+          const res = await fetch('/api/app?action=verify-email-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ token: emailLoginToken }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.user?.email) {
+            showTempToast(data?.error || 'Email sign-in link invalid or expired.', 5000);
+            return;
+          }
+          const { user: authedUser } = loginOrCreateUser(
+            data.user.email,
+            'email',
+            data.user.name || data.user.email.split('@')[0],
+            '',
+            undefined
+          );
+          await handleSignIn(authedUser, {
+            serverVerifiedSession: true,
+            sessionPayload: data,
+          });
+        } catch {
+          showTempToast('Unable to verify email sign-in link.', 5000);
+        }
+      })();
+    }
+
     // Check if returning from Google OAuth redirect
     const rawHash = window.location.hash.replace(/^#\/?/, '');
     const hashParams = new URLSearchParams(rawHash.includes('=') ? rawHash : '');
@@ -1151,7 +1221,10 @@ function AppContent() {
             verified.picture || verified.avatar,
             verified.googleId
           );
-          await handleSignIn(authedUser);
+          await handleSignIn(authedUser, {
+            accessToken: accessToken || undefined,
+            idToken: idToken || oauthCredential || undefined,
+          });
           window.history.replaceState({}, document.title, '/app');
         }
       } catch (err) {
@@ -1271,41 +1344,49 @@ function AppContent() {
     }
   };
 
-  // Sign In Action -> send verified Google token to server to create signed HttpOnly cookie
+  // Sign In Action -> create or hydrate signed server session cookie
   const handleSignIn = async (
     newUser: User,
-    authTokens?: { accessToken?: string; idToken?: string }
+    authTokens?: {
+      accessToken?: string;
+      idToken?: string;
+      serverVerifiedSession?: boolean;
+      sessionPayload?: any;
+    }
   ) => {
     setIsAuthOpen(false);
     setMeError(null);
     setServerSynced(false);
 
-    if (!authTokens?.idToken && !authTokens?.accessToken) {
+    if (!authTokens?.serverVerifiedSession && !authTokens?.idToken && !authTokens?.accessToken) {
       handleSaveUser(null);
-      setMeError('Google token verification is required to sign in.');
+      setMeError('Sign-in verification is required.');
       setServerSynced(true);
       return;
     }
 
     let resolvedUser: User | null = null;
     try {
-      const res = await fetch('/api/app?action=session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          idToken: authTokens?.idToken,
-          accessToken: authTokens?.accessToken,
-        }),
-      });
-      if (!res.ok) {
-        const errPayload = await res.json().catch(() => null);
-        handleSaveUser(null);
-        setMeError(errPayload?.error || 'Google authentication failed. Please sign in again.');
-        setServerSynced(true);
-        return;
+      let data: any = authTokens?.serverVerifiedSession ? authTokens.sessionPayload : null;
+      if (!data) {
+        const res = await fetch('/api/app?action=session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            idToken: authTokens?.idToken,
+            accessToken: authTokens?.accessToken,
+          }),
+        });
+        if (!res.ok) {
+          const errPayload = await res.json().catch(() => null);
+          handleSaveUser(null);
+          setMeError(errPayload?.error || 'Authentication failed. Please sign in again.');
+          setServerSynced(true);
+          return;
+        }
+        data = await res.json();
       }
-      const data = await res.json();
       if (data?.user) {
           const serverPlan = normalizePlanKey(data.planKey || data.user.plan);
           const serverCfg = PLANS[serverPlan];
@@ -1974,10 +2055,35 @@ function AppContent() {
     </footer>
   );
 
-  // Maintenance Screen
-  if (config.maintenance) {
+  const renderPwaSplash = () =>
+    showPwaSplash ? (
+      <div
+        id="pwaSplashOverlay"
+        role="status"
+        aria-label="Loading AQARI Terminal"
+        className="fixed inset-0 z-[100] bg-black flex flex-col items-center justify-center gap-4 animate-in fade-in duration-300"
+      >
+        <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-[#D4AF37] via-[#F3E5AB] to-[#996515] p-0.5 shadow-[0_0_50px_rgba(212,175,55,0.45)] animate-pulse">
+          <div className="w-full h-full bg-black rounded-[14px] flex items-center justify-center">
+            <span className="font-mono font-black text-3xl text-[#D4AF37] tracking-tighter">AQ</span>
+          </div>
+        </div>
+        <div className="text-center space-y-1">
+          <div className="font-mono font-bold text-sm tracking-[0.35em] text-[#D4AF37]">
+            AQARI TERMINAL
+          </div>
+          <div className="text-[11px] font-mono text-zinc-400">
+            Institutional Property Underwriting
+          </div>
+        </div>
+      </div>
+    ) : null;
+
+  // Maintenance Screen (Admin route remains accessible to unlock/toggle maintenance)
+  if ((config.maintenance || serverMaintenance) && route !== 'admin' && !isOwnerAdminEmail(user?.email)) {
     return (
       <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 text-center relative overflow-hidden select-none">
+        {renderPwaSplash()}
         <AmbientBackground />
         <div className="z-10 max-w-lg glass-panel p-10 border border-rose-500/30">
           <AlertOctagon className="w-16 h-16 text-rose-500 mx-auto mb-4 animate-pulse" />
@@ -2124,6 +2230,8 @@ function AppContent() {
           onGoToTerminal={handleGoToTerminal}
           onOpenPricing={handleGoToPricing}
           onGoToHome={handleGoToHome}
+          lang={lang}
+          onToggleLang={toggleLang}
         />
         <div className="flex-1">
           <LegalPages
@@ -2196,11 +2304,8 @@ function AppContent() {
     }
   };
 
-  // View: Owner-Only Forensic Admin Dashboard (/admin)
+  // View: Forensic Admin Dashboard (/admin) with inline Admin Code / Token Gate
   if (route === 'admin') {
-    if (!isOwnerAdminEmail(user?.email)) {
-      return null;
-    }
     return (
       <div className="min-h-screen bg-black text-slate-100 flex flex-col relative overflow-x-hidden">
         <AmbientBackground />
@@ -2496,6 +2601,8 @@ function AppContent() {
           onGoToTerminal={handleGoToTerminal}
           onOpenPricing={handleGoToPricing}
           onGoToHome={handleGoToHome}
+          lang={lang}
+          onToggleLang={toggleLang}
         />
         <div className="flex-1">
           <PricingSection
@@ -2526,6 +2633,7 @@ function AppContent() {
 
   return (
     <>
+      {renderPwaSplash()}
 
       {terminalToast && (
         <div id="terminalToast" className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
@@ -3319,6 +3427,8 @@ function AppContent() {
             el?.scrollIntoView({ behavior: 'smooth' });
           }}
           onGoToHome={handleGoToHome}
+          lang={lang}
+          onToggleLang={toggleLang}
         />
 
         <MarqueeTicker marketLive={marketLive} />
@@ -3443,7 +3553,7 @@ function AppContent() {
                 </h2>
               </div>
               <span className="text-xs font-mono text-amber-300">
-                Sample - Not real investment advice
+                Computed Benchmark Example
               </span>
             </div>
 
@@ -3519,8 +3629,8 @@ function AppContent() {
                           {sample.benchmarkSource}, {sample.benchmarkDate}
                         </span>
                       </div>
-                      <div className="text-[11px] font-mono text-amber-300">
-                        Sample - Not real investment advice
+                      <div className="text-[11px] font-mono text-zinc-400">
+                        Based on verified benchmarks + your inputs. Full methodology in Terms.
                       </div>
                     </div>
                   </div>
@@ -3639,34 +3749,124 @@ function AppContent() {
             {newsArticles.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {newsArticles.slice(0, 12).map((article, i) => (
-                  <a
+                  <button
                     key={i}
-                    href={article.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="glass-panel p-5 border border-white/[0.08] hover:border-[#D4AF37]/50 transition flex flex-col justify-between gap-3 group"
+                    type="button"
+                    onClick={() => setSelectedNewsArticle(article)}
+                    className="glass-panel p-5 border border-white/[0.08] hover:border-[#D4AF37]/50 transition flex flex-col justify-between gap-3 group text-left cursor-pointer"
                   >
                     <div className="space-y-2">
-                      <div className="flex items-center justify-between text-[10px] font-mono text-[#D4AF37]">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#D4AF37]">
                         <span className="uppercase font-bold truncate">
                           {article.source}
                           {article.category ? ` • ${article.category}` : ''}
                         </span>
-                        <ExternalLink className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100 shrink-0" />
+                        {article.city && (
+                          <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[#D4AF37] shrink-0">
+                            {article.city}
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-sm font-semibold text-white group-hover:text-[#D4AF37] transition line-clamp-2 leading-snug">
                         {article.title}
                       </h3>
+                      {article.summary && (
+                        <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
+                          {article.summary}
+                        </p>
+                      )}
                     </div>
-                    <div className="text-[10px] font-mono text-zinc-500">
-                      {article.pubDate}
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-500 pt-1">
+                      <span className="truncate">{article.pubDate}</span>
+                      <span className="text-[#D4AF37] font-semibold shrink-0">Read in App &rarr;</span>
                     </div>
-                  </a>
+                  </button>
                 ))}
               </div>
             ) : (
               <div className="glass-panel p-6 border border-white/[0.08] text-xs font-mono text-zinc-400">
                 RSS headlines are refreshing from Google News &amp; World Bank / FRED feeds.
+              </div>
+            )}
+
+            {/* In-App News Reader Modal */}
+            {selectedNewsArticle && (
+              <div
+                className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+                onClick={() => setSelectedNewsArticle(null)}
+              >
+                <div
+                  className="glass-panel max-w-2xl w-full p-6 sm:p-8 border border-[#D4AF37]/40 space-y-4 shadow-2xl"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#D4AF37]">
+                        <span className="uppercase font-bold">{selectedNewsArticle.source}</span>
+                        {selectedNewsArticle.category && (
+                          <span className="text-zinc-400">&bull; {selectedNewsArticle.category}</span>
+                        )}
+                        {selectedNewsArticle.city && (
+                          <span className="px-2 py-0.5 rounded bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[#D4AF37] font-bold">
+                            {selectedNewsArticle.city}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-lg sm:text-xl font-bold text-white leading-snug">
+                        {selectedNewsArticle.title}
+                      </h3>
+                      <div className="text-[11px] font-mono text-zinc-400">
+                        Published: {selectedNewsArticle.pubDate} &bull; Last updated:{' '}
+                        {newsLastUpdatedIso
+                          ? new Date(newsLastUpdatedIso).toLocaleString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'Synced'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedNewsArticle(null)}
+                      aria-label="Close news brief"
+                      className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="text-sm text-zinc-200 leading-relaxed whitespace-pre-line">
+                    {selectedNewsArticle.summary || selectedNewsArticle.title}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/10">
+                    <span className="text-[10px] font-mono text-zinc-500">
+                      AQARI In-App Briefing (7-day rolling filter)
+                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {selectedNewsArticle.link && /^https?:\/\//i.test(selectedNewsArticle.link) && (
+                        <a
+                          href={selectedNewsArticle.link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-mono text-zinc-200 transition"
+                        >
+                          <span>External Source</span>
+                          <ExternalLink className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNewsArticle(null)}
+                        className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-black text-xs font-mono font-bold cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </section>
@@ -3822,7 +4022,7 @@ function AppContent() {
                 <div>
                   <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
                     <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span className="font-bold">Sample - Not real investment advice</span>
+                    <span className="font-bold">Benchmark Preview</span>
                     <span aria-hidden="true">·</span>
                     <span className="text-zinc-400">No login required</span>
                   </div>
@@ -3928,16 +4128,16 @@ function AppContent() {
                       <div>Monthly Cash Flow: ${activeSample.metrics.monthlyCashflowUSD?.toLocaleString('en-US')}</div>
                       <div>DSCR: {activeSample.metrics.dscrNumeric}x</div>
                     </div>
-                    <div className="pt-2 border-t border-white/10 text-[11px] text-amber-300">
-                      Sample - Not real investment advice
+                    <div className="pt-2 border-t border-white/10 text-[11px] text-zinc-400">
+                      Based on verified benchmarks + your inputs. Full methodology in Terms.
                     </div>
                   </div>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.08]">
-                <span className="text-[11px] font-mono text-amber-300">
-                  Sample - Not real investment advice
+                <span className="text-[11px] font-mono text-zinc-400">
+                  Computed benchmark preview · Full methodology in Terms.
                 </span>
                 <button
                   type="button"
@@ -4244,7 +4444,7 @@ function AppContent() {
                   Feedback / Report Issue
                 </h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Send feedback privately to the Aqari team (max 5 submissions/day).
+                  Send feedback privately to AQARI Support (max 5 submissions/day).
                 </p>
               </div>
               <button

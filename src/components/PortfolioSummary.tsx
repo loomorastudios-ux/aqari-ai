@@ -90,56 +90,54 @@ export const PortfolioSummary: React.FC<PortfolioSummaryProps> = ({
       <div className="glass-panel p-6 sm:p-10 border border-white/[0.08] relative overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-96 bg-[#D4AF37]/5 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-8">
-          <div className="space-y-4 max-w-xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/20 text-xs font-mono text-[#D4AF37]">
-              <Briefcase className="w-3.5 h-3.5" />
-              <span>{benchmarkLabel}</span>
+        <div className="text-center max-w-2xl mx-auto space-y-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/20 text-xs font-mono text-[#D4AF37]">
+            <Briefcase className="w-3.5 h-3.5" />
+            <span>{benchmarkLabel}</span>
+          </div>
+
+          <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+            Institutional Multi-Market Portfolio
+          </h2>
+
+          <p className="text-zinc-400 text-sm leading-relaxed">
+            Cross-border reference allocation computed strictly from AQARI benchmark averages with FX conversion and yield indexing.
+          </p>
+
+          <div className="pt-1 flex justify-center">
+            <button
+              onClick={onExploreAssets}
+              className="px-5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 hover:border-[#D4AF37]/50 text-white font-medium text-xs transition flex items-center gap-2 cursor-pointer"
+            >
+              <span>Inspect Benchmark Assets</span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-[#D4AF37]" />
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl mx-auto mt-8">
+          <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/[0.08] text-center">
+            <div className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider">
+              Benchmark Model Capital
             </div>
-
-            <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-              Institutional Multi-Market Portfolio
-            </h2>
-
-            <p className="text-zinc-400 text-sm leading-relaxed">
-              Cross-border reference allocation computed strictly from AQARI benchmark averages ({benchmarkLabel}) with FX conversion and yield indexing.
-            </p>
-
-            <div className="pt-2">
-              <button
-                onClick={onExploreAssets}
-                className="px-5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 hover:border-[#D4AF37]/50 text-white font-medium text-xs transition flex items-center gap-2 cursor-pointer"
-              >
-                <span>Inspect Benchmark Assets</span>
-                <ArrowUpRight className="w-3.5 h-3.5 text-[#D4AF37]" />
-              </button>
+            <div className="text-2xl sm:text-3xl font-black font-mono text-white mt-1 tabular-nums">
+              {totalBenchmarkUSD > 0 ? formatPrice(totalBenchmarkUSD, currentCurrency) : '--'}
+            </div>
+            <div className="text-[10px] text-amber-300 font-mono mt-1 flex items-center justify-center gap-1">
+              <TrendingUp className="w-3 h-3 shrink-0" />
+              <span>3-Market Reference Index</span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full lg:w-auto shrink-0">
-            <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/[0.08] min-w-[200px]">
-              <div className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider">
-                Benchmark Model Capital
-              </div>
-              <div className="text-2xl sm:text-3xl font-black font-mono text-white mt-1">
-                {totalBenchmarkUSD > 0 ? formatPrice(totalBenchmarkUSD, currentCurrency) : '--'}
-              </div>
-              <div className="text-[10px] text-amber-300 font-mono mt-1 flex items-center gap-1">
-                <TrendingUp className="w-3 h-3 shrink-0" />
-                <span>{benchmarkLabel}</span>
-              </div>
+          <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/[0.08] text-center">
+            <div className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider">
+              Benchmark Monthly Yield
             </div>
-
-            <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/[0.08] min-w-[200px]">
-              <div className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider">
-                Benchmark Monthly Yield
-              </div>
-              <div className="text-2xl sm:text-3xl font-black font-mono text-[#D4AF37] mt-1">
-                {monthlyCashflowUSD > 0 ? `${formatPrice(monthlyCashflowUSD, currentCurrency)}/mo` : '--'}
-              </div>
-              <div className="text-[10px] text-zinc-400 font-mono mt-1">
-                Weighted Benchmark Rent Yield: <strong className="text-white">{netWeightedYield}%</strong>
-              </div>
+            <div className="text-2xl sm:text-3xl font-black font-mono text-[#D4AF37] mt-1 tabular-nums">
+              {monthlyCashflowUSD > 0 ? `${formatPrice(monthlyCashflowUSD, currentCurrency)}/mo` : '--'}
+            </div>
+            <div className="text-[10px] text-zinc-400 font-mono mt-1">
+              Weighted Benchmark Rent Yield: <strong className="text-white">{netWeightedYield}%</strong>
             </div>
           </div>
         </div>
@@ -147,7 +145,7 @@ export const PortfolioSummary: React.FC<PortfolioSummaryProps> = ({
         <div className="mt-8 pt-8 border-t border-white/[0.06] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-zinc-400">
             <span>Jurisdiction Benchmark Allocation</span>
-            <span>{benchmarkLabel}</span>
+            <span>Muscat • Dubai • London</span>
           </div>
 
           <div className="w-full h-3 bg-zinc-900 rounded-full overflow-hidden flex p-0.5 gap-1">

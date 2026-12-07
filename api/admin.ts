@@ -30,6 +30,8 @@ import {
   getAuditLogsFromDb,
   normalizeEmail,
   hydratePricingConfig,
+  getAppSettingsFromDb,
+  saveAppSettingsToDb,
 } from '../lib/serverStore.js';
 import { exportAllData } from '../lib/backup.js';
 import { calculateUnderwriting, computePortfolioAggregation } from '../lib/underwriting.js';
@@ -40,7 +42,10 @@ import {
   normalizeBillingPeriod,
   getBillingPlanTerms,
 } from '../lib/plans.js';
-import { parseStrictBillingPeriod } from '../lib/paddle.js';
+import {
+  parseStrictBillingPeriod,
+  getMissingServerEnvDiagnostics,
+} from '../lib/paddle.js';
 
 // =========================================================================
 // 1. INLINED PLANS, SECURITY & ENV HELPERS (Zero external ../lib imports)
@@ -1709,6 +1714,7 @@ export default async function handler(req: any, res: any) {
             id: oid,
             order_id: oid,
             transactionId: p.transactionId || oid,
+            transaction_id: p.transactionId || oid,
             userId: p.userId || u?.userId || '',
             userEmail: uEmail,
             userName: u?.name || uEmail.split('@')[0],
@@ -1719,6 +1725,12 @@ export default async function handler(req: any, res: any) {
             amount: p.amount,
             currency: p.currency || 'USD',
             status: p.status || 'completed',
+            refundNeeded: p.status === 'duplicate_refund_needed',
+            label:
+              p.status === 'duplicate_refund_needed'
+                ? 'Duplicate - Refund needed'
+                : undefined,
+            note: p.note,
             refunded_at: p.refunded_at,
             refund_reason: p.refund_reason,
             test_mode: Boolean(p.test_mode),
@@ -2338,6 +2350,45 @@ export default async function handler(req: any, res: any) {
           ip: clientIp,
         });
         return res.status(200).json(snapshot);
+      }
+
+      case 'env-diagnostics': {
+        if (req.method !== 'GET') {
+          return res.status(405).json({ error: 'Method not allowed' });
+        }
+        return res.status(200).json({
+          success: true,
+          ...getMissingServerEnvDiagnostics(),
+        });
+      }
+
+      case 'maintenance': {
+        if (req.method === 'GET') {
+          const settings = await getAppSettingsFromDb();
+          return res.status(200).json({
+            success: true,
+            ...settings,
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ error: 'Method not allowed' });
+        }
+        const nextMaint = Boolean(req?.body?.maintenance);
+        const updated = await saveAppSettingsToDb({
+          maintenance: nextMaint,
+          updatedBy: sessionEmail,
+        });
+        await logAdminAction({
+          adminEmail: sessionEmail,
+          targetEmail: 'system:maintenance',
+          action: 'maintenanceToggle',
+          details: `Maintenance Mode -> ${nextMaint ? 'ON' : 'OFF'}`,
+          ip: clientIp,
+        });
+        return res.status(200).json({
+          success: true,
+          ...updated,
+        });
       }
 
       default:

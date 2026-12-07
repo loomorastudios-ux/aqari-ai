@@ -34,6 +34,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Coins,
+  Globe,
 } from 'lucide-react';
 
 export const HOMEPAGE_NAV_LINKS = [
@@ -57,6 +58,8 @@ interface NavbarProps {
   onGoToTerminal: () => void;
   onOpenPricing: () => void;
   onGoToHome?: () => void;
+  lang?: 'en' | 'ar';
+  onToggleLang?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -68,6 +71,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onGoToTerminal,
   onOpenPricing,
   onGoToHome,
+  lang = 'en',
+  onToggleLang,
 }) => {
   // Mobile starts as collapsible left sidebar with explicit show/hide toggle; Desktop transitions on scroll
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -276,6 +281,17 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
 
               <div className="pt-3 border-t border-white/[0.08] space-y-2">
+                {onToggleLang && (
+                  <button
+                    type="button"
+                    onClick={onToggleLang}
+                    aria-label="Toggle language"
+                    className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 hover:text-[#D4AF37] font-mono text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-[#D4AF37]" />
+                    <span>{lang === 'ar' ? 'English (EN)' : 'العربية (AR)'}</span>
+                  </button>
+                )}
                 {!user ? (
                   <button
                     type="button"
@@ -389,6 +405,17 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
 
               <div className="pt-3 border-t border-white/[0.08] space-y-2">
+                {onToggleLang && (
+                  <button
+                    type="button"
+                    onClick={onToggleLang}
+                    aria-label="Toggle language"
+                    className="w-full py-2.5 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 hover:text-[#D4AF37] font-mono text-xs font-bold flex items-center justify-center gap-2 cursor-pointer min-h-[44px] transition"
+                  >
+                    <Globe className="w-4 h-4 text-[#D4AF37]" />
+                    <span>{lang === 'ar' ? 'English (EN)' : 'العربية (AR)'}</span>
+                  </button>
+                )}
                 {!user ? (
                   <button
                     type="button"
@@ -465,9 +492,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div className="bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#D4AF37] text-black text-xs font-semibold py-1.5 px-4 text-center tracking-wide flex flex-wrap items-center justify-center gap-2 shadow-lg">
             <Flame className="w-4 h-4 fill-amber-900 text-amber-900 shrink-0" />
             <span>{offerHeadline}</span>
-            {config.discount.percent > 0 && (
+            {(config.discount.percent > 0 || config.discount.code) && (
               <span className="bg-black text-[#D4AF37] px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider">
-                -{config.discount.percent}%
+                {config.discount.percent > 0 ? `-${config.discount.percent}%` : ''}
+                {config.discount.code ? `${config.discount.percent > 0 ? ' • ' : ''}${config.discount.code}` : ''}
               </span>
             )}
             <button
@@ -627,6 +655,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </TooltipContent>
                 </Tooltip>
               ) : null}
+
+              {onToggleLang && (
+                <button
+                  type="button"
+                  onClick={onToggleLang}
+                  aria-label="Toggle language"
+                  title={lang === 'ar' ? 'Switch to English' : 'التبديل إلى العربية'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs font-mono font-bold text-zinc-200 hover:text-[#D4AF37] transition cursor-pointer min-h-[40px] shrink-0"
+                >
+                  <Globe className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                  <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
+                </button>
+              )}
 
               {!user ? (
                 <motion.button

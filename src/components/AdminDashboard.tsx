@@ -1,10 +1,20 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { User, AnalystThread, WhiteGloveRequest } from '../types';
 import { PricingPublicPayload, PlanKey, findPlanPricing, PRICING_CONFIG } from '../../lib/plans';
-import { MarketBenchmarkRecord, BenchmarkConfidence } from '../../lib/marketBenchmarks';
+import {
+  BENCHMARKS,
+  BENCHMARK_SOURCE_DATE,
+  MarketBenchmarkRecord,
+  BenchmarkConfidence,
+  CityBenchmarkRecord,
+  computeBenchmarkFreshness,
+} from '../../lib/marketBenchmarks';
+import type { AiResearchQueueItem, AiResearchMetaRecord } from '../../lib/serverStore';
 import { CITIES, findCityEntry, searchCities, CityEntry } from '../../data/cities';
 import { calculateUnderwriting, computePortfolioAggregation } from '../../lib/underwriting';
 import { parseEnglishNumber, sanitizeEnglishDecimal } from '../utils/formatters';
+import { getGoogleClientId, isValidGoogleClientId, verifyGoogleAccessToken } from '../utils/oauthConfig';
+import { getPaddleClientToken, classifyPaddleClientTokenPrefix } from '../utils/paddleClient';
 import {
   ShieldCheck,
   Search,
@@ -22,11 +32,17 @@ import {
   MessageSquare,
   FileText,
   Mail,
+  RefreshCw,
+  Database,
+  Lock,
+  Key,
+  Power,
+  AlertCircle,
+  Sparkles,
+  ExternalLink,
   Send,
   Plus,
   Trash2,
-  RefreshCw,
-  Database,
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -194,8 +210,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [bmAvgPricePerSqm, setBmAvgPricePerSqm] = useState('1612');
   const [bmAvgRentYield, setBmAvgRentYield] = useState('8.4');
   const [bmSource, setBmSource] = useState('Dubizzle / Ministry of Housing / Property Finder');
-  const [bmLastUpdated, setBmLastUpdated] = useState('2026-11-01');
+  const [bmLastUpdated, setBmLastUpdated] = useState(BENCHMARK_SOURCE_DATE);
   const [bmConfidence, setBmConfidence] = useState<BenchmarkConfidence>('Medium');
+  const [cityBenchmarks, setCityBenchmarks] = useState<CityBenchmarkRecord[]>([...BENCHMARKS]);
+  const [aiQueue, setAiQueue] = useState<AiResearchQueueItem[]>([]);
+  const [aiMeta, setAiMeta] = useState<AiResearchMetaRecord | null>(null);
+  const [editingCityKey, setEditingCityKey] = useState<string | null>(null);
+  const [cityEditDraft, setCityEditDraft] = useState<{
+    pricePerSqmUSD: string;
+    grossYield: string;
+    avgCapRate: string;
+    transferTax: string;
+    capitalGainsTax: string;
+    goldenVisa: string;
+    source: string;
+  }>({
+    pricePerSqmUSD: '',
+    grossYield: '',
+    avgCapRate: '',
+    transferTax: '',
+    capitalGainsTax: '',
+    goldenVisa: '',
+    source: '',
+  });
+  const [savingCityBenchmark, setSavingCityBenchmark] = useState<string | null>(null);
+  const [runningAiResearch, setRunningAiResearch] = useState(false);
+  const [reviewingQueueId, setReviewingQueueId] = useState<string | null>(null);
+  const [aiResearchStatusMsg, setAiResearchStatusMsg] = useState<string | null>(null);
+
+  // Inline Admin Auth Gate, Env Diagnostics, Maintenance & Duplicate Refund Alerts
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
+  const [adminAuthChecking, setAdminAuthChecking] = useState(true);
+  const [adminAuthMethod, setAdminAuthMethod] = useState<'code' | 'token' | 'google' | null>(null);
+  const [adminAuthEmail, setAdminAuthEmail] = useState<string>(currentUser?.email || 'Owner Admin');
+  const [adminGateMode, setAdminGateMode] = useState<'code' | 'token'>('code');
+  const [adminCodeInput, setAdminCodeInput] = useState('');
+  const [adminTokenInput, setAdminTokenInput] = useState('');
+  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
+  const [adminAuthSubmitting, setAdminAuthSubmitting] = useState(false);
+  const [showGoogleGateBtn, setShowGoogleGateBtn] = useState<boolean>(() =>
+    isValidGoogleClientId(getGoogleClientId())
+  );
+  const [envDiagnostics, setEnvDiagnostics] = useState<{
+    adminCodeConfigured?: boolean;
+    adminTokenConfigured?: boolean;
+    paddleApiKeyConfigured?: boolean;
+    sessionSecretConfigured?: boolean;
+    resendApiKeyConfigured?: boolean;
+    extraPiecesConfigured?: boolean;
+    missing?: string[];
+    missingExtraPieces?: string[];
+  } | null>(null);
+  const [maintenanceMode, setMaintenanceMode] = useState(false);
+  const [savingMaintenance, setSavingMaintenance] = useState(false);
+  const [maintenanceMsg, setMaintenanceMsg] = useState<string | null>(null);
+  const [duplicatePayments, setDuplicatePayments] = useState<any[]>([]);
+
+  const handleAdminUnauthorized = (msg?: string) => {
+    setAdminAuthenticated(false);
+    if (msg) setAdminAuthError(msg);
+  };
 
   const hydratePricingDrafts = (p: PricingPublicPayload) => {
     setPricingState(p);
@@ -244,7 +318,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const res = await fetch('/api/admin?action=pricing', { credentials: 'include' });
       if (res.status === 403 || res.status === 401) {
-        onRedirectHome('Access denied: Owner admin access only');
+        handleAdminUnauthorized();
         return;
       }
       if (res.ok) {
@@ -271,7 +345,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }).toString();
       const res = await fetch(`/api/app?${qs}`, { credentials: 'include' });
       if (res.status === 403 || res.status === 401) {
-        onRedirectHome('Access denied: Owner admin access only');
+        handleAdminUnauthorized();
         return;
       }
       if (res.ok) {
@@ -282,7 +356,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setUsersTotalPages(Math.max(1, Number(data?.totalPages || 1)));
       }
     } catch {
-      onRedirectHome('Unable to verify admin authorization');
+      setActionMsg('Unable to load users list right now.');
     } finally {
       setLoading(false);
     }
@@ -298,7 +372,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }).toString();
       const res = await fetch(`/api/app?${qs}`, { credentials: 'include' });
       if (res.status === 403 || res.status === 401) {
-        onRedirectHome('Access denied: Owner admin access only');
+        handleAdminUnauthorized();
         return;
       }
       if (res.ok) {
@@ -317,20 +391,170 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const loadBenchmarks = async () => {
     setLoadingBenchmarks(true);
     try {
-      const res = await fetch('/api/app?action=getMarketBenchmarks', { credentials: 'include' });
-      if (res.status === 403 || res.status === 401) {
-        onRedirectHome('Access denied: Owner admin access only');
+      const [curatedRes, queueRes] = await Promise.all([
+        fetch('/api/app?action=getMarketBenchmarks', { credentials: 'include' }),
+        fetch('/api/app?action=adminGetBenchmarkQueue', { credentials: 'include' }),
+      ]);
+      if (curatedRes.status === 403 || curatedRes.status === 401 || queueRes.status === 403 || queueRes.status === 401) {
+        handleAdminUnauthorized();
         return;
       }
-      if (res.ok) {
-        const data = await res.json();
+      if (curatedRes.ok) {
+        const data = await curatedRes.json();
         if (Array.isArray(data?.benchmarks)) {
           setBenchmarksList(data.benchmarks);
+        }
+        if (Array.isArray(data?.cityBenchmarks) && data.cityBenchmarks.length > 0) {
+          setCityBenchmarks(data.cityBenchmarks);
+        }
+      }
+      if (queueRes.ok) {
+        const qData = await queueRes.json();
+        if (Array.isArray(qData?.cityBenchmarks) && qData.cityBenchmarks.length > 0) {
+          setCityBenchmarks(qData.cityBenchmarks);
+        }
+        if (Array.isArray(qData?.queue)) {
+          setAiQueue(qData.queue);
+        }
+        if (qData?.meta) {
+          setAiMeta(qData.meta);
         }
       }
     } catch {
     } finally {
       setLoadingBenchmarks(false);
+    }
+  };
+
+  const handleRunAiResearch = async () => {
+    setRunningAiResearch(true);
+    setAiResearchStatusMsg(null);
+    try {
+      const res = await fetch('/api/app?action=refreshBenchmarksAI', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ force: true }),
+      });
+      if (res.status === 403 || res.status === 401) {
+        handleAdminUnauthorized('Admin authorization required to run AI research.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (Array.isArray(data?.queue)) setAiQueue(data.queue);
+        if (data?.meta) setAiMeta(data.meta);
+        setAiResearchStatusMsg(
+          data?.unavailable
+            ? data?.message || 'AI Research unavailable - using last verified benchmarks'
+            : data?.message || `AI Research completed (${Array.isArray(data?.queue) ? data.queue.length : 0} pending review).`
+        );
+      } else {
+        setAiResearchStatusMsg(data?.error || 'AI Research failed.');
+      }
+    } catch {
+      setAiResearchStatusMsg('AI Research unavailable - using last verified benchmarks');
+    } finally {
+      setRunningAiResearch(false);
+    }
+  };
+
+  const handleStartEditLiveCity = (cityBench: CityBenchmarkRecord) => {
+    setEditingCityKey(cityBench.city);
+    setCityEditDraft({
+      pricePerSqmUSD: String(cityBench.pricePerSqmUSD),
+      grossYield: String(cityBench.grossYield),
+      avgCapRate: String(cityBench.avgCapRate),
+      transferTax: String(cityBench.transferTax),
+      capitalGainsTax: String(cityBench.capitalGainsTax),
+      goldenVisa: String(cityBench.goldenVisa),
+      source: String(cityBench.source || cityBench.sourceName),
+    });
+  };
+
+  const handleSaveLiveCityBenchmark = async (city: string) => {
+    setSavingCityBenchmark(city);
+    setAiResearchStatusMsg(null);
+    try {
+      const res = await fetch('/api/app?action=adminEditLiveBenchmark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          city,
+          pricePerSqmUSD: Number(cityEditDraft.pricePerSqmUSD),
+          grossYield: Number(cityEditDraft.grossYield),
+          avgCapRate: Number(cityEditDraft.avgCapRate),
+          transferTax: Number(cityEditDraft.transferTax),
+          capitalGainsTax: cityEditDraft.capitalGainsTax.trim(),
+          goldenVisa: cityEditDraft.goldenVisa.trim(),
+          source: cityEditDraft.source.trim(),
+        }),
+      });
+      if (res.status === 403 || res.status === 401) {
+        handleAdminUnauthorized('Admin authorization required to edit live benchmarks.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        if (Array.isArray(data?.cityBenchmarks)) setCityBenchmarks(data.cityBenchmarks);
+        if (Array.isArray(data?.queue)) setAiQueue(data.queue);
+        setEditingCityKey(null);
+        setAiResearchStatusMsg(`Updated live verified benchmark for ${city} (Fresh as of today).`);
+      } else {
+        setAiResearchStatusMsg(data?.error || `Failed to save ${city} benchmark.`);
+      }
+    } catch {
+      setAiResearchStatusMsg(`Network error saving ${city} benchmark.`);
+    } finally {
+      setSavingCityBenchmark(null);
+    }
+  };
+
+  const handleReviewAiItem = async (
+    decision: 'approve' | 'reject' | 'approveAllVerified',
+    item?: AiResearchQueueItem
+  ) => {
+    const busyKey = decision === 'approveAllVerified' ? 'ALL' : `${decision}:${item?.id || item?.city}`;
+    setReviewingQueueId(busyKey);
+    setAiResearchStatusMsg(null);
+    try {
+      const res = await fetch('/api/app?action=adminReviewAiBenchmark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          decision,
+          city: item?.city,
+          id: item?.id,
+        }),
+      });
+      if (res.status === 403 || res.status === 401) {
+        handleAdminUnauthorized('Admin authorization required to review AI benchmark queue.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        if (Array.isArray(data?.cityBenchmarks)) setCityBenchmarks(data.cityBenchmarks);
+        if (Array.isArray(data?.queue)) setAiQueue(data.queue);
+        if (decision === 'approveAllVerified') {
+          const appCount = Array.isArray(data?.approvedCities) ? data.approvedCities.length : 0;
+          const skipCount = Array.isArray(data?.skippedCities) ? data.skippedCities.length : 0;
+          setAiResearchStatusMsg(
+            `Approved ${appCount} verified AI update(s).${skipCount > 0 ? ` Skipped ${skipCount} flagged item(s) requiring manual review.` : ''}`
+          );
+        } else {
+          setAiResearchStatusMsg(
+            `${decision === 'approve' ? 'Approved' : 'Rejected'} AI benchmark update for ${item?.city || 'city'}.`
+          );
+        }
+      } else {
+        setAiResearchStatusMsg(data?.error || 'Failed to review AI benchmark update.');
+      }
+    } catch {
+      setAiResearchStatusMsg('Network error reviewing AI benchmark queue.');
+    } finally {
+      setReviewingQueueId(null);
     }
   };
 
@@ -369,7 +593,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }),
       });
       if (res.status === 403 || res.status === 401) {
-        onRedirectHome('Access denied: Owner admin access only');
+        handleAdminUnauthorized('Admin authorization required to save benchmarks.');
         return;
       }
       const data = await res.json().catch(() => ({}));
@@ -390,7 +614,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const res = await fetch('/api/admin?action=analyst-inbox', { credentials: 'include' });
       if (res.status === 403 || res.status === 401) {
-        onRedirectHome('Access denied: Owner admin access only');
+        handleAdminUnauthorized();
         return;
       }
       if (res.ok) {
@@ -692,18 +916,214 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch {}
   };
 
+  const loadDuplicatePayments = async () => {
+    try {
+      const res = await fetch('/api/admin?action=getpayments', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const all = Array.isArray(data?.payments) ? data.payments : [];
+        setDuplicatePayments(
+          all.filter(
+            (p: any) => p?.refundNeeded || p?.status === 'duplicate_refund_needed'
+          )
+        );
+      }
+    } catch {}
+  };
+
+  const loadEnvDiagnostics = async () => {
+    try {
+      const res = await fetch('/api/app?action=admingetenvdiagnostics', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data?.diagnostics) setEnvDiagnostics(data.diagnostics);
+      }
+    } catch {}
+  };
+
+  const loadMaintenanceStatus = async () => {
+    try {
+      const res = await fetch('/api/app?action=appconfig', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setMaintenanceMode(Boolean(data?.maintenance));
+      }
+    } catch {}
+  };
+
+  const loadAllAdminData = () => {
+    void loadUsers();
+    void loadPricingControl();
+    void loadAnalystInbox();
+    void loadWhiteGloveRequests();
+    void loadIssuesAndCancellations();
+    void loadAdminLogs();
+    void loadDuplicatePayments();
+    void loadEnvDiagnostics();
+    void loadMaintenanceStatus();
+  };
+
+  const bootstrapAdminSession = async () => {
+    setAdminAuthChecking(true);
+    try {
+      const res = await fetch('/api/app?action=admingetenvdiagnostics', { credentials: 'include' });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data?.diagnostics) setEnvDiagnostics(data.diagnostics);
+        setAdminAuthenticated(true);
+        setAdminAuthError(null);
+        setAdminAuthEmail(currentUser?.email || 'Owner Admin');
+        loadAllAdminData();
+      } else {
+        setAdminAuthenticated(false);
+        if (res.status === 503) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.error) setAdminAuthError(String(data.error));
+        }
+      }
+    } catch {
+      setAdminAuthenticated(false);
+    } finally {
+      setAdminAuthChecking(false);
+    }
+  };
+
   useEffect(() => {
-    if (!currentUser?.email) {
-      onRedirectHome('Access denied: Sign in with your Admin account');
+    void bootstrapAdminSession();
+  }, [currentUser?.email]);
+
+  const handleAdminGateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminAuthError(null);
+    const payload =
+      adminGateMode === 'code'
+        ? { code: adminCodeInput.trim() }
+        : { token: adminTokenInput.trim() };
+
+    if ((adminGateMode === 'code' && !payload.code) || (adminGateMode === 'token' && !payload.token)) {
+      setAdminAuthError(adminGateMode === 'code' ? 'Enter Admin Code.' : 'Enter Admin Token.');
       return;
     }
-    loadUsers();
-    loadPricingControl();
-    loadAnalystInbox();
-    loadWhiteGloveRequests();
-    loadIssuesAndCancellations();
-    loadAdminLogs();
-  }, [currentUser?.email]);
+
+    setAdminAuthSubmitting(true);
+    try {
+      const res = await fetch('/api/app?action=adminLogin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setAdminAuthError(data?.error || 'Admin login failed. Check code/token.');
+        return;
+      }
+      setAdminAuthenticated(true);
+      setAdminAuthMethod((data.method as any) || adminGateMode);
+      setAdminAuthEmail(String(data.email || currentUser?.email || 'Owner Admin'));
+      setAdminCodeInput('');
+      setAdminTokenInput('');
+      setAdminAuthError(null);
+      loadAllAdminData();
+    } catch {
+      setAdminAuthError('Network error contacting Admin verification endpoint.');
+    } finally {
+      setAdminAuthSubmitting(false);
+    }
+  };
+
+  const handleGateGoogleLogin = () => {
+    const clientId = getGoogleClientId();
+    const win = window as any;
+    if (!clientId || !isValidGoogleClientId(clientId) || !win.google?.accounts?.oauth2?.initTokenClient) {
+      setShowGoogleGateBtn(false);
+      setAdminAuthError('Google login unavailable — use Admin Code above.');
+      return;
+    }
+    setAdminAuthError(null);
+    try {
+      const client = win.google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: 'openid email profile',
+        prompt: 'select_account',
+        callback: async (resp: { access_token?: string; error?: string }) => {
+          if (resp.error || !resp.access_token) {
+            setShowGoogleGateBtn(false);
+            setAdminAuthError('Google login unavailable — use Admin Code above.');
+            return;
+          }
+          try {
+            const verified = await verifyGoogleAccessToken(resp.access_token);
+            const sessionRes = await fetch('/api/app?action=session', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              body: JSON.stringify({ accessToken: resp.access_token }),
+            });
+            if (!sessionRes.ok) {
+              setShowGoogleGateBtn(false);
+              setAdminAuthError('Google account does not have admin access. Use Admin Code above.');
+              return;
+            }
+            const diagRes = await fetch('/api/app?action=admingetenvdiagnostics', { credentials: 'include' });
+            if (diagRes.ok) {
+              setAdminAuthenticated(true);
+              setAdminAuthMethod('google');
+              setAdminAuthEmail(verified.email);
+              loadAllAdminData();
+            } else {
+              setShowGoogleGateBtn(false);
+              setAdminAuthError('Signed in with Google, but Admin role is not enabled for this email. Use Admin Code.');
+            }
+          } catch {
+            setShowGoogleGateBtn(false);
+            setAdminAuthError('Google login unavailable — use Admin Code above.');
+          }
+        },
+        error_callback: () => {
+          setShowGoogleGateBtn(false);
+          setAdminAuthError('Google login unavailable — use Admin Code above.');
+        },
+      });
+      client.requestAccessToken({ prompt: 'select_account' });
+    } catch {
+      setShowGoogleGateBtn(false);
+      setAdminAuthError('Google login unavailable — use Admin Code above.');
+    }
+  };
+
+  const handleAdminLogout = async () => {
+    try {
+      await fetch('/api/app?action=adminlogout', { method: 'POST', credentials: 'include' });
+    } catch {}
+    setAdminAuthenticated(false);
+    setAdminAuthMethod(null);
+    setSelectedUser(null);
+  };
+
+  const handleToggleMaintenance = async (nextState: boolean) => {
+    setSavingMaintenance(true);
+    setMaintenanceMsg(null);
+    try {
+      const res = await fetch('/api/app?action=adminsetmaintenance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ maintenance: nextState }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        setMaintenanceMode(Boolean(data.maintenance));
+        setMaintenanceMsg(Boolean(data.maintenance) ? 'Maintenance Mode enabled for non-admin visitors.' : 'Maintenance Mode turned OFF — Platform is LIVE.');
+      } else {
+        setMaintenanceMsg(data?.error || 'Failed to update Maintenance Mode.');
+      }
+    } catch {
+      setMaintenanceMsg('Network error updating Maintenance Mode.');
+    } finally {
+      setSavingMaintenance(false);
+    }
+  };
 
   const handleToggleLaunchDiscount = async (nextActive: boolean) => {
     setSavingPricingKey('global');
@@ -962,6 +1382,143 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch {}
   };
 
+  if (adminAuthChecking) {
+    return (
+      <div className="min-h-screen bg-black text-slate-100 flex items-center justify-center p-6">
+        <div className="glass-panel p-8 rounded-3xl border border-[#D4AF37]/30 text-center space-y-3 max-w-sm w-full font-mono text-xs">
+          <ShieldCheck className="w-8 h-8 text-[#D4AF37] mx-auto animate-pulse" />
+          <div className="text-white font-bold">Checking Admin Session...</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!adminAuthenticated) {
+    return (
+      <div className="min-h-screen bg-black text-slate-100 flex items-center justify-center p-4 sm:p-8 relative z-20">
+        <div className="w-full max-w-md glass-panel p-7 sm:p-9 rounded-[32px] border border-[#D4AF37]/40 shadow-[0_25px_80px_rgba(0,0,0,0.9)] space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-12 h-12 rounded-2xl bg-[#D4AF37]/15 border border-[#D4AF37]/40 mx-auto flex items-center justify-center">
+              <Lock className="w-6 h-6 text-[#D4AF37]" />
+            </div>
+            <div className="text-[11px] font-mono text-[#D4AF37] uppercase tracking-wider font-bold">
+              AQARI ADMIN CONSOLE
+            </div>
+            <h1 className="text-2xl font-bold text-white tracking-tight">Admin Login Gate</h1>
+            <p className="text-xs text-zinc-400">
+              Sign in with your Vercel Admin Code or Admin Token. Google Sign-In is optional.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/60 border border-white/10 text-xs font-mono">
+            <button
+              type="button"
+              onClick={() => {
+                setAdminGateMode('code');
+                setAdminAuthError(null);
+              }}
+              className={`py-2 px-3 rounded-lg font-bold transition cursor-pointer ${
+                adminGateMode === 'code' ? 'bg-[#D4AF37] text-black' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              1. Admin Code
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminGateMode('token');
+                setAdminAuthError(null);
+              }}
+              className={`py-2 px-3 rounded-lg font-bold transition cursor-pointer ${
+                adminGateMode === 'token' ? 'bg-[#D4AF37] text-black' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              2. Admin Token
+            </button>
+          </div>
+
+          {adminAuthError && (
+            <div className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-mono flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span className="leading-relaxed">{adminAuthError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleAdminGateSubmit} className="space-y-3">
+            {adminGateMode === 'code' ? (
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-mono text-zinc-300 uppercase">
+                  Admin Code (ADMIN_CODE)
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={adminCodeInput}
+                  onChange={(e) => setAdminCodeInput(e.target.value)}
+                  placeholder="Enter Vercel ADMIN_CODE"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/70 border border-white/15 focus:border-[#D4AF37] text-white text-sm font-mono outline-none min-h-[44px]"
+                />
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-mono text-zinc-300 uppercase">
+                  Admin Token (ADMIN_TOKEN)
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={adminTokenInput}
+                  onChange={(e) => setAdminTokenInput(e.target.value)}
+                  placeholder="Enter Vercel ADMIN_TOKEN"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/70 border border-white/15 focus:border-[#D4AF37] text-white text-sm font-mono outline-none min-h-[44px]"
+                />
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={adminAuthSubmitting}
+              className="w-full py-3 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-mono font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer min-h-[44px] disabled:opacity-60"
+            >
+              <Key className="w-4 h-4" />
+              <span>
+                {adminAuthSubmitting
+                  ? 'Verifying...'
+                  : adminGateMode === 'code'
+                  ? 'Unlock with Admin Code'
+                  : 'Unlock with Admin Token'}
+              </span>
+            </button>
+          </form>
+
+          {showGoogleGateBtn && (
+            <div className="pt-3 border-t border-white/10 space-y-2">
+              <button
+                type="button"
+                onClick={handleGateGoogleLogin}
+                className="w-full py-2.5 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-mono text-zinc-200 transition cursor-pointer min-h-[44px]"
+              >
+                3. Optional: Sign in with Owner Google
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onRedirectHome()}
+            className="w-full py-2 text-center text-xs font-mono text-zinc-400 hover:text-white transition cursor-pointer"
+          >
+            ← Back to Site
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const clientGoogleConfigured = isValidGoogleClientId(getGoogleClientId());
+  const clientPaddleTokenType = classifyPaddleClientTokenPrefix(getPaddleClientToken());
+  const clientPaddleOk = clientPaddleTokenType === 'live' || clientPaddleTokenType === 'sandbox';
+
   return (
     <div className="min-h-screen bg-black text-slate-100 p-4 sm:p-8 relative z-20">
       <div className="max-w-7xl mx-auto space-y-6">
@@ -970,17 +1527,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div>
             <div className="flex items-center gap-2 text-xs font-mono text-[#D4AF37] uppercase tracking-wider mb-1">
               <ShieldCheck className="w-4 h-4" />
-              <span>OWNER FORENSIC EVIDENCE CONSOLE • LOOMORA STUDIOS</span>
+              <span>OWNER FORENSIC EVIDENCE CONSOLE • AQARI SUPPORT</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               Admin Compliance &amp; Dispute Evidence Dashboard
             </h1>
             <p className="text-xs font-mono text-zinc-400 mt-1">
-              Authenticated Owner: {currentUser?.email} • Support Contact:{' '}
+              Authenticated Admin: {adminAuthEmail || currentUser?.email || 'Owner Admin'}
+              {adminAuthMethod ? ` (${adminAuthMethod.toUpperCase()})` : ''} • AQARI Support:{' '}
               <a href="mailto:loomorastudios@gmail.com" className="text-[#D4AF37] underline">
                 loomorastudios@gmail.com
-              </a>{' '}
-              • Immutable usage &amp; refund policy logs
+              </a>
             </p>
           </div>
 
@@ -1080,6 +1637,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onClick={() => {
                 setAdminTab('logs');
                 loadAdminLogs();
+                loadDuplicatePayments();
               }}
               className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
                 adminTab === 'logs'
@@ -1107,6 +1665,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
             <button
               type="button"
+              onClick={handleAdminLogout}
+              className="px-3.5 py-2 rounded-xl bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-xs font-mono text-rose-200 flex items-center gap-2 cursor-pointer min-h-[44px]"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Lock Admin</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onRedirectHome()}
               className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-mono text-white flex items-center gap-2 cursor-pointer min-h-[44px]"
             >
@@ -1115,6 +1681,108 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Maintenance Mode Control & Missing Vercel Env Diagnostics */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs font-mono">
+          <div className="lg:col-span-5 glass-panel p-4 border border-white/10 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] text-[#D4AF37] font-bold uppercase flex items-center gap-1.5">
+                  <Power className="w-3.5 h-3.5" />
+                  <span>Maintenance Mode Control</span>
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Persistent site-wide switch. Admin console remains accessible while active.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingMaintenance}
+                onClick={() => void handleToggleMaintenance(!maintenanceMode)}
+                className={`px-3.5 py-2 rounded-xl font-bold uppercase cursor-pointer border transition shrink-0 min-h-[40px] ${
+                  maintenanceMode
+                    ? 'bg-rose-500/20 border-rose-500/50 text-rose-200 hover:bg-emerald-500/20 hover:border-emerald-500/50 hover:text-emerald-200'
+                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-rose-500/20 hover:border-rose-500/50 hover:text-rose-200'
+                }`}
+              >
+                {savingMaintenance
+                  ? 'Updating...'
+                  : maintenanceMode
+                  ? 'MAINTENANCE ON (Turn OFF)'
+                  : 'LIVE (Turn Maintenance ON)'}
+              </button>
+            </div>
+            {maintenanceMsg && (
+              <div className="text-[11px] text-emerald-300">{maintenanceMsg}</div>
+            )}
+          </div>
+
+          <div className="lg:col-span-7 glass-panel p-4 border border-white/10 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#D4AF37] font-bold uppercase">
+                Vercel Environment Diagnostics (Safe Key Checks Only)
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadEnvDiagnostics()}
+                className="text-[11px] text-zinc-400 hover:text-white underline cursor-pointer"
+              >
+                Re-check
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-[10px]">
+              {[
+                { key: 'ADMIN_CODE', ok: Boolean(envDiagnostics?.adminCodeConfigured) },
+                { key: 'ADMIN_TOKEN', ok: Boolean(envDiagnostics?.adminTokenConfigured) },
+                { key: 'PADDLE_API_KEY', ok: Boolean(envDiagnostics?.paddleApiKeyConfigured) },
+                { key: 'SESSION_SECRET', ok: Boolean(envDiagnostics?.sessionSecretConfigured) },
+                { key: 'RESEND_API_KEY', ok: Boolean(envDiagnostics?.resendApiKeyConfigured) },
+                { key: 'EXTRA_PIECES_PRICES', ok: Boolean(envDiagnostics?.extraPiecesConfigured) },
+                { key: 'VITE_GOOGLE_CLIENT_ID', ok: clientGoogleConfigured },
+                { key: 'VITE_PADDLE_CLIENT_TOKEN', ok: clientPaddleOk },
+              ].map((item) => (
+                <span
+                  key={item.key}
+                  className={`px-2 py-0.5 rounded border ${
+                    item.ok
+                      ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  }`}
+                >
+                  {item.key}: {item.ok ? 'SET' : 'MISSING'}
+                </span>
+              ))}
+            </div>
+            {((envDiagnostics?.missing?.length || 0) > 0 || (envDiagnostics?.missingExtraPieces?.length || 0) > 0) && (
+              <div className="text-[11px] text-amber-300">
+                Missing in Vercel Production:{' '}
+                {[...(envDiagnostics?.missing || []), ...(envDiagnostics?.missingExtraPieces || [])].join(', ')}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Duplicate Payment Refund Alert Strip */}
+        {duplicatePayments.length > 0 && (
+          <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/50 text-xs font-mono text-amber-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>Duplicate - Refund needed:</strong> {duplicatePayments.length} transaction(s) flagged for manual refund review.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminTab('logs');
+                void loadDuplicatePayments();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-400 text-black font-bold cursor-pointer"
+            >
+              Inspect Flagged Payments
+            </button>
+          </div>
+        )}
 
         {/* PRICING CONTROL TAB */}
         {adminTab === 'pricing' && (
@@ -1439,11 +2107,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   typeof u.analysesLeft === 'number'
                     ? u.analysesLeft
                     : Math.max(0, Number(u.totalAnalyses || 0) - Number(u.analysesCount || 0));
+                const extraPieces = Number(u.extraCredits || 0);
                 const periodLabel = u.period ? String(u.period).toUpperCase() : '—';
                 return (
-                  <button
+                  <div
                     key={u.email}
-                    type="button"
                     onClick={() => openUserDetail(u.email)}
                     className="w-full text-left p-4 space-y-2 hover:bg-[#D4AF37]/10 transition cursor-pointer"
                   >
@@ -1459,27 +2127,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <span className="text-emerald-300 font-bold">{periodLabel}</span>
                       </div>
                       <div>
-                        <span className="text-zinc-500">Analyses Left: </span>
-                        <span className="text-white font-bold">{remAnalyses}</span>
+                        <span className="text-zinc-500">Pieces: </span>
+                        <span className="text-white font-bold">
+                          {remAnalyses}
+                          {extraPieces > 0 ? ` (+${extraPieces} Extra)` : ''}
+                        </span>
                       </div>
                       <div>
                         <span className="text-zinc-500">Status: </span>
                         <span className="text-zinc-200 uppercase font-bold">{u.status}</span>
                       </div>
                       <div>
-                        <span className="text-zinc-500">Runs: </span>
-                        <span className="text-white font-bold">{u.analysesCount} / {u.totalAnalyses}</span>
-                      </div>
-                      <div>
                         <span className="text-zinc-500">Expiry: </span>
                         <span className="text-zinc-300">{expStr ? String(expStr).slice(0, 10) : '-'}</span>
                       </div>
-                      <div>
-                        <span className="text-zinc-500">Paid: </span>
-                        <span className="text-emerald-400 font-bold">${u.totalPaidUSD || 0}</span>
-                      </div>
                     </div>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openUserDetail(u.email);
+                      }}
+                      className="w-full py-2 rounded-lg bg-[#D4AF37]/20 hover:bg-[#D4AF37] text-[#D4AF37] hover:text-black font-bold text-xs cursor-pointer"
+                    >
+                      Activate / Inspect
+                    </button>
+                  </div>
                 );
               })
             )}
@@ -1493,23 +2166,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <th className="py-3 px-4">Plan</th>
                   <th className="py-3 px-4">Period</th>
                   <th className="py-3 px-4">Expiry Date</th>
-                  <th className="py-3 px-4">Analyses Left</th>
-                  <th className="py-3 px-4">Used / Total</th>
+                  <th className="py-3 px-4">Pieces</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Last Active</th>
                   <th className="py-3 px-4">Total Paid ($)</th>
+                  <th className="py-3 px-4">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06] text-zinc-300">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-zinc-500">
+                    <td colSpan={8} className="py-8 text-center text-zinc-500">
                       Loading forensic user database...
                     </td>
                   </tr>
                 ) : users.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-zinc-500">
+                    <td colSpan={8} className="py-8 text-center text-zinc-500">
                       No matching user records found.
                     </td>
                   </tr>
@@ -1520,6 +2192,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       typeof u.analysesLeft === 'number'
                         ? u.analysesLeft
                         : Math.max(0, Number(u.totalAnalyses || 0) - Number(u.analysesCount || 0));
+                    const extraPieces = Number(u.extraCredits || 0);
                     const periodLabel = u.period ? String(u.period).toUpperCase() : '—';
                     return (
                       <tr
@@ -1549,9 +2222,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </td>
                         <td className="py-3 px-4 font-bold text-[#D4AF37]">
                           {remAnalyses}
-                        </td>
-                        <td className="py-3 px-4 font-bold text-white">
-                          {u.analysesCount} / {u.totalAnalyses}
+                          {extraPieces > 0 && (
+                            <span className="ml-1.5 text-[10px] text-emerald-300">
+                              +{extraPieces} Extra
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4">
                           <span
@@ -1566,11 +2241,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {u.status}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-zinc-400">
-                          {u.lastActive ? String(u.lastActive).slice(0, 10) : '-'}
-                        </td>
                         <td className="py-3 px-4 text-emerald-400 font-bold">
                           ${u.totalPaidUSD || 0}
+                        </td>
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openUserDetail(u.email);
+                            }}
+                            className="px-3 py-1 rounded-lg bg-[#D4AF37] hover:brightness-110 text-black font-bold text-[11px] cursor-pointer"
+                          >
+                            Activate
+                          </button>
                         </td>
                       </tr>
                     );
@@ -2463,6 +3147,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
             </div>
 
+            {duplicatePayments.length > 0 && (
+              <div className="glass-panel p-5 border border-amber-500/50 bg-amber-950/20 space-y-3">
+                <div className="font-bold uppercase text-amber-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4" />
+                  <span>Duplicate - Refund needed ({duplicatePayments.length})</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="text-zinc-400 border-b border-white/10 uppercase text-[10px]">
+                      <tr>
+                        <th className="py-2 pr-3">Order / Txn ID</th>
+                        <th className="py-2 pr-3">Email</th>
+                        <th className="py-2 pr-3">Plan</th>
+                        <th className="py-2 pr-3">Amount</th>
+                        <th className="py-2">Flag</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5 text-zinc-200">
+                      {duplicatePayments.map((dp: any) => (
+                        <tr key={dp.orderId}>
+                          <td className="py-2 pr-3 font-bold text-white">{dp.orderId}</td>
+                          <td className="py-2 pr-3">{dp.email}</td>
+                          <td className="py-2 pr-3 text-[#D4AF37] uppercase">{dp.plan}</td>
+                          <td className="py-2 pr-3">${dp.amount || 0}</td>
+                          <td className="py-2">
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold text-[10px] uppercase">
+                              {dp.label || 'Duplicate - Refund needed'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             <div className="glass-panel p-5 border border-white/10 space-y-3">
               <div className="font-bold uppercase text-white">
                 Payment Webhook Audit Logs ({webhookLogs.length})
@@ -2632,9 +3353,350 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* CURATED MARKET BENCHMARKS TAB */}
+        {/* SINGLE-SOURCE 10-CITY BENCHMARKS + AI RESEARCH QUEUE + CURATED AREA BENCHMARKS */}
         {adminTab === 'benchmarks' && (
           <div className="space-y-6 text-xs font-mono">
+            {/* AI Research Runner & Queue Card */}
+            <div className="glass-panel p-5 border border-[#D4AF37]/40 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 font-bold uppercase text-[#D4AF37]">
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>AI Benchmark Research Queue ({aiQueue.length} pending)</span>
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-1">
+                    Gemini weekly market &amp; law research queues suggested updates for admin review only — AI never auto-publishes live values.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={runningAiResearch}
+                    onClick={handleRunAiResearch}
+                    className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-black font-black uppercase tracking-wider cursor-pointer disabled:opacity-60 flex items-center gap-1.5 min-h-[44px]"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{runningAiResearch ? 'Running AI Research...' : 'Run AI Research'}</span>
+                  </button>
+                  {aiQueue.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={reviewingQueueId === 'ALL'}
+                      onClick={() => handleReviewAiItem('approveAllVerified')}
+                      className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-bold uppercase tracking-wider cursor-pointer disabled:opacity-60 flex items-center gap-1.5 min-h-[44px]"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{reviewingQueueId === 'ALL' ? 'Approving...' : 'Approve All Verified'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(aiResearchStatusMsg || aiMeta?.unavailable) && (
+                <div
+                  className={`p-3 rounded-xl border flex items-center gap-2 ${
+                    aiMeta?.unavailable || String(aiResearchStatusMsg || '').toLowerCase().includes('unavailable')
+                      ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                      : 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{aiResearchStatusMsg || aiMeta?.statusMessage || 'AI Research unavailable - using last verified benchmarks'}</span>
+                </div>
+              )}
+
+              {aiQueue.length === 0 ? (
+                <div className="p-4 rounded-xl bg-black/40 border border-white/10 text-zinc-400">
+                  No pending AI benchmark updates. Click <strong>Run AI Research</strong> to check latest property prices, yields, and tax/visa law changes across the 10 verified markets.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {aiQueue.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`p-4 rounded-xl border space-y-3 ${
+                        item.lawChangeUrgent
+                          ? 'bg-rose-950/25 border-rose-500/50'
+                          : item.suspiciousChange || item.hasNullFields || item.missingSourceUrl
+                          ? 'bg-amber-950/25 border-amber-500/40'
+                          : 'bg-black/50 border-white/10'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-white">
+                            {item.city}, {item.country}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                              item.status === 'Needs Review'
+                                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                                : 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                          {item.suspiciousChange && (
+                            <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-bold">
+                              Suspicious Change (&gt;30%)
+                            </span>
+                          )}
+                          {item.lawChangeUrgent && (
+                            <span className="px-2 py-0.5 rounded bg-rose-600/30 border border-rose-400 text-rose-200 text-[10px] font-bold">
+                              URGENT Law Change
+                            </span>
+                          )}
+                          {(item.hasNullFields || item.missingSourceUrl) && (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+                              Incomplete / Missing Source URL
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={reviewingQueueId === `approve:${item.id}`}
+                            onClick={() => handleReviewAiItem('approve', item)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-bold cursor-pointer min-h-[36px]"
+                          >
+                            {reviewingQueueId === `approve:${item.id}` ? 'Approving...' : 'Approve'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewingQueueId === `reject:${item.id}`}
+                            onClick={() => handleReviewAiItem('reject', item)}
+                            className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold cursor-pointer min-h-[36px]"
+                          >
+                            {reviewingQueueId === `reject:${item.id}` ? 'Rejecting...' : 'Reject'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {item.lawChangeSummary && (
+                        <div className="text-[11px] text-rose-200 bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-1.5">
+                          Law Note: {item.lawChangeSummary}
+                        </div>
+                      )}
+
+                      {item.flaggedChanges.length > 0 && (
+                        <div className="text-[11px] text-amber-200">
+                          Flagged Deltas: {item.flaggedChanges.join(' • ')}
+                        </div>
+                      )}
+
+                      {/* Side-by-side Old vs New comparison */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+                        <div className="p-3 rounded-lg bg-black/50 border border-white/10 space-y-1">
+                          <div className="text-[10px] uppercase text-zinc-400 font-bold">Current Live Benchmark</div>
+                          <div>Price/m²: <strong className="text-white">${item.oldValues.pricePerSqmUSD.toLocaleString('en-US')}</strong></div>
+                          <div>Gross Yield: <strong className="text-white">{item.oldValues.grossYield}%</strong> (Cap {item.oldValues.avgCapRate}%)</div>
+                          <div>Transfer Tax: <strong className="text-white">{item.oldValues.transferTax}%</strong> &bull; CGT: {item.oldValues.capitalGainsTax}</div>
+                          <div>Golden Visa: <strong className="text-white">{item.oldValues.goldenVisa}</strong></div>
+                          <div className="text-zinc-400">Source: {item.oldValues.source} ({item.oldValues.lastUpdated})</div>
+                        </div>
+                        <div className="p-3 rounded-lg bg-black/60 border border-[#D4AF37]/30 space-y-1">
+                          <div className="text-[10px] uppercase text-[#D4AF37] font-bold">AI Proposed Update</div>
+                          <div>Price/m²: <strong className="text-[#D4AF37]">{item.newValues.pricePerSqmUSD !== null ? `$${item.newValues.pricePerSqmUSD.toLocaleString('en-US')}` : 'MISSING (null)'}</strong></div>
+                          <div>Gross Yield: <strong className="text-[#D4AF37]">{item.newValues.grossYield !== null ? `${item.newValues.grossYield}%` : 'MISSING (null)'}</strong>{item.newValues.avgCapRate !== null ? ` (Cap ${item.newValues.avgCapRate}%)` : ''}</div>
+                          <div>Transfer Tax: <strong className="text-[#D4AF37]">{item.newValues.transferTax !== null ? `${item.newValues.transferTax}%` : 'MISSING'}</strong> &bull; CGT: {item.newValues.capitalGainsTax || 'MISSING'}</div>
+                          <div>Golden Visa: <strong className="text-[#D4AF37]">{item.newValues.goldenVisa || 'MISSING'}</strong></div>
+                          <div className="text-zinc-300 flex flex-wrap items-center gap-1.5">
+                            <span>Source: {item.newValues.source || 'Missing source'} ({item.newValues.sourceDate || BENCHMARK_SOURCE_DATE})</span>
+                            {item.newValues.sourceUrl && (
+                              <a
+                                href={item.newValues.sourceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[#D4AF37] underline"
+                              >
+                                <span>Verify Link</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 10 Verified City Benchmarks Inline Table */}
+            <div className="glass-panel p-5 border border-white/10 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold uppercase text-white">
+                    Live Verified 10-City Benchmarks (Single Source of Truth)
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    Editing any city immediately updates the Homepage Tickers, Matrix, Simulator, Analysis, Deal Finder, and resets Freshness to today.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadBenchmarks}
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white cursor-pointer flex items-center gap-1.5 min-h-[40px]"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Reload</span>
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left">
+                  <thead className="text-zinc-500 border-b border-white/10 uppercase text-[10px]">
+                    <tr>
+                      <th className="py-2 pr-3">City</th>
+                      <th className="py-2 pr-3">$/m²</th>
+                      <th className="py-2 pr-3">Yield / Cap</th>
+                      <th className="py-2 pr-3">Transfer Tax</th>
+                      <th className="py-2 pr-3">CGT</th>
+                      <th className="py-2 pr-3">Golden Visa</th>
+                      <th className="py-2 pr-3">Updated</th>
+                      <th className="py-2">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-zinc-200">
+                    {cityBenchmarks.map((cb) => {
+                      const isEd = editingCityKey === cb.city;
+                      const fresh = computeBenchmarkFreshness(cb.lastUpdated || cb.sourceDate);
+                      return (
+                        <tr key={cb.city} className="align-top">
+                          <td className="py-2.5 pr-3 font-bold text-white whitespace-nowrap">
+                            {cb.flag} {cb.city}
+                            <div className="text-[10px] font-normal text-zinc-400">{cb.country}</div>
+                          </td>
+                          <td className="py-2.5 pr-3 tabular-nums">
+                            {isEd ? (
+                              <input
+                                type="text"
+                                dir="ltr"
+                                style={EN_ADMIN_INPUT_STYLE}
+                                value={cityEditDraft.pricePerSqmUSD}
+                                onChange={(e) => setCityEditDraft((p) => ({ ...p, pricePerSqmUSD: sanitizeEnglishDecimal(e.target.value, false) }))}
+                                className="w-24 px-2 py-1 rounded bg-black/70 border border-[#D4AF37]/40 text-white"
+                              />
+                            ) : (
+                              `$${cb.pricePerSqmUSD.toLocaleString('en-US')}`
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-3 tabular-nums">
+                            {isEd ? (
+                              <div className="flex gap-1">
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  style={EN_ADMIN_INPUT_STYLE}
+                                  value={cityEditDraft.grossYield}
+                                  onChange={(e) => setCityEditDraft((p) => ({ ...p, grossYield: sanitizeEnglishDecimal(e.target.value, true) }))}
+                                  className="w-16 px-2 py-1 rounded bg-black/70 border border-white/20 text-[#D4AF37]"
+                                  title="Gross Yield %"
+                                />
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  style={EN_ADMIN_INPUT_STYLE}
+                                  value={cityEditDraft.avgCapRate}
+                                  onChange={(e) => setCityEditDraft((p) => ({ ...p, avgCapRate: sanitizeEnglishDecimal(e.target.value, true) }))}
+                                  className="w-16 px-2 py-1 rounded bg-black/70 border border-white/20 text-emerald-300"
+                                  title="Cap Rate %"
+                                />
+                              </div>
+                            ) : (
+                              <span>
+                                <strong className="text-[#D4AF37]">{cb.grossYield}%</strong> / {cb.avgCapRate}%
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-3 tabular-nums">
+                            {isEd ? (
+                              <input
+                                type="text"
+                                dir="ltr"
+                                style={EN_ADMIN_INPUT_STYLE}
+                                value={cityEditDraft.transferTax}
+                                onChange={(e) => setCityEditDraft((p) => ({ ...p, transferTax: sanitizeEnglishDecimal(e.target.value, true) }))}
+                                className="w-16 px-2 py-1 rounded bg-black/70 border border-white/20 text-white"
+                              />
+                            ) : (
+                              `${cb.transferTax}%`
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            {isEd ? (
+                              <input
+                                type="text"
+                                value={cityEditDraft.capitalGainsTax}
+                                onChange={(e) => setCityEditDraft((p) => ({ ...p, capitalGainsTax: e.target.value }))}
+                                className="w-28 px-2 py-1 rounded bg-black/70 border border-white/20 text-white"
+                              />
+                            ) : (
+                              cb.capitalGainsTax
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            {isEd ? (
+                              <input
+                                type="text"
+                                value={cityEditDraft.goldenVisa}
+                                onChange={(e) => setCityEditDraft((p) => ({ ...p, goldenVisa: e.target.value }))}
+                                className="w-24 px-2 py-1 rounded bg-black/70 border border-white/20 text-white"
+                              />
+                            ) : (
+                              cb.goldenVisa
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-3 whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                fresh.color === 'green'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                  : fresh.color === 'amber'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                  : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                              }`}
+                            >
+                              {cb.lastUpdated}
+                            </span>
+                          </td>
+                          <td className="py-2.5 whitespace-nowrap">
+                            {isEd ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingCityBenchmark === cb.city}
+                                  onClick={() => handleSaveLiveCityBenchmark(cb.city)}
+                                  className="px-2.5 py-1 rounded bg-[#D4AF37] text-black font-bold cursor-pointer"
+                                >
+                                  {savingCityBenchmark === cb.city ? 'Saving...' : 'Save'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCityKey(null)}
+                                  className="px-2.5 py-1 rounded bg-white/10 text-zinc-300 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditLiveCity(cb)}
+                                className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             <div className="glass-panel p-5 border border-[#D4AF37]/30 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
@@ -3006,7 +4068,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-zinc-300">
                         <span>${Number(p.amount || 0)}</span>
-                        <span className="uppercase font-bold">{p.status}</span>
+                        <span className="uppercase font-bold">
+                          {p.status === 'duplicate_refund_needed' ? 'Duplicate - Refund needed' : p.status}
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -3024,10 +4088,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </thead>
                     <tbody className="divide-y divide-white/5 text-zinc-300">
                       {selectedUserPayments.map((p: any) => {
+                        const isDupRefund = p.status === 'duplicate_refund_needed';
                         const badgeCls =
                           p.status === 'PAID'
                             ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : p.status === 'REFUNDED'
+                            : p.status === 'REFUNDED' || isDupRefund
                             ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                             : p.status === 'CHARGEBACK'
                             ? 'bg-rose-500/25 text-rose-300 border border-rose-500/50'
@@ -3039,7 +4104,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <td className="py-1.5 pr-3">${Number(p.amount || 0)}</td>
                             <td className="py-1.5 pr-3">
                               <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${badgeCls}`}>
-                                {p.status}
+                                {isDupRefund ? 'Duplicate - Refund needed' : p.status}
                               </span>
                             </td>
                             <td className="py-1.5 text-zinc-400">

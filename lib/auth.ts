@@ -99,6 +99,45 @@ export function getConfiguredAdminEmail(): string {
   return raw;
 }
 
+export function getConfiguredAdminCode(): string {
+  return getEnv('ADMIN_CODE');
+}
+
+export function getConfiguredAdminToken(): string {
+  return getEnv('ADMIN_TOKEN');
+}
+
+export function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(String(a), 'utf8');
+  const bufB = Buffer.from(String(b), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function verifyAdminCode(provided?: string | null): boolean {
+  const expected = getConfiguredAdminCode();
+  const clean = cleanEnvValue(provided);
+  if (!expected || !clean) return false;
+  return timingSafeStringEqual(clean, expected);
+}
+
+export function verifyAdminTokenValue(provided?: string | null): boolean {
+  const expected = getConfiguredAdminToken();
+  const clean = cleanEnvValue(provided);
+  if (!expected || !clean) return false;
+  return timingSafeStringEqual(clean, expected);
+}
+
+export function extractAdminTokenFromRequest(req: any): string {
+  const hdrToken = cleanEnvValue(req?.headers?.['x-admin-token'] || req?.headers?.['X-Admin-Token']);
+  if (hdrToken) return hdrToken;
+  const authHdr = String(req?.headers?.authorization || req?.headers?.Authorization || '').trim();
+  if (authHdr.toLowerCase().startsWith('bearer ')) {
+    return cleanEnvValue(authHdr.slice(7));
+  }
+  return '';
+}
+
 function parseCookies(cookieHeader?: string | null): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader || typeof cookieHeader !== 'string') return out;
@@ -286,6 +325,8 @@ export async function createSession(
     name?: string;
     picture?: string;
     verifiedViaGoogle: boolean;
+    isAdminSession?: boolean;
+    authMethod?: ServerSessionRecord['authMethod'];
   },
   options?: { req?: any; crossSiteAdmin?: boolean }
 ): Promise<{ session: AuthSessionUser; cookieToken: string }> {
@@ -302,6 +343,8 @@ export async function createSession(
     name: user.name,
     picture: user.picture,
     verifiedViaGoogle: Boolean(user.verifiedViaGoogle),
+    ...(user.isAdminSession ? { isAdminSession: true } : {}),
+    ...(user.authMethod ? { authMethod: user.authMethod } : {}),
     createdAt: now,
     expiresAt: now + SESSION_TTL_MS,
   };
@@ -392,7 +435,9 @@ export async function destroySession(req: any, res: any): Promise<void> {
 }
 
 export function isAdminUser(user?: Partial<AuthSessionUser> | null): boolean {
-  if (!user || !user.email) return false;
+  if (!user) return false;
+  if (user.isAdminSession === true) return true;
+  if (!user.email) return false;
   if (user.verifiedViaGoogle !== true) return false;
   const configuredAdminEmail = getConfiguredAdminEmail();
   if (!configuredAdminEmail) return false;
@@ -401,7 +446,32 @@ export function isAdminUser(user?: Partial<AuthSessionUser> | null): boolean {
 
 export async function requireAdmin(req: any): Promise<AdminGuardResult> {
   const configuredAdminEmail = getConfiguredAdminEmail();
-  if (isProductionDeployment() && !configuredAdminEmail) {
+  const configuredAdminCode = getConfiguredAdminCode();
+  const configuredAdminToken = getConfiguredAdminToken();
+  const anyAdminConfigured = Boolean(
+    configuredAdminEmail || configuredAdminCode || configuredAdminToken
+  );
+
+  // 1. Accept direct x-admin-token / Bearer token matching ADMIN_TOKEN (timing-safe)
+  const providedHeaderToken = extractAdminTokenFromRequest(req);
+  if (providedHeaderToken && configuredAdminToken && verifyAdminTokenValue(providedHeaderToken)) {
+    const now = Date.now();
+    return {
+      ok: true,
+      user: {
+        sessionId: 'admin_token_header',
+        email: configuredAdminEmail || 'admin@aqari.local',
+        name: 'AQARI Admin',
+        verifiedViaGoogle: false,
+        isAdminSession: true,
+        authMethod: 'admin_token',
+        createdAt: now,
+        expiresAt: now + SESSION_TTL_MS,
+      },
+    };
+  }
+
+  if (isProductionDeployment() && !anyAdminConfigured) {
     return {
       ok: false,
       status: 500,
@@ -420,7 +490,7 @@ export async function requireAdmin(req: any): Promise<AdminGuardResult> {
     };
   }
 
-  if (!configuredAdminEmail) {
+  if (!anyAdminConfigured && session.isAdminSession !== true) {
     return {
       ok: false,
       status: 500,

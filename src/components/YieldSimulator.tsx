@@ -12,6 +12,13 @@ import {
   isUserPlanExpiredLocked,
   normalizePlanKey,
 } from '../../lib/plans';
+import {
+  BENCHMARKS,
+  BENCHMARK_SOURCE_DATE,
+  computeBenchmarkFreshness,
+  computeSensitivityBuffer,
+  findCityBenchmark,
+} from '../../lib/marketBenchmarks';
 import { 
   Calculator, 
   TrendingUp, 
@@ -22,7 +29,8 @@ import {
   CheckCircle2, 
   Info,
   DollarSign,
-  ArrowRight
+  ArrowRight,
+  MapPin,
 } from 'lucide-react';
 
 interface YieldSimulatorProps {
@@ -73,6 +81,7 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
   const isSimulatorLimitReached = runsUsed >= maxSimRuns;
 
   // Base USD values (editable English numeric inputs — never trigger live auto-calculation)
+  const [selectedCity, setSelectedCity] = useState<string>('Muscat');
   const [basePriceUSD, setBasePriceUSD] = useState<number>(650000);
   const [downPaymentPct, setDownPaymentPct] = useState<number>(30);
   const [downDraft, setDownDraft] = useState<string>('30');
@@ -91,6 +100,25 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
     baseRentMonthlyUSD: number;
     operatingExpensePct: number;
   } | null>(null);
+
+  const cityBenchmark = findCityBenchmark(selectedCity) || BENCHMARKS[0];
+  const cityFreshness = computeBenchmarkFreshness(cityBenchmark.lastUpdated || BENCHMARK_SOURCE_DATE);
+  const activeSnap = computedSnapshot || {
+    basePriceUSD,
+    downPaymentPct,
+    interestRatePct,
+    baseRentMonthlyUSD,
+    operatingExpensePct,
+  };
+  const sensitivityBuffer = computeSensitivityBuffer({
+    priceUSD: activeSnap.basePriceUSD,
+    rentUSD: activeSnap.baseRentMonthlyUSD,
+    downPaymentPct: activeSnap.downPaymentPct,
+    interestRatePct: activeSnap.interestRatePct,
+    operatingExpensePct: activeSnap.operatingExpensePct,
+    vacancyRatePct: vacancyPct,
+    loanTermYears,
+  });
 
   const downPaymentUSD = basePriceUSD * (downPaymentPct / 100);
   const loanAmountUSD = Math.max(0, (computedSnapshot?.basePriceUSD ?? basePriceUSD) * (1 - (computedSnapshot?.downPaymentPct ?? downPaymentPct) / 100));
@@ -238,6 +266,27 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
                 Currency: <strong className="text-white">USD ($)</strong>
               </span>
             </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-white/[0.02] border border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-mono text-zinc-300">
+              <MapPin className="w-4 h-4 text-[#D4AF37] shrink-0" />
+              <label htmlFor="sim-city-select" className="uppercase tracking-wider font-semibold">
+                Benchmark Market (10 Verified Cities)
+              </label>
+            </div>
+            <select
+              id="sim-city-select"
+              value={cityBenchmark.city}
+              onChange={(e) => setSelectedCity(e.target.value)}
+              className="px-3 py-2 rounded-xl bg-black/60 border border-[#D4AF37]/35 text-white text-xs font-mono outline-none focus:border-[#D4AF37]"
+            >
+              {BENCHMARKS.map((b) => (
+                <option key={b.city} value={b.city} className="bg-zinc-950 text-white">
+                  {b.flag} {b.city} ({b.country}) — Avg Cap {b.avgCapRate.toFixed(1)}%
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -701,6 +750,74 @@ export const YieldSimulator: React.FC<YieldSimulatorProps> = ({
               )}
             </div>
           )}
+
+          {/* Sensitivity Buffer (+/- 10% Price, +/- 1% Yield, +/- 0.5% Cap) */}
+          <div className="p-4 rounded-2xl bg-white/[0.02] border border-white/[0.08] space-y-2.5 text-xs font-mono">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-zinc-200 font-bold uppercase tracking-wider">
+                Sensitivity Buffer (+/- 10% Price)
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                  sensitivityBuffer.isMarginal
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                }`}
+              >
+                {sensitivityBuffer.verdictLabel}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="p-2.5 rounded-xl bg-black/40 border border-white/10">
+                <div className="text-[10px] text-zinc-400">Price Range (+/-10%)</div>
+                <div className="text-white font-bold mt-0.5 tabular-nums">
+                  {formatPrice(sensitivityBuffer.priceRange.minus10USD, 'USD', { compact: true })} -{' '}
+                  {formatPrice(sensitivityBuffer.priceRange.plus10USD, 'USD', { compact: true })}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-black/40 border border-white/10">
+                <div className="text-[10px] text-zinc-400">Yield Range (+/-1%)</div>
+                <div className="text-[#D4AF37] font-bold mt-0.5 tabular-nums">
+                  {sensitivityBuffer.yieldRange.minus1Pct !== null
+                    ? `${sensitivityBuffer.yieldRange.minus1Pct.toFixed(2)}% - ${sensitivityBuffer.yieldRange.plus1Pct?.toFixed(2)}%`
+                    : '--'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-black/40 border border-white/10">
+                <div className="text-[10px] text-zinc-400">Cap Rate (+/-0.5%)</div>
+                <div className="text-emerald-400 font-bold mt-0.5 tabular-nums">
+                  {sensitivityBuffer.capRateRange.minus05Pct !== null
+                    ? `${sensitivityBuffer.capRateRange.minus05Pct.toFixed(2)}% - ${sensitivityBuffer.capRateRange.plus05Pct?.toFixed(2)}%`
+                    : '--'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Verified Benchmark Attribution & Freshness Badge */}
+          <div className="p-3.5 rounded-2xl bg-black/40 border border-white/[0.08] space-y-2 text-[11px] font-mono">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-zinc-300">
+                Benchmark: {cityBenchmark.city} - Source: {cityBenchmark.sourceName}, Updated:{' '}
+                {cityBenchmark.lastUpdated}, Confidence: {cityBenchmark.confidence}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 ${
+                  cityFreshness.color === 'green'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                    : cityFreshness.color === 'amber'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                }`}
+              >
+                {cityFreshness.badgeLabel}
+              </span>
+            </div>
+            <div className="text-[10px] text-zinc-400">
+              {cityBenchmark.city} avg Cap Rate: {cityBenchmark.avgCapRate.toFixed(1)}% &bull; Avg Gross Yield:{' '}
+              {cityBenchmark.grossYield.toFixed(1)}% &bull; Transfer Tax: {cityBenchmark.transferTax}%
+            </div>
+          </div>
         </div>
 
       </div>

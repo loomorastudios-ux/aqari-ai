@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { CurrencyCode, PropertyListing, User } from '../types';
 import { getUserExtraPiecesBalance, isUserPlanExpiredLocked, normalizePlanKey } from '../../lib/plans';
+import { BENCHMARK_SOURCE_DATE } from '../../lib/marketBenchmarks';
 import { formatPrice } from '../utils/formatters';
 import { FadeInCard } from './ui/motion-primitives';
 import {
@@ -100,7 +101,7 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
             Institutional Prime Listings
           </h2>
           <p className="text-zinc-400 text-sm mt-1 max-w-xl">
-            Illustrative benchmark listings [Demo] • Source: AQARI Case Studies • Updated Nov 2026.
+            Illustrative benchmark listings [Demo] • Source: AQARI Case Studies • Updated {BENCHMARK_SOURCE_DATE}.
           </p>
         </div>
 
@@ -287,7 +288,7 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
                       <span className="text-cyan-400 truncate max-w-[200px]">{property.taxAdvantage}</span>
                     </div>
                     <div className="text-[9px] text-zinc-500 flex items-center justify-between">
-                      <span>Source: Local Registry (2026-04-01)</span>
+                      <span>Source: Local Registry ({BENCHMARK_SOURCE_DATE})</span>
                       <span>Not legal/tax advice</span>
                     </div>
                   </div>

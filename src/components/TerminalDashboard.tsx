@@ -52,13 +52,18 @@ import type { LiveMarketResponse } from '../utils/marketDataService';
 import { getPaddleEnvironment } from '../utils/paddleClient';
 import {
   BENCHMARKS,
+  BENCHMARK_SOURCE_DATE,
   NO_BENCHMARK_MESSAGE,
   NO_CITY_BENCHMARK_MESSAGE,
   VALUATION_DISCLAIMER,
   compareWithCityBenchmark,
+  computeBenchmarkFreshness,
+  computeSensitivityBuffer,
   type BenchmarkComparisonResult,
+  type BenchmarkFreshnessResult,
   type CityBenchmarkComparisonResult,
   type MarketBenchmarkRecord,
+  type SensitivityBufferResult,
 } from '../../lib/marketBenchmarks';
 import {
   Building2,
@@ -357,6 +362,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     currency?: string;
     source?: string;
     date?: string;
+    confidence?: string;
+    freshness?: BenchmarkFreshnessResult | null;
   } | null>(null);
   const [dfCreatedAt, setDfCreatedAt] = useState<string | null>(null);
   const [savingDealId, setSavingDealId] = useState<string | null>(null);
@@ -1059,6 +1066,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       avgRentYield: number;
       source: string;
       date: string;
+      lastUpdated?: string;
+      confidence?: string;
       country: string;
       city: string;
       currency: string;
@@ -1066,6 +1075,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     comparison?: string | null;
     cityBenchmarkComparison?: CityBenchmarkComparisonResult | null;
     benchmarkComparison?: BenchmarkComparisonResult | null;
+    freshness?: BenchmarkFreshnessResult | null;
+    sensitivityBuffer?: SensitivityBufferResult | null;
     aiAnalysis?: {
       summary: string;
       strengths: string[];
@@ -1502,6 +1513,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 currency: lr.deal_finder.currency,
                 source: lr.deal_finder.benchmarkSource,
                 date: lr.deal_finder.benchmarkDate,
+                confidence: (lr.deal_finder as any).benchmarkConfidence || 'Verified',
+                freshness:
+                  (lr.deal_finder as any).freshness ||
+                  computeBenchmarkFreshness(lr.deal_finder.benchmarkDate || BENCHMARK_SOURCE_DATE),
               }
             : null
         );
@@ -1900,6 +1915,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         currency: data.currency || resolvedBench.currency,
         source: data.benchmarkSource || resolvedBench.sourceName,
         date: data.benchmarkDate || resolvedBench.sourceDate,
+        confidence: data.benchmarkConfidence || resolvedBench.confidence || 'Verified',
+        freshness:
+          data.freshness ||
+          computeBenchmarkFreshness(data.benchmarkDate || resolvedBench.lastUpdated || BENCHMARK_SOURCE_DATE),
       });
       setDfCreatedAt(createdAtVal);
       setDfDisclaimer(
@@ -3706,6 +3725,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           comparison: data.comparison ?? null,
           cityBenchmarkComparison: data.cityBenchmarkComparison ?? null,
           benchmarkComparison: data.benchmarkComparison ?? null,
+          freshness: data.freshness ?? null,
+          sensitivityBuffer: data.sensitivityBuffer ?? null,
           aiAnalysis: data.aiAnalysis ?? data.fallback ?? null,
           aiError: data.aiError ?? null,
           aiMeta: data.aiMeta ?? null,
@@ -4474,7 +4495,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       setIsIssueModalOpen(false);
       setIssueDescInput('');
-      showToast('Tool issue reported. Our team has been notified.');
+      showToast('Tool issue reported. AQARI Support has been notified.');
     } catch {
       setIssueModalError('Network error submitting issue report.');
     } finally {
@@ -6420,7 +6441,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           )}
                         </div>
 
-                        {/* City Benchmark Comparison Card */}
+                        {/* City Benchmark Comparison Card + Freshness & Sensitivity Buffer */}
                         {(() => {
                           const cityCmp =
                             runResult.cityBenchmarkComparison ??
@@ -6431,35 +6452,110 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               userGrossYield: runResult.grossYieldPct,
                             });
                           const compText = runResult.comparison || (cityCmp.available ? cityCmp.comparisonText : cityCmp.message);
-                          const disclaimerText =
-                            runResult.disclaimer?.valuation ||
-                            (cityCmp.available
-                              ? `${VALUATION_DISCLAIMER} Benchmark source: ${cityCmp.sourceName}, ${cityCmp.sourceDate}.`
-                              : VALUATION_DISCLAIMER);
+                          const cityFreshness =
+                            runResult.freshness ||
+                            (cityCmp.available && cityCmp.freshness
+                              ? cityCmp.freshness
+                              : computeBenchmarkFreshness(
+                                  cityCmp.available ? cityCmp.lastUpdated || cityCmp.sourceDate : BENCHMARK_SOURCE_DATE
+                                ));
+                          const sensBuffer =
+                            runResult.sensitivityBuffer ||
+                            computeSensitivityBuffer({
+                              priceUSD: runResult.inputs.priceUSD,
+                              rentUSD: runResult.inputs.rentUSD,
+                              downPaymentPct: runResult.inputs.downPaymentPct,
+                              interestRatePct: runResult.inputs.interestRatePct,
+                              operatingExpensePct: runResult.inputs.operatingExpensePct,
+                              vacancyRatePct: runResult.inputs.vacancyRatePct ?? vacancyRatePct,
+                              loanTermYears: runResult.inputs.loanTermYears ?? loanTermYears,
+                            });
                           return (
-                            <div className="p-3 rounded-xl bg-[#D4AF37]/[0.05] border border-[#D4AF37]/30 text-[11px] font-mono space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[#D4AF37] uppercase font-bold">
-                                  City Market Benchmark Comparison
-                                </span>
-                                {cityCmp.available ? (
-                                  <span className="px-2 py-0.5 rounded border text-[10px] font-bold bg-[#D4AF37]/15 text-[#D4AF37] border-[#D4AF37]/35">
-                                    Benchmark - {cityCmp.sourceDate}
+                            <div className="space-y-3">
+                              <div className="p-3 rounded-xl bg-[#D4AF37]/[0.05] border border-[#D4AF37]/30 text-[11px] font-mono space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[#D4AF37] uppercase font-bold">
+                                    City Market Benchmark Comparison
                                   </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded border text-[10px] font-bold bg-amber-500/10 text-amber-300 border-amber-500/30">
-                                    NO CITY BENCHMARK
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {cityCmp.available ? (
+                                      <span
+                                        className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                          cityFreshness.color === 'green'
+                                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                            : cityFreshness.color === 'amber'
+                                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                            : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                        }`}
+                                      >
+                                        {cityFreshness.badgeLabel}
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded border text-[10px] font-bold bg-amber-500/10 text-amber-300 border-amber-500/30">
+                                        NO CITY BENCHMARK
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className={cityCmp.available ? 'text-white font-semibold leading-relaxed' : 'text-amber-300 leading-relaxed'}>
+                                  {compText}
+                                </div>
+                                {cityCmp.available && (
+                                  <div className="text-[10px] text-zinc-300">
+                                    Benchmark: {cityCmp.city} - Source: {cityCmp.sourceName}, Updated:{' '}
+                                    {cityCmp.lastUpdated || cityCmp.sourceDate}, Confidence:{' '}
+                                    {cityCmp.confidence || 'Verified'}
+                                  </div>
+                                )}
+                                {cityCmp.available && cityFreshness.blockBuy && (
+                                  <div className="p-2 rounded bg-rose-950/60 border border-rose-500/40 text-[10px] text-rose-200">
+                                    Stale benchmark notice: Buy recommendations are locked to NEEDS_REVIEW until benchmarks are refreshed or verified locally.
+                                  </div>
                                 )}
                               </div>
-                              <div className={cityCmp.available ? 'text-white font-semibold leading-relaxed' : 'text-amber-300 leading-relaxed'}>
-                                {compText}
-                              </div>
-                              {cityCmp.available && (
-                                <div className="text-[10px] text-zinc-300">
-                                  {cityCmp.city}, {cityCmp.country} &bull; Avg Cap Rate: {cityCmp.avgCapRate.toFixed(1)}% &bull; Avg Rent Yield: {cityCmp.avgRentYield.toFixed(1)}% &bull; Source: {cityCmp.sourceName} &bull; Date: {cityCmp.sourceDate}
+
+                              {/* Sensitivity Buffer (+/- 10% Price, +/- 1% Yield, +/- 0.5% Cap) */}
+                              <div className="p-3 rounded-xl bg-white/[0.025] border border-white/10 text-[11px] font-mono space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-zinc-200 uppercase font-bold">
+                                    Sensitivity Buffer (+/- 10% Price)
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                      sensBuffer.isMarginal
+                                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                    }`}
+                                  >
+                                    {sensBuffer.verdictLabel}
+                                  </span>
                                 </div>
-                              )}
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[10px]">
+                                  <div className="p-2 rounded-lg bg-black/40 border border-white/[0.06]">
+                                    <div className="text-zinc-400">Price Range (+/-10%)</div>
+                                    <div className="font-bold text-white mt-0.5 tabular-nums">
+                                      {formatPrice(sensBuffer.priceRange.minus10USD, currentCurrency, { compact: true })} -{' '}
+                                      {formatPrice(sensBuffer.priceRange.plus10USD, currentCurrency, { compact: true })}
+                                    </div>
+                                  </div>
+                                  <div className="p-2 rounded-lg bg-black/40 border border-white/[0.06]">
+                                    <div className="text-zinc-400">Yield (+/-1%)</div>
+                                    <div className="font-bold text-[#D4AF37] mt-0.5 tabular-nums">
+                                      {sensBuffer.yieldRange.minus1Pct !== null
+                                        ? `${sensBuffer.yieldRange.minus1Pct.toFixed(2)}% - ${sensBuffer.yieldRange.plus1Pct?.toFixed(2)}%`
+                                        : '--'}
+                                    </div>
+                                  </div>
+                                  <div className="p-2 rounded-lg bg-black/40 border border-white/[0.06]">
+                                    <div className="text-zinc-400">Cap Rate (+/-0.5%)</div>
+                                    <div className="font-bold text-emerald-400 mt-0.5 tabular-nums">
+                                      {sensBuffer.capRateRange.minus05Pct !== null
+                                        ? `${sensBuffer.capRateRange.minus05Pct.toFixed(2)}% - ${sensBuffer.capRateRange.plus05Pct?.toFixed(2)}%`
+                                        : '--'}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
                             </div>
                           );
                         })()}
@@ -7855,11 +7951,29 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           GENERATED / SIMULATED SCREENING — NOT LIVE MLS
                         </span>
                       </h3>
-                      {dfBenchmarkMeta?.capRate !== undefined && (
-                        <div className="text-[11px] font-mono text-zinc-400 mt-1">
-                          City Benchmark: {dfBenchmarkMeta.capRate}% Avg Cap • {dfBenchmarkMeta.rentYield}% Avg Yield • {dfBenchmarkMeta.currency || 'USD'} ({dfBenchmarkMeta.source || 'AQARI Benchmark'}, {dfBenchmarkMeta.date || 'Nov 2026'})
-                        </div>
-                      )}
+                      {dfBenchmarkMeta?.capRate !== undefined && (() => {
+                        const dfFresh =
+                          dfBenchmarkMeta.freshness ||
+                          computeBenchmarkFreshness(dfBenchmarkMeta.date || BENCHMARK_SOURCE_DATE);
+                        return (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-zinc-400 mt-1">
+                            <span>
+                              Benchmark: {dfResultsCity} - {dfBenchmarkMeta.capRate}% Avg Cap • {dfBenchmarkMeta.rentYield}% Avg Yield • Source: {dfBenchmarkMeta.source || 'AQARI Benchmark'}, Updated: {dfBenchmarkMeta.date || BENCHMARK_SOURCE_DATE}, Confidence: {dfBenchmarkMeta.confidence || 'Verified'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                                dfFresh.color === 'green'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                  : dfFresh.color === 'amber'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                                  : 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                              }`}
+                            >
+                              {dfFresh.badgeLabel}
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                     <div className="flex items-center gap-3">
                       <span className="text-xs font-mono text-emerald-400">
@@ -10413,7 +10527,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <div className="text-xs font-mono text-zinc-400 mt-1.5 flex flex-wrap items-center gap-2">
                     <span>
                       Source: {macroSyncInfo?.source || 'World Bank / FRED / DLD / JLL'} • Updated:{' '}
-                      {macroSyncInfo?.last_updated || marketLive?.last_synced_display || '2026-04-01'}
+                      {macroSyncInfo?.last_updated || marketLive?.last_synced_display || BENCHMARK_SOURCE_DATE}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold">
                       [Estimated]
@@ -10468,7 +10582,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         </div>
                       </div>
                       <div className="text-[10px] text-zinc-400">
-                        {row.taxSource || row.source || 'Official Registry'} • {row.updatedDate || '2026-04-01'}
+                        {row.taxSource || row.source || 'Official Registry'} • {row.updatedDate || BENCHMARK_SOURCE_DATE}
                       </div>
                     </div>
                   ))}
@@ -10521,7 +10635,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               {row.taxSource || row.source || 'Official Registry'}
                             </div>
                             <div className="text-zinc-500">
-                              Updated: {row.updatedDate || '2026-04-01'} • Schedule Ref: {row.taxVerifiedDate || '2026-04-01'}
+                              Updated: {row.updatedDate || BENCHMARK_SOURCE_DATE} • Schedule Ref: {row.taxVerifiedDate || BENCHMARK_SOURCE_DATE}
                             </div>
                           </td>
                         </tr>
@@ -10530,14 +10644,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </table>
                 </div>
                 <div className="px-4 py-2.5 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200 flex flex-wrap items-center justify-between gap-2">
-                  <span>Reference Tax &amp; Registry Schedules: MoHUP Oman, DLD/FTA, REGA/ZATCA, IRS, HMRC, IRAS (Ref 2026-04-01 — Verify locally).</span>
+                  <span>Reference Tax &amp; Registry Schedules: MoHUP Oman, DLD/FTA, REGA/ZATCA, IRS, HMRC, IRAS (Ref {BENCHMARK_SOURCE_DATE} — Verify locally).</span>
                   <span className="font-bold text-amber-300">Not legal/tax advice. Verify with licensed counsel.</span>
                 </div>
                 {!canFullMatrix && (
                   <div className="p-4 bg-black/70 border-t border-[#D4AF37]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-mono text-amber-200">
                     <span className="flex items-center gap-2">
                       <Lock className="w-4 h-4 text-[#D4AF37] shrink-0" />
-                      <span>5 additional markets + full tax &amp; visa rules locked on FREE tier.</span>
+                      <span>{Math.max(0, CROSS_BORDER_DATA.length - 2)} additional markets + full tax &amp; visa rules locked on FREE tier.</span>
                     </span>
                     <button onClick={onOpenRenewal} className="text-[#D4AF37] font-bold underline cursor-pointer min-h-[44px] sm:min-h-0 text-left">
                       Upgrade to Starter to unlock
@@ -10885,7 +10999,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <TabsContent value="benchmarks" className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs font-mono">
                     <span className="text-zinc-300">
-                      Updated: {macroSyncInfo?.data_as_of || marketLive?.last_synced_display || '2026-04-01'}
+                      Updated: {macroSyncInfo?.data_as_of || marketLive?.last_synced_display || BENCHMARK_SOURCE_DATE}
                     </span>
                     <span className="text-zinc-400">
                       [Actual] FRED US10Y • [Estimated] Regional Yields
@@ -11241,7 +11355,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </div>
                 </div>
                 <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                  <span className="text-zinc-400">Official Support Contact (Loomora Studios):</span>
+                  <span className="text-zinc-400">AQARI Support:</span>
                   <a
                     href="mailto:loomorastudios@gmail.com"
                     className="text-[#D4AF37] underline font-bold hover:text-amber-300"

@@ -2,6 +2,7 @@
 import React from 'react';
 import { ArrowLeft, FileText, ShieldCheck, RefreshCw, AlertTriangle } from 'lucide-react';
 import { PricingPublicPayload, getPlanPricingSnapshot } from '../../lib/plans';
+import { BENCHMARK_SOURCE_DATE } from '../../lib/marketBenchmarks';
 
 export type LegalDocSlug = 'terms' | 'privacy' | 'refund' | 'disclaimer';
 
@@ -103,6 +104,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   IRR projections, tax matrix summaries, and Monte Carlo stress simulations are mathematical
                   models based on user inputs and public third-party benchmarks. Loomora Studios makes{' '}
                   <strong>no guarantee of future investment returns, rental occupancy, or capital appreciation</strong>.
+                  Analysis is screening based on benchmarks dated {BENCHMARK_SOURCE_DATE}, not a guarantee. Verify price, rent, taxes with licensed local agent / counsel before purchase.
                 </p>
                 <p>
                   <strong>4. Intellectual Property &amp; Acceptable Use:</strong> All software code, UI

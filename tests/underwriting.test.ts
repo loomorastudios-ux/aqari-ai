@@ -21,6 +21,7 @@ import {
   computeIrrFromCashflows,
 } from '../lib/underwriting';
 import {
+  BENCHMARK_SOURCE_DATE,
   CURATED_MARKET_BENCHMARKS,
   NO_BENCHMARK_MESSAGE,
   findMarketBenchmark,
@@ -5295,8 +5296,8 @@ test('Phase 17 — Curated Market Benchmarks (Comparison, Missing Area Safety, P
   assert.ok(muscatSeed, 'Curated seed must include Muscat / Al Khuwair / Apartment');
   assert.equal(muscatSeed.avgPricePerSqm, 1612);
   assert.equal(muscatSeed.avgRentYield, 8.4);
-  assert.equal(muscatSeed.source, 'Dubizzle / Ministry of Housing / Property Finder');
-  assert.equal(muscatSeed.lastUpdated, '2026-11-01');
+  assert.equal(muscatSeed.source, 'Oman MoHUP / Property Finder');
+  assert.equal(muscatSeed.lastUpdated, BENCHMARK_SOURCE_DATE);
   assert.equal(muscatSeed.confidence, 'Medium');
 
   // 2. Unit comparison verdicts: Above (> +5%), Below (< -5%), In Range ([-5%, +5%]), missing areaSqm, missing area
@@ -5398,9 +5399,9 @@ test('Phase 17 — Curated Market Benchmarks (Comparison, Missing Area Safety, P
   assert.equal(matchedRun.data.benchmarkComparison?.verdict, 'Above');
   assert.equal(
     matchedRun.data.benchmarkComparison?.source,
-    'Dubizzle / Ministry of Housing / Property Finder'
+    'Oman MoHUP / Property Finder'
   );
-  assert.equal(matchedRun.data.benchmarkComparison?.lastUpdated, '2026-11-01');
+  assert.equal(matchedRun.data.benchmarkComparison?.lastUpdated, BENCHMARK_SOURCE_DATE);
 
   const matchedPdfRes = await invokeApi({
     action: 'exportPDF',
@@ -5410,8 +5411,8 @@ test('Phase 17 — Curated Market Benchmarks (Comparison, Missing Area Safety, P
   assert.equal(matchedPdfRes.statusCode, 200);
   const matchedPdfText = (matchedPdfRes.data as Buffer).toString('utf8');
   assert.ok(matchedPdfText.includes('CURATED AREA BENCHMARK COMPARISON'));
-  assert.ok(matchedPdfText.includes('Dubizzle / Ministry of Housing / Property Finder'));
-  assert.ok(matchedPdfText.includes('2026-11-01'));
+  assert.ok(matchedPdfText.includes('Oman MoHUP / Property Finder'));
+  assert.ok(matchedPdfText.includes(BENCHMARK_SOURCE_DATE));
   assert.ok(matchedPdfText.includes('Above'));
 
   // 4. API integration: run-analysis + exportPDF with unmapped area -> NEVER invents prices
@@ -6314,7 +6315,7 @@ test('Honest Benchmarks, Dynamic PRICING_CONFIG, AI/PDF Disclaimers, FAQ Truth, 
   const { calculateUnderwriting } = await import('../lib/underwriting');
   const { buildInstitutionalMemorandumBytes } = await import('../lib/pdfGenerator');
 
-  // 1. All 9 cities in BENCHMARKS with honest source/date
+  // 1. All 10 verified cities in single-source BENCHMARKS with honest source/date
   const expectedCities = [
     'Muscat',
     'Dubai',
@@ -6322,28 +6323,31 @@ test('Honest Benchmarks, Dynamic PRICING_CONFIG, AI/PDF Disclaimers, FAQ Truth, 
     'Riyadh',
     'Jeddah',
     'Doha',
-    'Kuwait City',
-    'New York',
     'London',
+    'New York',
+    'Miami',
+    'Singapore',
   ];
   assert.deepEqual(
     BENCHMARKS.map((b) => b.city),
     expectedCities
   );
   for (const b of BENCHMARKS) {
-    assert.equal(b.sourceName, BENCHMARK_SOURCE_NAME);
-    assert.equal(b.sourceDate, 'Nov 2026');
+    assert.equal(b.sourceName, b.source);
+    assert.equal(b.sourceDate, BENCHMARK_SOURCE_DATE);
+    assert.equal(b.confidence, 'Verified');
+    assert.ok(/^https?:\/\//.test(b.sourceUrl));
     assert.ok(b.avgCapRate > 0);
     assert.ok(b.avgRentYield > 0);
     assert.ok(b.currency.length === 3);
   }
 
-  // 2. GET /api/app?action=getMarketBenchmarks returns cityBenchmarks + Benchmark - Nov 2026
+  // 2. GET /api/app?action=getMarketBenchmarks returns 10 cityBenchmarks + dynamic Benchmark label
   const bmRes = await invokeApi({ method: 'GET', action: 'getMarketBenchmarks' });
   assert.equal(bmRes.statusCode, 200);
   assert.equal(bmRes.data.success, true);
-  assert.equal(bmRes.data.benchmarkLabel, 'Benchmark - Nov 2026');
-  assert.equal(bmRes.data.cityBenchmarks.length, 9);
+  assert.equal(bmRes.data.benchmarkLabel, `Benchmark - ${BENCHMARK_SOURCE_DATE}`);
+  assert.equal(bmRes.data.cityBenchmarks.length, 10);
 
   // 3. run-analysis returns benchmark, comparison, cityBenchmarkComparison & honest disclaimer
   const anaEmail = `honest_${Date.now()}@aqari.test`;
@@ -6379,7 +6383,7 @@ test('Honest Benchmarks, Dynamic PRICING_CONFIG, AI/PDF Disclaimers, FAQ Truth, 
   assert.equal(runMapped.statusCode, 200);
   assert.equal(runMapped.data.benchmark?.city, 'Muscat');
   assert.equal(runMapped.data.benchmark?.avgCapRate, 7.4);
-  assert.equal(runMapped.data.benchmark?.date, 'Nov 2026');
+  assert.equal(runMapped.data.benchmark?.date, BENCHMARK_SOURCE_DATE);
   assert.match(String(runMapped.data.comparison), /Your Cap Rate .* vs Muscat avg 7\.40%/);
   assert.equal(runMapped.data.cityBenchmarkComparison?.available, true);
   assert.match(
@@ -6393,13 +6397,13 @@ test('Honest Benchmarks, Dynamic PRICING_CONFIG, AI/PDF Disclaimers, FAQ Truth, 
     method: 'POST',
     headers: { cookie: anaCookie },
     body: {
-      propertyTitle: 'Miami Waterfront Test',
-      country: 'United States',
-      city: 'Miami',
+      propertyTitle: 'Tokyo Ginza Test',
+      country: 'Japan',
+      city: 'Tokyo',
       priceUSD: 600_000,
-      rentUSD: 4_200,
+      rentUSD: 3_200,
       downPaymentPct: 30,
-      interestRatePct: 6.0,
+      interestRatePct: 2.5,
       operatingExpensePct: 20,
       disableLiveMarket: true,
     },
@@ -6465,7 +6469,7 @@ test('Honest Benchmarks, Dynamic PRICING_CONFIG, AI/PDF Disclaimers, FAQ Truth, 
   });
   const pdfText = Buffer.from(pdfBytes).toString('utf8');
   assert.match(pdfText, /Investment analysis from your inputs, not an official valuation\./);
-  assert.match(pdfText, /Nov 2026/);
+  assert.ok(pdfText.includes(BENCHMARK_SOURCE_DATE));
 
   // 6. Dynamic PRICING_CONFIG + FAQ answer updates immediately with Admin price overrides
   assert.equal(PRICING_CONFIG.starter.price, 79);
@@ -7192,10 +7196,10 @@ test('68. Prompt 6 Homepage & Gating: 16 requirements (Sidebar Nav, Expiry Lock,
   assert.equal(heroSrc.includes('184.2'), false);
   assert.ok(heroSrc.includes('Last synced:'));
 
-  // Dual Dubai + London benchmarks present in App.tsx (with Sample disclaimer ONLY on samples)
+  // Dual Dubai + London benchmarks present in App.tsx (Sample - Not real investment advice removed per Prompt 8 cleanup)
   assert.ok(appSrc.includes('Sample - Dubai Benchmark'));
   assert.ok(appSrc.includes('Sample - London Benchmark'));
-  assert.ok(appSrc.includes('Sample - Not real investment advice'));
+  assert.equal(appSrc.includes('Sample - Not real investment advice'), false);
 
   // PortfolioSummary uses Benchmark attribution and removes [DEMO] & fake numbers
   assert.equal(portfolioSrc.includes('[DEMO]'), false);
@@ -7309,9 +7313,10 @@ test('69. Prompt 7 Analysis page: cleanups, subtle EN/AR footer, 9-city Deal Fin
     'Riyadh',
     'Jeddah',
     'Doha',
-    'Kuwait City',
-    'New York',
     'London',
+    'New York',
+    'Miami',
+    'Singapore',
   ];
   for (const benchCity of proFindAllBenchCities) {
     const dfRes = await invokeApi({
@@ -7450,4 +7455,548 @@ test('69. Prompt 7 Analysis page: cleanups, subtle EN/AR footer, 9-city Deal Fin
   assert.ok(tdSrc.includes('Upgrade to Sovereign to unlock'));
   assert.ok(studioSrc.includes('Upgrade to Professional to unlock'));
 });
+
+test('70. Prompt 8 FINAL: email fallback auth, timing-safe admin code gate + lockout, qty=1 & duplicate_refund_needed webhook, extra pieces coming soon, maintenance & cleanups', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+  const { signEmailLoginToken } = await import('../api/app');
+  const { clearRateLimitKey } = await import('../lib/serverStore');
+
+  const ts = Date.now();
+  const userEmail = `p8_user_${ts}@example.com`;
+  const dupEmail = `p8_dup_${ts}@example.com`;
+  const testCode = 'AQARI-TEST-ADMIN-CODE-99';
+  const testAdminToken = 'AQARI-TEST-ADMIN-TOK-99';
+  const testWhSecret = 'pdl_ntfset_test_prompt8_secret';
+
+  const prevEnv = {
+    ADMIN_CODE: process.env.ADMIN_CODE,
+    ADMIN_TOKEN: process.env.ADMIN_TOKEN,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+    PADDLE_WEBHOOK_SECRET: process.env.PADDLE_WEBHOOK_SECRET,
+    PADDLE_ENVIRONMENT: process.env.PADDLE_ENVIRONMENT,
+    PADDLE_API_KEY: process.env.PADDLE_API_KEY,
+    PADDLE_CLIENT_SIDE_TOKEN: process.env.PADDLE_CLIENT_SIDE_TOKEN,
+    PADDLE_PRICE_ID_CREDIT_25: process.env.PADDLE_PRICE_ID_CREDIT_25,
+    PADDLE_PRICE_ID_CREDIT_100: process.env.PADDLE_PRICE_ID_CREDIT_100,
+    PADDLE_PRICE_ID_CREDIT_500: process.env.PADDLE_PRICE_ID_CREDIT_500,
+    VITE_PADDLE_CREDIT_25: process.env.VITE_PADDLE_CREDIT_25,
+    NEXT_PUBLIC_PADDLE_CREDIT_25_PRICE: process.env.NEXT_PUBLIC_PADDLE_CREDIT_25_PRICE,
+  };
+
+  t.after(async () => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await clearRateLimitKey('admin_login_fail:203.0.113.88');
+    await clearRateLimitKey('admin_login_fail:127.0.0.1');
+    await clearRateLimitKey('admin_login_fail:unknown');
+    await deleteTestUsers(userEmail, dupEmail, 'admin@aqari.local');
+  });
+
+  const extractCookie = (resHeaders: Record<string, any>): string => {
+    const raw = resHeaders['Set-Cookie'] || resHeaders['set-cookie'] || '';
+    const arr = Array.isArray(raw) ? raw : [String(raw)];
+    return arr
+      .map((c) => String(c).split(';')[0])
+      .filter((c) => c.includes('='))
+      .join('; ');
+  };
+
+  // 1. Missing ADMIN_CODE yields actionable diagnostic (503), NOT generic 500
+  delete process.env.ADMIN_CODE;
+  delete process.env.ADMIN_TOKEN;
+  const missingCodeRes = await invokeApi({
+    action: 'adminLogin',
+    method: 'POST',
+    body: { code: 'anything' },
+  });
+  assert.equal(missingCodeRes.statusCode, 503);
+  assert.equal(missingCodeRes.data.error, 'ADMIN_CODE missing in Main Vercel - Redeploy Main');
+
+  // 2. Valid ADMIN_CODE unlocks signed admin session & Maintenance Mode persistence
+  process.env.ADMIN_CODE = testCode;
+  process.env.ADMIN_TOKEN = testAdminToken;
+  await clearRateLimitKey('admin_login_fail:203.0.113.88');
+  await clearRateLimitKey('admin_login_fail:127.0.0.1');
+  await clearRateLimitKey('admin_login_fail:unknown');
+
+  const validAdminRes = await invokeApi({
+    action: 'adminLogin',
+    method: 'POST',
+    body: { code: testCode },
+  });
+  assert.equal(validAdminRes.statusCode, 200);
+  assert.equal(validAdminRes.data.isAdmin, true);
+  assert.equal(validAdminRes.data.authMethod, 'admin_code');
+  const adminCookie = extractCookie(validAdminRes.headers);
+  assert.ok(adminCookie.includes('aqari_session='));
+
+  const diagRes = await invokeApi({
+    action: 'adminGetEnvDiagnostics',
+    method: 'GET',
+    headers: { cookie: adminCookie },
+  });
+  assert.equal(diagRes.statusCode, 200);
+  assert.equal(diagRes.data.configured.ADMIN_CODE, true);
+
+  // Toggle Maintenance Mode ON -> /api/app?action=appconfig reflects maintenance: true -> turn back OFF
+  const maintOn = await invokeApi({
+    action: 'adminSetMaintenance',
+    method: 'POST',
+    headers: { cookie: adminCookie },
+    body: { maintenance: true },
+  });
+  assert.equal(maintOn.statusCode, 200);
+  assert.equal(maintOn.data.maintenance, true);
+
+  const cfgOn = await invokeApi({ action: 'appconfig', method: 'GET' });
+  assert.equal(cfgOn.statusCode, 200);
+  assert.equal(cfgOn.data.maintenance, true);
+
+  const maintOff = await invokeApi({
+    action: 'adminSetMaintenance',
+    method: 'POST',
+    headers: { cookie: adminCookie },
+    body: { maintenance: false },
+  });
+  assert.equal(maintOff.statusCode, 200);
+  assert.equal(maintOff.data.maintenance, false);
+
+  // 3. 5 failed admin attempts trigger HTTP 429 5-minute lockout
+  await clearRateLimitKey('admin_login_fail:203.0.113.88');
+  for (let i = 1; i <= 4; i++) {
+    const failTry = await invokeApi({
+      action: 'adminLogin',
+      method: 'POST',
+      headers: { 'x-forwarded-for': '203.0.113.88' },
+      body: { code: 'wrong-code' },
+    });
+    assert.equal(failTry.statusCode, 401);
+  }
+  const lockedTry = await invokeApi({
+    action: 'adminLogin',
+    method: 'POST',
+    headers: { 'x-forwarded-for': '203.0.113.88' },
+    body: { code: 'wrong-code' },
+  });
+  assert.equal(lockedTry.statusCode, 429);
+  assert.equal(lockedTry.data.code, 'ADMIN_LOCKED_OUT');
+  assert.match(String(lockedTry.data.error), /5 minutes/i);
+
+  // 4. Fallback logins: Email + Admin Code (/api/app?action=session) + One-time Email Link (/api/app?action=verify-email-login)
+  const fallbackSession = await invokeApi({
+    action: 'session',
+    method: 'POST',
+    body: { email: userEmail, adminCode: testCode },
+  });
+  assert.equal(fallbackSession.statusCode, 200);
+  assert.equal(fallbackSession.data.authenticated, true);
+  assert.equal(fallbackSession.data.email, userEmail);
+
+  const loginToken = signEmailLoginToken(userEmail);
+  const linkVerify1 = await invokeApi({
+    action: 'verify-email-login',
+    method: 'POST',
+    body: { token: loginToken },
+  });
+  assert.equal(linkVerify1.statusCode, 200);
+  assert.equal(linkVerify1.data.authenticated, true);
+  assert.equal(linkVerify1.data.email, userEmail);
+
+  const linkVerifyReplay = await invokeApi({
+    action: 'verify-email-login',
+    method: 'POST',
+    body: { token: loginToken },
+  });
+  assert.equal(linkVerifyReplay.statusCode, 401, 'One-time email link token cannot be replayed');
+
+  // 5. Extra Pieces checkout clean EXTRA_PIECES_NOT_CONFIGURED (no crash / 500) + configured checkout qty=1
+  process.env.PADDLE_ENVIRONMENT = 'sandbox';
+  process.env.PADDLE_API_KEY = 'pdl_sandbox_apikey_prompt8_test_key';
+  process.env.PADDLE_CLIENT_SIDE_TOKEN = 'test_prompt8_client_token';
+  delete process.env.PADDLE_PRICE_ID_CREDIT_25;
+  delete process.env.PADDLE_PRICE_ID_CREDIT_100;
+  delete process.env.PADDLE_PRICE_ID_CREDIT_500;
+  delete process.env.VITE_PADDLE_CREDIT_25;
+  delete process.env.NEXT_PUBLIC_PADDLE_CREDIT_25_PRICE;
+
+  const userCookie = await createTestSessionCookie(userEmail, 'Prompt8 User');
+  const unconfExtra = await invokeApi({
+    action: 'createExtraPiecesCheckout',
+    method: 'POST',
+    headers: { cookie: userCookie },
+    body: { pack: 25 },
+  });
+  assert.equal(unconfExtra.statusCode, 400);
+  assert.equal(unconfExtra.data.code, 'EXTRA_PIECES_NOT_CONFIGURED');
+
+  // 6. Webhook duplicate payment guard: duplicate_refund_needed flagged for distinct txn_id on already-active same plan+period
+  process.env.PADDLE_WEBHOOK_SECRET = testWhSecret;
+  await seedTestStoreUser(dupEmail, {
+    email: dupEmail,
+    name: 'Dup Buyer',
+    plan: 'starter',
+    billing_period: 'monthly',
+    analyses_total: 30,
+    analyses_left: 30,
+    analyses_used: 0,
+    license_start: Date.now() - 10_000,
+    license_end: Date.now() + 29 * 86_400_000,
+    status: 'active',
+  });
+
+  const signWh = (raw: string) => {
+    const tSec = String(Math.floor(Date.now() / 1000));
+    const h1 = crypto.createHmac('sha256', testWhSecret).update(`${tSec}:${raw}`).digest('hex');
+    return `ts=${tSec};h1=${h1}`;
+  };
+
+  const dupTxnId = `txn_p8_dup_${ts}`;
+  const dupWhBody = JSON.stringify({
+    event_type: 'transaction.completed',
+    data: {
+      id: dupTxnId,
+      currency_code: 'USD',
+      customer: { email: dupEmail },
+      items: [{ price: { id: 'pri_01kn80z425420k9f77w4sq67w4', name: 'AQARI STARTER' }, quantity: 1 }],
+      details: { totals: { total: '7900' } },
+      custom_data: { email: dupEmail, login_email: dupEmail, plan: 'starter', billing_period: 'monthly' },
+    },
+  });
+
+  const dupWhRes = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': signWh(dupWhBody) },
+    body: dupWhBody,
+  });
+  assert.equal(dupWhRes.statusCode, 200);
+  assert.equal(dupWhRes.data.duplicateRefundNeeded, true);
+
+  // Exact same txn_id replayed -> ignored
+  const replayWhRes = await invokeApi({
+    action: 'paddle-webhook',
+    method: 'POST',
+    headers: { 'paddle-signature': signWh(dupWhBody) },
+    body: dupWhBody,
+  });
+  assert.equal(replayWhRes.statusCode, 200);
+  assert.equal(replayWhRes.data.duplicate, true);
+
+  // Admin getpayments surfaces Duplicate - Refund needed label
+  const adminPayments = await invokeAdminApi({
+    action: 'getpayments',
+    method: 'GET',
+    headers: { authorization: `Bearer ${testAdminToken}` },
+  });
+  assert.equal(adminPayments.statusCode, 200);
+  const flaggedPayment = (adminPayments.data.payments || []).find(
+    (p: any) => p.transaction_id === dupTxnId
+  );
+  assert.ok(flaggedPayment, 'Duplicate payment must be recorded for audit');
+  assert.equal(flaggedPayment.status, 'duplicate_refund_needed');
+  assert.equal(flaggedPayment.refundNeeded, true);
+  assert.equal(flaggedPayment.label, 'Duplicate - Refund needed');
+
+  // 7. Source assertions for frontend Prompt 8 guarantees
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  const authSrc = fs.readFileSync(path.resolve('src/components/AuthModal.tsx'), 'utf8');
+  const oauthSrc = fs.readFileSync(path.resolve('src/utils/oauthConfig.ts'), 'utf8');
+  const pricingSrc = fs.readFileSync(path.resolve('src/components/PricingSection.tsx'), 'utf8');
+  const portfolioSrc = fs.readFileSync(path.resolve('src/components/PortfolioSummary.tsx'), 'utf8');
+  const navSrc = fs.readFileSync(path.resolve('src/components/Navbar.tsx'), 'utf8');
+  const tdSrc = fs.readFileSync(path.resolve('src/components/TerminalDashboard.tsx'), 'utf8');
+
+  assert.ok(oauthSrc.includes('https://aqari-ai-rho.vercel.app'));
+  assert.ok(oauthSrc.includes('https://*.vercel.app'));
+  assert.ok(oauthSrc.includes('http://localhost:5173'));
+  assert.ok(oauthSrc.includes('Google login unavailable, please use Email login.'));
+
+  assert.ok(authSrc.includes('Continue with Email Link'));
+  assert.ok(authSrc.includes('Continue with Email + Admin Code'));
+  assert.equal(authSrc.includes('localStorage.setItem'), false, 'AuthModal must not store OAuth client ID in localStorage');
+
+  assert.ok(pricingSrc.includes('Extra Pieces coming soon - Contact Support'));
+  assert.ok(pricingSrc.includes('{extraPiecesBalance} Pieces'));
+  assert.equal(pricingSrc.includes('+{extraPiecesBalance}'), false);
+
+  assert.equal(portfolioSrc.split('benchmarkLabel').length - 1, 2, 'PortfolioSummary should use single benchmarkLabel citation (1 prop/var + 1 render)');
+  assert.ok(tdSrc.includes('AQARI Support'));
+  assert.ok(appSrc.includes('AQARI Support'));
+  assert.ok(navSrc.includes('Toggle language'));
+  assert.ok(appSrc.includes("matchMedia?.('(display-mode: standalone)')"));
+  assert.ok(appSrc.includes('pwaSplashOverlay'));
+});
+
+test('AI Benchmark Updater Queue, Single-Source 10 Cities, Search Any City, Freshness Tiers, Sensitivity Buffer & 7d In-App News', async (t) => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { PRICING_CONFIG } = await import('../lib/plans');
+  const {
+    BENCHMARKS,
+    BENCHMARK_SOURCE_DATE,
+    computeBenchmarkFreshness,
+    computeSensitivityBuffer,
+  } = await import('../lib/marketBenchmarks');
+  const {
+    BENCHMARK_UNAVAILABLE_MESSAGE,
+    clearSearchedCityMemoryCache,
+    runAiBenchmarkResearch,
+    searchAnyCityBenchmark,
+    setBenchmarkAiTestOverride,
+    setCitySearchAiTestOverride,
+  } = await import('../lib/benchmarkUpdater');
+  const { getDeterministicMarketData } = await import('../lib/marketData');
+  const { parseRssItemsXml } = await import('../lib/marketNews');
+  const { getLiveCityBenchmarksFromDb, saveAiResearchQueueToDb, saveLiveCityBenchmarkInDb } = await import('../lib/serverStore');
+
+  process.env.AQARI_ALLOW_AI_TEST_OVERRIDE = '1';
+
+  t.after(async () => {
+    setBenchmarkAiTestOverride(null);
+    setCitySearchAiTestOverride(null);
+    delete process.env.AQARI_ALLOW_AI_TEST_OVERRIDE;
+    clearSearchedCityMemoryCache();
+    await saveAiResearchQueueToDb([]);
+    const muscatBase = BENCHMARKS.find((b) => b.city === 'Muscat')!;
+    await saveLiveCityBenchmarkInDb('Muscat', {
+      pricePerSqmUSD: muscatBase.pricePerSqmUSD,
+      grossYield: muscatBase.grossYield,
+      avgRentYield: muscatBase.avgRentYield,
+      avgCapRate: muscatBase.avgCapRate,
+      lastUpdated: BENCHMARK_SOURCE_DATE,
+      sourceDate: BENCHMARK_SOURCE_DATE,
+    });
+  });
+
+  // 1. Regular pricing values in PRICING_CONFIG + zero stale '2026-04-01' date literals across codebase
+  assert.equal(PRICING_CONFIG.starter.regularPrice, 129);
+  assert.equal(PRICING_CONFIG.professional.regularPrice, 349);
+  assert.equal(PRICING_CONFIG.sovereign.regularPrice, 999);
+  assert.equal(PRICING_CONFIG.starter.yearly.regularPrice, 1290);
+  assert.equal(PRICING_CONFIG.professional.yearly.regularPrice, 3490);
+  assert.equal(PRICING_CONFIG.sovereign.yearly.regularPrice, 9990);
+
+  const checkZeroDateDirs = ['api/app.ts', 'lib/marketBenchmarks.ts', 'lib/marketData.ts', 'src/constants.ts', 'src/components/TerminalDashboard.tsx', 'src/components/AdminDashboard.tsx', 'src/components/PropertyGrid.tsx', 'src/components/DemoAnalysisView.tsx', 'src/components/InstitutionalPdfScreen.tsx', 'src/components/CrossBorderMatrix.tsx'];
+  for (const rel of checkZeroDateDirs) {
+    const content = fs.readFileSync(path.resolve(rel), 'utf8');
+    assert.equal(content.includes('2026-04-01'), false, `${rel} must not contain stale date 2026-04-01`);
+  }
+
+  // 2. Single-source 10 cities across BENCHMARKS and deterministic market data
+  const detMarket = getDeterministicMarketData();
+  assert.equal(BENCHMARKS.length, 10);
+  assert.equal(detMarket.cities.length, 10);
+  assert.deepEqual(
+    detMarket.cities.map((c) => c.city),
+    BENCHMARKS.map((b) => b.city)
+  );
+
+  // 3. Search Any Global City: verified city -> Verified; arbitrary city -> Estimated + cached
+  const verifiedSearch = await searchAnyCityBenchmark({ city: 'Muscat', country: 'Oman' });
+  assert.equal(verifiedSearch.success, true);
+  if (verifiedSearch.success) {
+    assert.equal(verifiedSearch.isVerified, true);
+    assert.equal(verifiedSearch.confidence, 'Verified');
+  }
+
+  clearSearchedCityMemoryCache();
+  let aiCallCount = 0;
+  setCitySearchAiTestOverride(async ({ city }) => {
+    aiCallCount += 1;
+    return {
+      city,
+      country: 'Japan',
+      currency: 'JPY',
+      pricePerSqmUSD: 9200,
+      grossYield: 4.1,
+      avgCapRate: 3.4,
+      transferTax: 4.0,
+      capitalGainsTax: '20.315% Long-term',
+      goldenVisa: 'None (Business Manager)',
+      rentalGrowthYoY: 3.8,
+      source: 'MLIT Japan / Real Estate Economic Institute',
+      confidencePct: 68,
+    };
+  });
+  const tokyoFirst = await searchAnyCityBenchmark({ city: 'Tokyo', country: 'Japan' });
+  assert.equal(tokyoFirst.success, true);
+  if (tokyoFirst.success) {
+    assert.equal(tokyoFirst.isVerified, false);
+    assert.equal(tokyoFirst.confidence, 'Estimated');
+    assert.match(tokyoFirst.label, /Estimated - Public Sources \+ AI/);
+  }
+  const tokyoCached = await searchAnyCityBenchmark({ city: 'Tokyo', country: 'Japan' });
+  assert.equal(tokyoCached.success, true);
+  if (tokyoCached.success && !tokyoCached.isVerified) {
+    assert.equal(tokyoCached.estimate.cached, true);
+  }
+  assert.equal(aiCallCount, 1, 'Second lookup for Tokyo should return cached 7d estimate without re-calling AI');
+
+  // 4. Freshness Badge Tiers: Green (<=7d), Amber (8-30d), Red (>30d blocks Buy)
+  const fixedNow = Date.parse('2026-12-07T12:00:00Z');
+  const freshGreen = computeBenchmarkFreshness('2026-12-05', fixedNow);
+  assert.equal(freshGreen.color, 'green');
+  assert.equal(freshGreen.tier, 'fresh');
+  assert.equal(freshGreen.blockBuy, false);
+
+  const freshAmber = computeBenchmarkFreshness('2026-11-20', fixedNow);
+  assert.equal(freshAmber.color, 'amber');
+  assert.equal(freshAmber.tier, 'verify');
+  assert.equal(freshAmber.blockBuy, false);
+  assert.match(freshAmber.badgeLabel, /days old - verify rents locally/);
+
+  const freshRed = computeBenchmarkFreshness('2026-10-01', fixedNow);
+  assert.equal(freshRed.color, 'red');
+  assert.equal(freshRed.tier, 'stale');
+  assert.equal(freshRed.blockBuy, true);
+  assert.match(freshRed.badgeLabel, /Stale - Do not rely, verify with local agent/);
+
+  // 5. Sensitivity Buffer (+/- 10% Price, +/- 1% Yield, +/- 0.5% Cap Rate): robust hold vs MARGINAL flip
+  const strongBuffer = computeSensitivityBuffer({
+    priceUSD: 400_000,
+    rentUSD: 4_500,
+    downPaymentPct: 40,
+    interestRatePct: 5.0,
+    operatingExpensePct: 15,
+  });
+  assert.equal(strongBuffer.decisionHolds, true);
+  assert.equal(strongBuffer.verdictLabel, 'Decision holds even if price moves 10%');
+  assert.equal(strongBuffer.priceRange.minus10USD, 360_000);
+  assert.equal(strongBuffer.priceRange.plus10USD, 440_000);
+
+  const marginalBuffer = computeSensitivityBuffer({
+    priceUSD: 500_000,
+    rentUSD: 2_550,
+    downPaymentPct: 30,
+    interestRatePct: 5.5,
+    operatingExpensePct: 15,
+  });
+  assert.equal(marginalBuffer.isMarginal, true);
+  assert.equal(marginalBuffer.verdictLabel, 'MARGINAL - High sensitivity, verify');
+
+  // 6. AI Benchmark Updater Queue + Review Workflow (Never auto-publishes, Needs Review on null/URL, Suspicious >30%, Urgent Law Alert, Unavailable fallback)
+  process.env.AQARI_ADMIN_CODE = process.env.AQARI_ADMIN_CODE || 'test_admin_code_2026';
+  const adminToken = process.env.ADMIN_TOKEN || 'test_admin_token_71';
+  process.env.ADMIN_TOKEN = adminToken;
+
+  const unavailableOut = await runAiBenchmarkResearch({ force: true, disableAi: true });
+  assert.equal(unavailableOut.unavailable, true);
+  assert.equal(unavailableOut.message, BENCHMARK_UNAVAILABLE_MESSAGE);
+
+  setBenchmarkAiTestOverride(async () => [
+    // Valid verified slight bump -> Pending Review -> Eligible for Approve All Verified
+    {
+      city: 'Muscat',
+      pricePerSqmUSD: 1690,
+      grossYield: 8.5,
+      avgCapRate: 7.5,
+      transferTax: 3.0,
+      capitalGainsTax: '0% (Tax-Free)',
+      goldenVisa: '$650K',
+      source: 'Oman MoHUP Q4 Report',
+      sourceUrl: 'https://www.mohup.gov.om/report-2026',
+    },
+    // Null fields + missing URL -> Needs Review + blocked from Approve All
+    {
+      city: 'Dubai',
+      pricePerSqmUSD: null,
+      grossYield: 8.9,
+      transferTax: 4.0,
+      capitalGainsTax: '0% (Tax-Free)',
+      goldenVisa: '$545K',
+      source: 'DLD Bulletin',
+      sourceUrl: '',
+    },
+    // >30% Suspicious shift + Tax law change -> Urgent Law Change + blocked from Approve All
+    {
+      city: 'London',
+      pricePerSqmUSD: 22000,
+      grossYield: 4.5,
+      transferTax: 10.0,
+      capitalGainsTax: '24% Non-Resident',
+      goldenVisa: 'None',
+      source: 'UK HMRC Budget Update',
+      sourceUrl: 'https://www.gov.uk/stamp-duty-land-tax',
+      lawChangeDetected: true,
+      lawChangeSummary: 'UK SDLT surcharge adjusted in Autumn Statement',
+    },
+  ]);
+
+  const aiRun = await invokeApi({
+    action: 'refreshBenchmarksAI',
+    method: 'POST',
+    headers: { 'x-admin-token': adminToken },
+    body: { force: true },
+  });
+  assert.equal(aiRun.statusCode, 200);
+  assert.equal(aiRun.data.unavailable, false);
+  assert.equal(aiRun.data.queue.length, 3);
+  assert.equal(aiRun.data.urgentLawAlerts.length, 1);
+
+  const dubaiQueue = aiRun.data.queue.find((q: any) => q.city === 'Dubai');
+  assert.equal(dubaiQueue.hasNullFields, true);
+  assert.equal(dubaiQueue.missingSourceUrl, true);
+  assert.equal(dubaiQueue.status, 'Needs Review');
+
+  const londonQueue = aiRun.data.queue.find((q: any) => q.city === 'London');
+  assert.equal(londonQueue.suspiciousChange, true);
+  assert.equal(londonQueue.lawChangeUrgent, true);
+
+  // Confirm live Muscat price did NOT change automatically before Admin approval
+  const preApproveLive = await getLiveCityBenchmarksFromDb();
+  assert.equal(preApproveLive.find((b) => b.city === 'Muscat')?.pricePerSqmUSD, 1612);
+
+  // Approve All Verified approves ONLY Muscat, skipping Dubai (null/URL) & London (>30%)
+  const approveAllRes = await invokeApi({
+    action: 'adminReviewAiBenchmark',
+    method: 'POST',
+    headers: { 'x-admin-token': adminToken },
+    body: { decision: 'approveAllVerified' },
+  });
+  assert.equal(approveAllRes.statusCode, 200);
+  assert.deepEqual(approveAllRes.data.approvedCities, ['Muscat']);
+  assert.equal(approveAllRes.data.skippedCities.includes('Dubai'), true);
+  assert.equal(approveAllRes.data.skippedCities.includes('London'), true);
+
+  const postApproveLive = await getLiveCityBenchmarksFromDb();
+  assert.equal(postApproveLive.find((b) => b.city === 'Muscat')?.pricePerSqmUSD, 1690);
+
+  // 7. News 7-day filter + summary + city tag & Frontend In-App Reader / Simulator / Admin / Terms checks
+  const recentPub = new Date(Date.now() - 2 * 86_400_000).toUTCString();
+  const oldPub = new Date(Date.now() - 12 * 86_400_000).toUTCString();
+  const sampleRss = `<rss><channel>
+    <item>
+      <title>Muscat Freehold Zones Expand Residential Supply - Zawya</title>
+      <link>https://example.com/muscat-news</link>
+      <pubDate>${recentPub}</pubDate>
+      <description>&lt;p&gt;New coastal ITC development adds rental inventory in Muscat.&lt;/p&gt;</description>
+      <source>Zawya</source>
+    </item>
+    <item>
+      <title>Old 12-Day-Ago Dubai Property Story</title>
+      <link>https://example.com/old-dubai</link>
+      <pubDate>${oldPub}</pubDate>
+      <description>Outdated news item that must be purged.</description>
+    </item>
+  </channel></rss>`;
+  const parsedNews = parseRssItemsXml(sampleRss, 'Gulf Real Estate', 'Real Estate', 12, Date.now());
+  assert.equal(parsedNews.length, 1, 'News older than 7 days must be filtered out');
+  assert.equal(parsedNews[0].city, 'Muscat');
+  assert.match(parsedNews[0].summary, /New coastal ITC development adds rental inventory in Muscat/);
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  const legalSrc = fs.readFileSync(path.resolve('src/components/LegalPages.tsx'), 'utf8');
+  const simSrc = fs.readFileSync(path.resolve('src/components/YieldSimulator.tsx'), 'utf8');
+  const adminSrc = fs.readFileSync(path.resolve('src/components/AdminDashboard.tsx'), 'utf8');
+
+  assert.ok(appSrc.includes('selectedNewsArticle') && appSrc.includes('External Source'));
+  assert.ok(legalSrc.includes('Analysis is screening based on benchmarks dated {BENCHMARK_SOURCE_DATE}, not a guarantee.'));
+  assert.ok(simSrc.includes('Sensitivity Buffer') && simSrc.includes('computeBenchmarkFreshness'));
+  assert.ok(adminSrc.includes('Run AI Research') && adminSrc.includes('Approve All Verified') && adminSrc.includes('AI Benchmark Research Queue'));
+});
+
 

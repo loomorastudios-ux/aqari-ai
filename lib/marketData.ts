@@ -1,5 +1,11 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-import { getRedisClient, isRedisConfigured } from './serverStore.js';
+import { getLiveCityBenchmarksFromDb, getRedisClient, isRedisConfigured } from './serverStore.js';
+import {
+  BENCHMARKS,
+  BENCHMARK_SOURCE_DATE,
+  BENCHMARK_SOURCE_NAME,
+  type CityBenchmarkRecord,
+} from './marketBenchmarks.js';
 
 export interface LiveMarketCity {
   city: string;
@@ -10,13 +16,20 @@ export interface LiveMarketCity {
   timezone: string;
   price_per_m2: number;
   gross_yield: number;
+  avg_cap_rate: number;
   transfer_tax: number;
   capital_gains_tax: string;
   golden_visa_tier: string;
+  golden_visa_usd: number | null;
+  foreign_ownership: string;
   rental_yoy: number;
   inflation_pct: number | null;
   benchmark_label: string;
   source: string;
+  source_url: string;
+  updated_date: string;
+  confidence: 'Verified' | 'Estimated';
+  data_type: 'Actual' | 'Estimated' | 'Demo';
   last_updated: number;
 }
 
@@ -89,163 +102,17 @@ const memoryCityMarketCache = new Map<string, { expiresAt: number; value: Market
 const TRACKED_MACRO_CITY_MAP: Record<
   string,
   { city: string; country: string; countryIso3: string; currencyCode: string }
-> = {
-  muscat: { city: 'Muscat', country: 'Oman', countryIso3: 'OMN', currencyCode: 'OMR' },
-  dubai: { city: 'Dubai', country: 'UAE', countryIso3: 'ARE', currencyCode: 'AED' },
-  riyadh: { city: 'Riyadh', country: 'Saudi Arabia', countryIso3: 'SAU', currencyCode: 'SAR' },
-  miami: { city: 'Miami', country: 'United States', countryIso3: 'USA', currencyCode: 'USD' },
-  london: { city: 'London', country: 'United Kingdom', countryIso3: 'GBR', currencyCode: 'GBP' },
-  'new york': { city: 'New York', country: 'United States', countryIso3: 'USA', currencyCode: 'USD' },
-  singapore: { city: 'Singapore', country: 'Singapore', countryIso3: 'SGP', currencyCode: 'SGD' },
-};
-
-// Static reference schedules used only as [Estimated] baseline UI comparison rows (NOT live property feeds)
-const OFFICIAL_CITIES = [
-  {
-    city: 'Muscat',
-    country: 'Oman',
-    countryIso3: 'OMN',
-    flag: '🇴🇲',
-    code: 'MCT',
-    timezone: 'Asia/Muscat',
-    price_per_m2: 1612,
-    gross_yield: 8.4,
-    transfer_tax: 3.0,
-    capital_gains_tax: '0% (Tax-Free)',
-    golden_visa_tier: '$650K',
-    rental_yoy: 7.2,
-    benchmark_label: 'Cap Rate 7.4% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'Dubai',
-    country: 'UAE',
-    countryIso3: 'ARE',
-    flag: '🇦🇪',
-    code: 'DXB',
-    timezone: 'Asia/Dubai',
-    price_per_m2: 4120,
-    gross_yield: 8.8,
-    transfer_tax: 4.0,
-    capital_gains_tax: '0% (Tax-Free)',
-    golden_visa_tier: '$545K',
-    rental_yoy: 11.5,
-    benchmark_label: 'Cap Rate 7.1% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'Abu Dhabi',
-    country: 'UAE',
-    countryIso3: 'ARE',
-    flag: '🇦🇪',
-    code: 'AUH',
-    timezone: 'Asia/Dubai',
-    price_per_m2: 3450,
-    gross_yield: 7.6,
-    transfer_tax: 2.0,
-    capital_gains_tax: '0% (Tax-Free)',
-    golden_visa_tier: '$545K',
-    rental_yoy: 8.1,
-    benchmark_label: 'Cap Rate 6.5% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'Riyadh',
-    country: 'Saudi Arabia',
-    countryIso3: 'SAU',
-    flag: '🇸🇦',
-    code: 'RUH',
-    timezone: 'Asia/Riyadh',
-    price_per_m2: 2250,
-    gross_yield: 8.8,
-    transfer_tax: 5.0,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: '$1.06M',
-    rental_yoy: 14.8,
-    benchmark_label: 'Cap Rate 7.5% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'Jeddah',
-    country: 'Saudi Arabia',
-    countryIso3: 'SAU',
-    flag: '🇸🇦',
-    code: 'JED',
-    timezone: 'Asia/Riyadh',
-    price_per_m2: 1920,
-    gross_yield: 8.1,
-    transfer_tax: 5.0,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: '$1.06M',
-    rental_yoy: 9.2,
-    benchmark_label: 'Cap Rate 6.9% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'Doha',
-    country: 'Qatar',
-    countryIso3: 'QAT',
-    flag: '🇶🇦',
-    code: 'DOH',
-    timezone: 'Asia/Qatar',
-    price_per_m2: 3680,
-    gross_yield: 7.2,
-    transfer_tax: 0.25,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: '$1M',
-    rental_yoy: 5.4,
-    benchmark_label: 'Cap Rate 6.2% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'Kuwait City',
-    country: 'Kuwait',
-    countryIso3: 'KWT',
-    flag: '🇰🇼',
-    code: 'KWI',
-    timezone: 'Asia/Kuwait',
-    price_per_m2: 3150,
-    gross_yield: 6.8,
-    transfer_tax: 0.0,
-    capital_gains_tax: '0% for Individuals',
-    golden_visa_tier: 'GCC Citizens / Approved',
-    rental_yoy: 4.1,
-    benchmark_label: 'Cap Rate 5.9% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'London',
-    country: 'United Kingdom',
-    countryIso3: 'GBR',
-    flag: '🇬🇧',
-    code: 'LON',
-    timezone: 'Europe/London',
-    price_per_m2: 14200,
-    gross_yield: 4.8,
-    transfer_tax: 7.5,
-    capital_gains_tax: '18%-28% Non-Resident',
-    golden_visa_tier: 'None',
-    rental_yoy: 5.8,
-    benchmark_label: 'Cap Rate 4.1% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-  {
-    city: 'New York',
-    country: 'United States',
-    countryIso3: 'USA',
-    flag: '🇺🇸',
-    code: 'NYC',
-    timezone: 'America/New_York',
-    price_per_m2: 16800,
-    gross_yield: 4.6,
-    transfer_tax: 2.0,
-    capital_gains_tax: '20% Fed + NY State',
-    golden_visa_tier: '$800K',
-    rental_yoy: 4.9,
-    benchmark_label: 'Cap Rate 4.2% (Benchmark - Nov 2026)',
-    source: 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-  },
-];
+> = Object.fromEntries(
+  BENCHMARKS.map((b) => [
+    b.city.toLowerCase(),
+    {
+      city: b.city,
+      country: b.country,
+      countryIso3: b.countryIso3,
+      currencyCode: b.currency,
+    },
+  ])
+);
 
 async function fetchWorldBankInflation(): Promise<Record<string, { value: number; year: string }>> {
   const result: Record<string, { value: number; year: string }> = {};
@@ -483,23 +350,33 @@ function buildResponse(params: {
   dgs2: number;
   fxRates: Record<string, number>;
   stale: boolean;
+  benchmarks?: CityBenchmarkRecord[];
 }): LiveMarketResponse {
-  const cities: LiveMarketCity[] = OFFICIAL_CITIES.map((c) => ({
-    city: c.city,
-    country: c.country,
-    countryIso3: c.countryIso3,
-    flag: c.flag,
-    code: c.code,
-    timezone: c.timezone,
-    price_per_m2: c.price_per_m2,
-    gross_yield: c.gross_yield,
-    transfer_tax: c.transfer_tax,
-    capital_gains_tax: c.capital_gains_tax,
-    golden_visa_tier: c.golden_visa_tier,
-    rental_yoy: c.rental_yoy,
-    inflation_pct: params.inflation[c.countryIso3]?.value ?? null,
-    benchmark_label: c.benchmark_label,
-    source: c.source,
+  const sourceBenchmarks =
+    Array.isArray(params.benchmarks) && params.benchmarks.length > 0 ? params.benchmarks : BENCHMARKS;
+  const cities: LiveMarketCity[] = sourceBenchmarks.map((b) => ({
+    city: b.city,
+    country: b.country,
+    countryIso3: b.countryIso3,
+    flag: b.flag,
+    code: b.code,
+    timezone: b.timezone,
+    price_per_m2: b.pricePerSqmUSD,
+    gross_yield: b.grossYield,
+    avg_cap_rate: b.avgCapRate,
+    transfer_tax: b.transferTax,
+    capital_gains_tax: b.capitalGainsTax,
+    golden_visa_tier: b.goldenVisa,
+    golden_visa_usd: b.goldenVisaUSD,
+    foreign_ownership: b.foreignOwnership,
+    rental_yoy: b.rentalGrowthYoY,
+    inflation_pct: params.inflation[b.countryIso3]?.value ?? null,
+    benchmark_label: `Cap Rate ${b.avgCapRate}% (Benchmark - ${b.lastUpdated})`,
+    source: b.source,
+    source_url: b.sourceUrl,
+    updated_date: b.lastUpdated,
+    confidence: b.confidence,
+    data_type: b.confidence === 'Verified' ? 'Actual' : 'Estimated',
     last_updated: params.now,
   }));
 
@@ -539,11 +416,16 @@ function buildResponse(params: {
       us_10y_yield: params.dgs10,
       dubai_dld_index: computedDubaiIndex,
       dubai_dld_formula: `(Dubai $/m² ${dubaiPriceSqm} / 25) + YoY ${dubaiRentYoy}%`,
-      dubai_dld_source: dubaiCity?.source || 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
+      dubai_dld_source: dubaiCity?.source || BENCHMARK_SOURCE_NAME,
       muscat_spread_formula: `(Muscat Yield ${muscatYield}% - FRED US10Y ${params.dgs10}%) × 100`,
-      muscat_spread_source: `FRED (DGS10) + ${muscatCity?.source || 'Nov 2026 Benchmark'}`,
+      muscat_spread_source: `FRED (DGS10) + ${muscatCity?.source || BENCHMARK_SOURCE_DATE}`,
     },
-    sources: ['World Bank (Live Macro)', 'FRED (Live Rates)', 'ExchangeRate-API (Live FX)', 'City Benchmarks: Nov 2026 Reports [Estimated]'],
+    sources: [
+      'World Bank (Live Macro)',
+      'FRED (Live Rates)',
+      'ExchangeRate-API (Live FX)',
+      `City Benchmarks: Verified Reports (${BENCHMARK_SOURCE_DATE})`,
+    ],
     last_updated: params.now,
     last_synced_iso: iso,
     last_synced_display: display,
@@ -552,8 +434,11 @@ function buildResponse(params: {
   };
 }
 
-export function getDeterministicMarketData(now = Date.now()): LiveMarketResponse {
-  if (cachedMarketResponse) {
+export function getDeterministicMarketData(
+  now = Date.now(),
+  benchmarks?: CityBenchmarkRecord[]
+): LiveMarketResponse {
+  if (cachedMarketResponse && !benchmarks) {
     return cachedMarketResponse;
   }
   return buildResponse({
@@ -562,6 +447,7 @@ export function getDeterministicMarketData(now = Date.now()): LiveMarketResponse
       OMN: { value: 1.1, year: '2025' },
       ARE: { value: 2.0, year: '2025' },
       SAU: { value: 1.8, year: '2025' },
+      QAT: { value: 1.4, year: '2025' },
       USA: { value: 2.8, year: '2025' },
       GBR: { value: 2.5, year: '2025' },
       SGP: { value: 2.3, year: '2025' },
@@ -573,17 +459,31 @@ export function getDeterministicMarketData(now = Date.now()): LiveMarketResponse
       OMR: 0.385,
       AED: 3.6725,
       SAR: 3.75,
+      QAR: 3.64,
       GBP: 0.79,
       SGD: 1.34,
     },
     stale: true,
+    benchmarks,
   });
 }
 
 export async function getLiveMarketDataWithCache(forceRefresh = false): Promise<LiveMarketResponse> {
   const now = Date.now();
+  const liveBenchmarks = await getLiveCityBenchmarksFromDb().catch(() => BENCHMARKS);
   if (!forceRefresh && cachedMarketResponse && now - cachedAt < CACHE_TTL_MS) {
-    return cachedMarketResponse;
+    return {
+      ...cachedMarketResponse,
+      cities: buildResponse({
+        now: cachedMarketResponse.last_updated || now,
+        inflation: cachedMarketResponse.macro.inflation_by_country,
+        dgs10: cachedMarketResponse.macro.us_10y_yield,
+        dgs2: cachedMarketResponse.macro.us_2y_yield,
+        fxRates: cachedMarketResponse.macro.fx_rates,
+        stale: cachedMarketResponse.stale,
+        benchmarks: liveBenchmarks,
+      }).cities,
+    };
   }
 
   const redisGlobalKey = 'aqari:market_cache:v1:global_live_response';
@@ -593,8 +493,17 @@ export async function getLiveMarketDataWithCache(forceRefresh = false): Promise<
       const raw = await redis.get<string>(redisGlobalKey);
       if (raw) {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && Array.isArray(parsed.cities) && parsed.cities.length > 0) {
-          cachedMarketResponse = parsed as LiveMarketResponse;
+        if (parsed && Array.isArray(parsed.cities) && parsed.cities.length > 0 && parsed.macro) {
+          const rebuilt = buildResponse({
+            now: Number(parsed.last_updated || now),
+            inflation: parsed.macro.inflation_by_country || {},
+            dgs10: Number(parsed.macro.us_10y_yield || 4.28),
+            dgs2: Number(parsed.macro.us_2y_yield || 4.12),
+            fxRates: parsed.macro.fx_rates || { USD: 1, OMR: 0.385, AED: 3.6725, GBP: 0.79 },
+            stale: Boolean(parsed.stale),
+            benchmarks: liveBenchmarks,
+          });
+          cachedMarketResponse = rebuilt;
           cachedAt = Number(parsed.last_updated || now);
           return cachedMarketResponse;
         }
@@ -617,13 +526,18 @@ export async function getLiveMarketDataWithCache(forceRefresh = false): Promise<
     (fxRes.status === 'fulfilled' && fxRes.value !== null);
 
   if (!anySuccess && cachedMarketResponse) {
-    return {
-      ...cachedMarketResponse,
+    return buildResponse({
+      now: cachedMarketResponse.last_updated || now,
+      inflation: cachedMarketResponse.macro.inflation_by_country,
+      dgs10: cachedMarketResponse.macro.us_10y_yield,
+      dgs2: cachedMarketResponse.macro.us_2y_yield,
+      fxRates: cachedMarketResponse.macro.fx_rates,
       stale: true,
-    };
+      benchmarks: liveBenchmarks,
+    });
   }
 
-  const fallback = getDeterministicMarketData(now);
+  const fallback = getDeterministicMarketData(now, liveBenchmarks);
   const inflation =
     wbRes.status === 'fulfilled' && Object.keys(wbRes.value).length > 0
       ? { ...fallback.macro.inflation_by_country, ...wbRes.value }
@@ -651,6 +565,7 @@ export async function getLiveMarketDataWithCache(forceRefresh = false): Promise<
     dgs2,
     fxRates,
     stale: !anySuccess,
+    benchmarks: liveBenchmarks,
   });
 
   cachedMarketResponse = built;

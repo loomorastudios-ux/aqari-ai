@@ -17,10 +17,14 @@ import {
   getBillingPlanTerms,
 } from './plans.js';
 import {
+  BENCHMARKS,
+  BENCHMARK_SOURCE_DATE,
+  CityBenchmarkRecord,
   MarketBenchmarkRecord,
   CURATED_MARKET_BENCHMARKS,
   mergeMarketBenchmarks,
   benchmarkRecordKey,
+  normalizeBenchmarkText,
 } from './marketBenchmarks.js';
 
 export class StorageUnavailableError extends Error {
@@ -197,6 +201,8 @@ export interface ServerSessionRecord {
   name?: string;
   picture?: string;
   verifiedViaGoogle: boolean;
+  isAdminSession?: boolean;
+  authMethod?: 'google' | 'email_link' | 'admin_code' | 'admin_token';
   createdAt: number;
   expiresAt: number;
 }
@@ -269,7 +275,8 @@ export interface UsedOrderRecord {
   analyses: number;
   amount: number;
   currency?: string;
-  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled';
+  status?: 'completed' | 'refunded' | 'chargeback' | 'canceled' | 'duplicate_refund_needed';
+  note?: string;
   refunded_at?: number;
   refund_reason?: string;
   timestamp?: string;
@@ -3003,3 +3010,349 @@ export async function computeServerLicenseStatusFromDb(
     savedLimitOverride: dynamicPlan?.savedLimit === null ? Infinity : dynamicPlan?.savedLimit,
   });
 }
+
+const APP_SETTINGS_KEY = 'aqari:app_settings:v1';
+
+export interface AppSettingsRecord {
+  maintenance: boolean;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export async function getAppSettingsFromDb(): Promise<AppSettingsRecord> {
+  try {
+    return await withRedis(async (redis) => {
+      const raw = await redis.get<string>(APP_SETTINGS_KEY);
+      const parsed = safeParseJson<Partial<AppSettingsRecord>>(raw);
+      return {
+        maintenance: Boolean(parsed?.maintenance),
+        updatedAt: Number(parsed?.updatedAt || 0),
+        ...(parsed?.updatedBy ? { updatedBy: String(parsed.updatedBy) } : {}),
+      };
+    });
+  } catch {
+    return { maintenance: false, updatedAt: 0 };
+  }
+}
+
+export async function saveAppSettingsToDb(
+  patch: Partial<AppSettingsRecord>
+): Promise<AppSettingsRecord> {
+  const current: AppSettingsRecord = await getAppSettingsFromDb().catch(
+    (): AppSettingsRecord => ({ maintenance: false, updatedAt: 0 })
+  );
+  const next: AppSettingsRecord = {
+    maintenance: patch.maintenance !== undefined ? Boolean(patch.maintenance) : Boolean(current.maintenance),
+    updatedAt: Date.now(),
+    ...(patch.updatedBy
+      ? { updatedBy: String(patch.updatedBy) }
+      : current.updatedBy
+      ? { updatedBy: current.updatedBy }
+      : {}),
+  };
+  await withRedis(async (redis) => {
+    await redis.set(APP_SETTINGS_KEY, JSON.stringify(next));
+  });
+  return next;
+}
+
+export async function isRateLimitExceeded(
+  rawKey: string,
+  limit: number
+): Promise<{ locked: boolean; count: number }> {
+  const key = String(rawKey || 'anonymous').trim().slice(0, 180);
+  const safeLimit = Math.max(1, Math.floor(limit));
+  try {
+    const raw = await withRedis(async (redis) => redis.get<string>(`aqari:rl:${key}`));
+    const count = Number(raw || 0);
+    return {
+      locked: Number.isFinite(count) && count >= safeLimit,
+      count: Number.isFinite(count) ? count : 0,
+    };
+  } catch {
+    return { locked: false, count: 0 };
+  }
+}
+
+export async function clearRateLimitKey(rawKey: string): Promise<void> {
+  const key = String(rawKey || 'anonymous').trim().slice(0, 180);
+  try {
+    await withRedis(async (redis) => {
+      await redis.del(`aqari:rl:${key}`);
+    });
+  } catch {}
+}
+
+export async function claimOneTimeNonce(nonce: string, ttlSec = 900): Promise<boolean> {
+  const clean = String(nonce || '').trim();
+  if (!clean) return false;
+  return withRedis(async (redis) => {
+    const res = await redis.set(`aqari:used_nonce:${clean}`, '1', {
+      nx: true,
+      ex: Math.max(60, Math.floor(ttlSec)),
+    });
+    return res === 'OK';
+  });
+}
+
+// =========================================================================
+// 14. SINGLE-SOURCE LIVE CITY BENCHMARKS, AI RESEARCH QUEUE & 7D CITY SEARCH CACHE
+// =========================================================================
+
+const LIVE_CITY_BENCHMARKS_KEY = 'aqari:benchmarks:live:v1';
+const AI_RESEARCH_QUEUE_KEY = 'aqari:benchmarks:ai_queue:v1';
+const AI_RESEARCH_META_KEY = 'aqari:benchmarks:last_research:v1';
+
+export interface AiResearchQueueItem {
+  id: string;
+  city: string;
+  country: string;
+  countryCode: string;
+  oldValues: {
+    pricePerSqmUSD: number;
+    grossYield: number;
+    avgCapRate: number;
+    transferTax: number;
+    capitalGainsTax: string;
+    goldenVisa: string;
+    source: string;
+    sourceUrl: string;
+    lastUpdated: string;
+  };
+  newValues: {
+    pricePerSqmUSD: number | null;
+    grossYield: number | null;
+    avgCapRate: number | null;
+    transferTax: number | null;
+    capitalGainsTax: string | null;
+    goldenVisa: string | null;
+    source: string | null;
+    sourceUrl: string | null;
+    sourceDate: string | null;
+  };
+  hasNullFields: boolean;
+  missingSourceUrl: boolean;
+  suspiciousChange: boolean;
+  maxChangePct: number;
+  flaggedChanges: string[];
+  lawChangeUrgent: boolean;
+  lawChangeSummary?: string | null;
+  status: 'Pending Review' | 'Needs Review';
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
+export interface AiResearchMetaRecord {
+  lastAttemptAt: number;
+  lastSuccessAt: number;
+  lastLawCheckAt: number;
+  unavailable: boolean;
+  statusMessage: string;
+}
+
+export interface SearchedCityEstimateRecord {
+  city: string;
+  country: string;
+  currency: string;
+  pricePerSqmUSD: number;
+  grossYield: number;
+  avgCapRate: number;
+  transferTax: number;
+  capitalGainsTax: string;
+  goldenVisa: string;
+  rentalGrowthYoY: number;
+  source: string;
+  lastUpdated: string;
+  updatedAt: number;
+  confidence: 'Estimated';
+  confidencePct: number;
+  label: string;
+  cached?: boolean;
+}
+
+export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord[]> {
+  let overrides: Record<string, Partial<CityBenchmarkRecord>> = {};
+  try {
+    overrides = await withRedis(async (redis) => {
+      const raw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
+      const parsed = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    });
+  } catch {
+    overrides = {};
+  }
+
+  return BENCHMARKS.map((base) => {
+    const ov = overrides[normalizeBenchmarkText(base.city)];
+    if (!ov || typeof ov !== 'object') return { ...base };
+    return {
+      ...base,
+      ...ov,
+      city: base.city,
+      country: base.country,
+      countryCode: base.countryCode,
+      countryIso3: base.countryIso3,
+      avgRentYield:
+        typeof ov.grossYield === 'number' && Number.isFinite(ov.grossYield)
+          ? ov.grossYield
+          : typeof ov.avgRentYield === 'number' && Number.isFinite(ov.avgRentYield)
+          ? ov.avgRentYield
+          : base.avgRentYield,
+      grossYield:
+        typeof ov.grossYield === 'number' && Number.isFinite(ov.grossYield)
+          ? ov.grossYield
+          : base.grossYield,
+      sourceName: ov.source || ov.sourceName || base.sourceName,
+      source: ov.source || ov.sourceName || base.source,
+      sourceDate: ov.lastUpdated || ov.sourceDate || base.sourceDate,
+      lastUpdated: ov.lastUpdated || base.lastUpdated,
+      confidence: ov.confidence === 'Estimated' ? 'Estimated' : 'Verified',
+      status:
+        ov.status === 'Pending Review' || ov.status === 'Needs Review'
+          ? ov.status
+          : 'Live',
+    };
+  });
+}
+
+export async function saveLiveCityBenchmarkInDb(
+  cityName: string,
+  patch: Partial<CityBenchmarkRecord>
+): Promise<{ updated: CityBenchmarkRecord; benchmarks: CityBenchmarkRecord[] }> {
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const key = normalizeBenchmarkText(cityName);
+  let overrides: Record<string, Partial<CityBenchmarkRecord>> = {};
+  try {
+    overrides = await withRedis(async (redis) => {
+      const raw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
+      const parsed = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    });
+  } catch {
+    overrides = {};
+  }
+
+  const base = BENCHMARKS.find((b) => normalizeBenchmarkText(b.city) === key);
+  if (!base) {
+    throw new Error(`Unknown verified city benchmark: ${cityName}`);
+  }
+  const prev = overrides[key] || {};
+  const nextDate =
+    typeof patch.lastUpdated === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.lastUpdated.trim())
+      ? patch.lastUpdated.trim()
+      : todayISO;
+
+  const mergedCity: Partial<CityBenchmarkRecord> = {
+    ...prev,
+    ...patch,
+    lastUpdated: nextDate,
+    sourceDate: nextDate,
+    ...(patch.source ? { sourceName: patch.source } : {}),
+    ...(typeof patch.grossYield === 'number' ? { avgRentYield: patch.grossYield } : {}),
+    status: patch.status || 'Live',
+  };
+  overrides[key] = mergedCity;
+
+  await withRedis(async (redis) => {
+    await redis.set(LIVE_CITY_BENCHMARKS_KEY, JSON.stringify(overrides));
+  });
+
+  const benchmarks = await getLiveCityBenchmarksFromDb();
+  const updated = benchmarks.find((b) => normalizeBenchmarkText(b.city) === key) || {
+    ...base,
+    ...mergedCity,
+  };
+  return { updated, benchmarks };
+}
+
+export async function getAiResearchQueueFromDb(): Promise<AiResearchQueueItem[]> {
+  try {
+    return await withRedis(async (redis) => {
+      const raw = await redis.get<string>(AI_RESEARCH_QUEUE_KEY);
+      const parsed = safeParseJson<AiResearchQueueItem[]>(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAiResearchQueueToDb(items: AiResearchQueueItem[]): Promise<AiResearchQueueItem[]> {
+  const safe = Array.isArray(items) ? items.slice(0, 30) : [];
+  await withRedis(async (redis) => {
+    await redis.set(AI_RESEARCH_QUEUE_KEY, JSON.stringify(safe));
+  });
+  return safe;
+}
+
+export async function getAiResearchMetaFromDb(): Promise<AiResearchMetaRecord> {
+  try {
+    return await withRedis(async (redis) => {
+      const raw = await redis.get<string>(AI_RESEARCH_META_KEY);
+      const parsed = safeParseJson<Partial<AiResearchMetaRecord>>(raw);
+      return {
+        lastAttemptAt: Number(parsed?.lastAttemptAt || 0),
+        lastSuccessAt: Number(parsed?.lastSuccessAt || 0),
+        lastLawCheckAt: Number(parsed?.lastLawCheckAt || 0),
+        unavailable: Boolean(parsed?.unavailable),
+        statusMessage:
+          typeof parsed?.statusMessage === 'string' && parsed.statusMessage
+            ? parsed.statusMessage
+            : `Verified benchmarks as of ${BENCHMARK_SOURCE_DATE}`,
+      };
+    });
+  } catch {
+    return {
+      lastAttemptAt: 0,
+      lastSuccessAt: 0,
+      lastLawCheckAt: 0,
+      unavailable: false,
+      statusMessage: `Verified benchmarks as of ${BENCHMARK_SOURCE_DATE}`,
+    };
+  }
+}
+
+export async function saveAiResearchMetaToDb(
+  patch: Partial<AiResearchMetaRecord>
+): Promise<AiResearchMetaRecord> {
+  const prev = await getAiResearchMetaFromDb();
+  const next: AiResearchMetaRecord = { ...prev, ...patch };
+  await withRedis(async (redis) => {
+    await redis.set(AI_RESEARCH_META_KEY, JSON.stringify(next));
+  });
+  return next;
+}
+
+export async function getSearchedCityEstimateFromDb(
+  rawCity: string
+): Promise<SearchedCityEstimateRecord | null> {
+  const slug = normalizeBenchmarkText(rawCity).replace(/[^a-z0-9]+/g, '_');
+  if (!slug) return null;
+  try {
+    return await withRedis(async (redis) => {
+      const raw = await redis.get<string>(`aqari:city_estimates:v1:${slug}`);
+      const parsed = safeParseJson<SearchedCityEstimateRecord>(raw);
+      if (!parsed || !parsed.city) return null;
+      return { ...parsed, cached: true };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSearchedCityEstimateInDb(
+  rawCity: string,
+  estimate: SearchedCityEstimateRecord
+): Promise<SearchedCityEstimateRecord> {
+  const slug = normalizeBenchmarkText(rawCity).replace(/[^a-z0-9]+/g, '_');
+  if (slug) {
+    await withRedis(async (redis) => {
+      await redis.set(`aqari:city_estimates:v1:${slug}`, JSON.stringify(estimate), {
+        ex: 7 * 24 * 60 * 60, // 7 days cache
+      });
+    }).catch(() => {});
+  }
+  return estimate;
+}
+

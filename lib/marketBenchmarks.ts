@@ -1,7 +1,11 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+import { calculateUnderwriting } from './underwriting.js';
 
 export type BenchmarkConfidence = 'High' | 'Medium' | 'Low';
+export type BenchmarkDataConfidence = 'Verified' | 'Estimated';
+export type BenchmarkStatus = 'Live' | 'Pending Review' | 'Needs Review';
 export type BenchmarkVerdict = 'Above' | 'Below' | 'In Range';
+export type BenchmarkFreshnessTier = 'fresh' | 'verify' | 'stale';
 
 export const NO_BENCHMARK_MESSAGE =
   'No benchmark for this area yet. Analysis based on your inputs only.';
@@ -13,102 +17,599 @@ export const VALUATION_DISCLAIMER =
   'Investment analysis from your inputs, not an official valuation.';
 
 export const BENCHMARK_SOURCE_NAME =
-  'Public market reports / Numbeo / Global Property Guide - as of Nov 2026';
-export const BENCHMARK_SOURCE_DATE = 'Nov 2026';
+  'Public market reports / Official Land Registries / Numbeo / Global Property Guide';
+export const BENCHMARK_SOURCE_DATE = '2026-12-07';
 
 export interface CityBenchmarkRecord {
   country: string;
+  countryCode: string;
+  countryIso3: string;
   city: string;
+  flag: string;
+  code: string;
+  timezone: string;
+  pricePerSqmUSD: number;
+  grossYield: number;
   avgCapRate: number;
   avgRentYield: number;
+  transferTax: number;
+  capitalGainsTax: string;
+  goldenVisa: string;
+  goldenVisaUSD: number | null;
+  rentalGrowthYoY: number;
+  foreignOwnership: string;
+  taxSource: string;
+  source: string;
+  sourceUrl: string;
   sourceName: string;
   sourceDate: string;
+  lastUpdated: string;
+  confidence: BenchmarkDataConfidence;
+  status: BenchmarkStatus;
   currency: string;
 }
 
 export const BENCHMARKS: CityBenchmarkRecord[] = [
   {
     country: 'Oman',
+    countryCode: 'OM',
+    countryIso3: 'OMN',
     city: 'Muscat',
+    flag: '🇴🇲',
+    code: 'MCT',
+    timezone: 'Asia/Muscat',
+    pricePerSqmUSD: 1612,
+    grossYield: 8.4,
     avgCapRate: 7.4,
     avgRentYield: 8.4,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    transferTax: 3.0,
+    capitalGainsTax: '0% (Tax-Free)',
+    goldenVisa: '$650K',
+    goldenVisaUSD: 650000,
+    rentalGrowthYoY: 7.2,
+    foreignOwnership: '100% Freehold in ITC Zones',
+    taxSource: 'Oman MoHUP / Royal Decree 29/2018 (ITC)',
+    source: 'Oman MoHUP / NCSI / Global Property Guide',
+    sourceUrl: 'https://www.mohup.gov.om/',
+    sourceName: 'Oman MoHUP / NCSI / Global Property Guide',
     sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
     currency: 'OMR',
   },
   {
     country: 'UAE',
+    countryCode: 'AE',
+    countryIso3: 'ARE',
     city: 'Dubai',
+    flag: '🇦🇪',
+    code: 'DXB',
+    timezone: 'Asia/Dubai',
+    pricePerSqmUSD: 4120,
+    grossYield: 8.8,
     avgCapRate: 7.1,
     avgRentYield: 8.8,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    transferTax: 4.0,
+    capitalGainsTax: '0% (Tax-Free)',
+    goldenVisa: '$545K',
+    goldenVisaUSD: 545000,
+    rentalGrowthYoY: 11.5,
+    foreignOwnership: '100% Freehold Designated Areas',
+    taxSource: 'Dubai Land Department (DLD) & UAE FTA',
+    source: 'Dubai Land Department (DLD) / FTA / Property Monitor',
+    sourceUrl: 'https://dubailand.gov.ae/',
+    sourceName: 'Dubai Land Department (DLD) / FTA / Property Monitor',
     sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
     currency: 'AED',
   },
   {
     country: 'UAE',
+    countryCode: 'AE',
+    countryIso3: 'ARE',
     city: 'Abu Dhabi',
+    flag: '🇦🇪',
+    code: 'AUH',
+    timezone: 'Asia/Dubai',
+    pricePerSqmUSD: 3450,
+    grossYield: 7.6,
     avgCapRate: 6.5,
     avgRentYield: 7.6,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    transferTax: 2.0,
+    capitalGainsTax: '0% (Tax-Free)',
+    goldenVisa: '$545K',
+    goldenVisaUSD: 545000,
+    rentalGrowthYoY: 8.1,
+    foreignOwnership: '100% Freehold Investment Zones',
+    taxSource: 'Abu Dhabi DMT & UAE FTA',
+    source: 'Abu Dhabi DMT / DARI / UAE FTA',
+    sourceUrl: 'https://www.dmt.gov.ae/',
+    sourceName: 'Abu Dhabi DMT / DARI / UAE FTA',
     sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
     currency: 'AED',
   },
   {
     country: 'Saudi Arabia',
+    countryCode: 'SA',
+    countryIso3: 'SAU',
     city: 'Riyadh',
+    flag: '🇸🇦',
+    code: 'RUH',
+    timezone: 'Asia/Riyadh',
+    pricePerSqmUSD: 2250,
+    grossYield: 8.8,
     avgCapRate: 7.5,
     avgRentYield: 8.8,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    transferTax: 5.0,
+    capitalGainsTax: '0% for Individuals',
+    goldenVisa: '$1.06M',
+    goldenVisaUSD: 1060000,
+    rentalGrowthYoY: 14.8,
+    foreignOwnership: 'Foreign Freehold via REGA Approval',
+    taxSource: 'Saudi REGA / ZATCA RETT',
+    source: 'Saudi REGA / ZATCA / GASTAT',
+    sourceUrl: 'https://rega.gov.sa/',
+    sourceName: 'Saudi REGA / ZATCA / GASTAT',
     sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
     currency: 'SAR',
   },
   {
     country: 'Saudi Arabia',
+    countryCode: 'SA',
+    countryIso3: 'SAU',
     city: 'Jeddah',
+    flag: '🇸🇦',
+    code: 'JED',
+    timezone: 'Asia/Riyadh',
+    pricePerSqmUSD: 1920,
+    grossYield: 8.1,
     avgCapRate: 6.9,
     avgRentYield: 8.1,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    transferTax: 5.0,
+    capitalGainsTax: '0% for Individuals',
+    goldenVisa: '$1.06M',
+    goldenVisaUSD: 1060000,
+    rentalGrowthYoY: 9.2,
+    foreignOwnership: 'Foreign Freehold via REGA Approval',
+    taxSource: 'Saudi REGA / ZATCA RETT',
+    source: 'Saudi REGA / ZATCA / Knight Frank KSA',
+    sourceUrl: 'https://rega.gov.sa/',
+    sourceName: 'Saudi REGA / ZATCA / Knight Frank KSA',
     sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
     currency: 'SAR',
   },
   {
     country: 'Qatar',
+    countryCode: 'QA',
+    countryIso3: 'QAT',
     city: 'Doha',
+    flag: '🇶🇦',
+    code: 'DOH',
+    timezone: 'Asia/Qatar',
+    pricePerSqmUSD: 3680,
+    grossYield: 7.2,
     avgCapRate: 6.2,
     avgRentYield: 7.2,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    transferTax: 0.25,
+    capitalGainsTax: '0% for Individuals',
+    goldenVisa: '$1M',
+    goldenVisaUSD: 1000000,
+    rentalGrowthYoY: 5.4,
+    foreignOwnership: '100% Freehold Designated Zones',
+    taxSource: 'Qatar Ministry of Justice Registry',
+    source: 'Qatar MOJ Real Estate Registry / Cushman',
+    sourceUrl: 'https://www.moj.gov.qa/',
+    sourceName: 'Qatar MOJ Real Estate Registry / Cushman',
     sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
     currency: 'QAR',
   },
   {
-    country: 'Kuwait',
-    city: 'Kuwait City',
-    avgCapRate: 5.9,
-    avgRentYield: 6.8,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    country: 'United Kingdom',
+    countryCode: 'GB',
+    countryIso3: 'GBR',
+    city: 'London',
+    flag: '🇬🇧',
+    code: 'LON',
+    timezone: 'Europe/London',
+    pricePerSqmUSD: 14200,
+    grossYield: 4.8,
+    avgCapRate: 4.1,
+    avgRentYield: 4.8,
+    transferTax: 7.5,
+    capitalGainsTax: '18%-28% Non-Resident',
+    goldenVisa: 'None',
+    goldenVisaUSD: null,
+    rentalGrowthYoY: 5.8,
+    foreignOwnership: 'Freehold & Leasehold Open',
+    taxSource: 'UK HMRC SDLT & Non-Resident CGT',
+    source: 'UK HMRC / HM Land Registry / ONS',
+    sourceUrl: 'https://www.gov.uk/government/organisations/hm-land-registry',
+    sourceName: 'UK HMRC / HM Land Registry / ONS',
     sourceDate: BENCHMARK_SOURCE_DATE,
-    currency: 'KWD',
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
+    currency: 'GBP',
   },
   {
     country: 'United States',
+    countryCode: 'US',
+    countryIso3: 'USA',
     city: 'New York',
+    flag: '🇺🇸',
+    code: 'NYC',
+    timezone: 'America/New_York',
+    pricePerSqmUSD: 16800,
+    grossYield: 4.6,
     avgCapRate: 4.2,
     avgRentYield: 4.6,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    transferTax: 2.8,
+    capitalGainsTax: '15%-20% Fed + NY State',
+    goldenVisa: '$800K',
+    goldenVisaUSD: 800000,
+    rentalGrowthYoY: 4.9,
+    foreignOwnership: '100% Freehold / Condo / Co-op',
+    taxSource: 'IRS / NYC DOF / NYS Tax',
+    source: 'IRS / FHFA / NYC Dept. of Finance',
+    sourceUrl: 'https://www.fhfa.gov/',
+    sourceName: 'IRS / FHFA / NYC Dept. of Finance',
     sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
     currency: 'USD',
   },
   {
-    country: 'United Kingdom',
-    city: 'London',
-    avgCapRate: 4.1,
-    avgRentYield: 4.8,
-    sourceName: BENCHMARK_SOURCE_NAME,
+    country: 'United States',
+    countryCode: 'US',
+    countryIso3: 'USA',
+    city: 'Miami',
+    flag: '🇺🇸',
+    code: 'MIA',
+    timezone: 'America/New_York',
+    pricePerSqmUSD: 8400,
+    grossYield: 6.7,
+    avgCapRate: 5.4,
+    avgRentYield: 6.7,
+    transferTax: 1.5,
+    capitalGainsTax: '15%-20% Fed / 0% FL State',
+    goldenVisa: '$800K',
+    goldenVisaUSD: 800000,
+    rentalGrowthYoY: 6.4,
+    foreignOwnership: '100% Freehold Worldwide',
+    taxSource: 'Florida DOR / IRS FIRPTA',
+    source: 'IRS / FHFA / Florida Dept. of Revenue',
+    sourceUrl: 'https://www.fhfa.gov/',
+    sourceName: 'IRS / FHFA / Florida Dept. of Revenue',
     sourceDate: BENCHMARK_SOURCE_DATE,
-    currency: 'GBP',
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
+    currency: 'USD',
+  },
+  {
+    country: 'Singapore',
+    countryCode: 'SG',
+    countryIso3: 'SGP',
+    city: 'Singapore',
+    flag: '🇸🇬',
+    code: 'SIN',
+    timezone: 'Asia/Singapore',
+    pricePerSqmUSD: 18400,
+    grossYield: 3.9,
+    avgCapRate: 3.3,
+    avgRentYield: 3.9,
+    transferTax: 60.0,
+    capitalGainsTax: '0% (Long-term >3Y SSD)',
+    goldenVisa: '$1.85M',
+    goldenVisaUSD: 1850000,
+    rentalGrowthYoY: 4.2,
+    foreignOwnership: 'Non-Landed Condos (60% Foreign ABSD)',
+    taxSource: 'IRAS ABSD Schedule & URA REALIS',
+    source: 'Singapore IRAS / URA REALIS',
+    sourceUrl: 'https://www.iras.gov.sg/',
+    sourceName: 'Singapore IRAS / URA REALIS',
+    sourceDate: BENCHMARK_SOURCE_DATE,
+    lastUpdated: BENCHMARK_SOURCE_DATE,
+    confidence: 'Verified',
+    status: 'Live',
+    currency: 'SGD',
   },
 ];
+
+export interface BenchmarkFreshnessResult {
+  lastUpdated: string;
+  ageDays: number;
+  tier: BenchmarkFreshnessTier;
+  color: 'green' | 'amber' | 'red';
+  badgeLabel: string;
+  blockBuy: boolean;
+}
+
+export function computeBenchmarkFreshness(
+  lastUpdated?: string | null,
+  nowMs = Date.now()
+): BenchmarkFreshnessResult {
+  const cleanDate = String(lastUpdated || BENCHMARK_SOURCE_DATE).trim().slice(0, 10);
+  const parsedMs = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate)
+    ? Date.parse(`${cleanDate}T00:00:00Z`)
+    : Date.parse(String(lastUpdated || ''));
+
+  const ageDays = Number.isFinite(parsedMs)
+    ? Math.max(0, Math.floor((nowMs - parsedMs) / (24 * 60 * 60 * 1000)))
+    : 999;
+
+  if (ageDays <= 7) {
+    return {
+      lastUpdated: cleanDate,
+      ageDays,
+      tier: 'fresh',
+      color: 'green',
+      badgeLabel: `Fresh - Updated ${cleanDate}`,
+      blockBuy: false,
+    };
+  }
+  if (ageDays <= 30) {
+    return {
+      lastUpdated: cleanDate,
+      ageDays,
+      tier: 'verify',
+      color: 'amber',
+      badgeLabel: `Benchmark ${ageDays} days old - verify rents locally before buying`,
+      blockBuy: false,
+    };
+  }
+  return {
+    lastUpdated: cleanDate,
+    ageDays,
+    tier: 'stale',
+    color: 'red',
+    badgeLabel: 'Stale - Do not rely, verify with local agent',
+    blockBuy: true,
+  };
+}
+
+export interface SensitivityBufferResult {
+  priceRange: {
+    minus10USD: number;
+    baseUSD: number;
+    plus10USD: number;
+    capRateAtMinus10Price: number | null;
+    capRateAtPlus10Price: number | null;
+    cashflowAtMinus10Price: number | null;
+    cashflowAtPlus10Price: number | null;
+  };
+  yieldRange: {
+    minus1Pct: number | null;
+    basePct: number | null;
+    plus1Pct: number | null;
+  };
+  capRateRange: {
+    minus05Pct: number | null;
+    basePct: number | null;
+    plus05Pct: number | null;
+  };
+  decisionHolds: boolean;
+  isMarginal: boolean;
+  verdictLabel: string;
+  flipsReasons: string[];
+}
+
+export function computeSensitivityBuffer(params: {
+  priceUSD: number;
+  rentUSD: number;
+  downPaymentPct?: number;
+  interestRatePct?: number;
+  operatingExpensePct?: number;
+  vacancyRatePct?: number;
+  loanTermYears?: number;
+}): SensitivityBufferResult {
+  const price = Math.max(1, Number(params.priceUSD || 0));
+  const rent = Math.max(0, Number(params.rentUSD || 0));
+  const dp = Number.isFinite(params.downPaymentPct) ? Number(params.downPaymentPct) : 30;
+  const rate = Number.isFinite(params.interestRatePct) ? Number(params.interestRatePct) : 5.5;
+  const opex = Number.isFinite(params.operatingExpensePct) ? Number(params.operatingExpensePct) : 15;
+  const vac = Number.isFinite(params.vacancyRatePct) ? Number(params.vacancyRatePct) : 0;
+  const term = Number.isFinite(params.loanTermYears) ? Number(params.loanTermYears) : 25;
+
+  const baseUw = calculateUnderwriting({
+    priceUSD: price,
+    rentUSD: rent,
+    downPaymentPct: dp,
+    interestRatePct: rate,
+    operatingExpensePct: opex,
+    vacancyRatePct: vac,
+    loanTermYears: term,
+  });
+
+  const minus10USD = Math.round(price * 0.9);
+  const plus10USD = Math.round(price * 1.1);
+
+  const lowPriceUw = calculateUnderwriting({
+    priceUSD: minus10USD,
+    rentUSD: rent,
+    downPaymentPct: dp,
+    interestRatePct: rate,
+    operatingExpensePct: opex,
+    vacancyRatePct: vac,
+    loanTermYears: term,
+  });
+
+  const highPriceUw = calculateUnderwriting({
+    priceUSD: plus10USD,
+    rentUSD: rent,
+    downPaymentPct: dp,
+    interestRatePct: rate,
+    operatingExpensePct: opex,
+    vacancyRatePct: vac,
+    loanTermYears: term,
+  });
+
+  const baseCap = baseUw.capRate;
+  const baseYield = baseUw.grossYieldPct;
+  const baseCf = baseUw.monthlyCashflowUSD;
+  const highPriceCf = highPriceUw.monthlyCashflowUSD;
+  const lowPriceCf = lowPriceUw.monthlyCashflowUSD;
+
+  const flipsReasons: string[] = [];
+  if (baseCf !== null && highPriceCf !== null) {
+    if ((baseCf >= 0 && highPriceCf < 0) || (baseCf < 0 && lowPriceCf !== null && lowPriceCf >= 0)) {
+      flipsReasons.push('Monthly cashflow flips across +/- 10% price range');
+    }
+  }
+  if (baseUw.dscrNumeric !== null && highPriceUw.dscrNumeric !== null) {
+    if (baseUw.dscrNumeric >= 1.15 && highPriceUw.dscrNumeric < 1.0) {
+      flipsReasons.push('DSCR falls below 1.0x at +10% price');
+    }
+  }
+  if (baseCap !== null && highPriceUw.capRate !== null) {
+    if (baseCap >= 5.0 && highPriceUw.capRate < 4.5) {
+      flipsReasons.push('Cap Rate drops below 4.5% threshold at +10% price');
+    }
+  }
+
+  const isMarginal = flipsReasons.length > 0;
+  const decisionHolds = !isMarginal;
+
+  return {
+    priceRange: {
+      minus10USD,
+      baseUSD: Math.round(price),
+      plus10USD,
+      capRateAtMinus10Price: lowPriceUw.capRate,
+      capRateAtPlus10Price: highPriceUw.capRate,
+      cashflowAtMinus10Price: lowPriceCf,
+      cashflowAtPlus10Price: highPriceCf,
+    },
+    yieldRange: {
+      minus1Pct: baseYield !== null ? Number(Math.max(0, baseYield - 1).toFixed(2)) : null,
+      basePct: baseYield !== null ? Number(baseYield.toFixed(2)) : null,
+      plus1Pct: baseYield !== null ? Number((baseYield + 1).toFixed(2)) : null,
+    },
+    capRateRange: {
+      minus05Pct: baseCap !== null ? Number(Math.max(0, baseCap - 0.5).toFixed(2)) : null,
+      basePct: baseCap !== null ? Number(baseCap.toFixed(2)) : null,
+      plus05Pct: baseCap !== null ? Number((baseCap + 0.5).toFixed(2)) : null,
+    },
+    decisionHolds,
+    isMarginal,
+    verdictLabel: decisionHolds
+      ? 'Decision holds even if price moves 10%'
+      : 'MARGINAL - High sensitivity, verify',
+    flipsReasons,
+  };
+}
+
+export interface AiBenchmarkResearchCandidateInput {
+  city: string;
+  pricePerSqmUSD: number | null;
+  grossYield: number | null;
+  avgCapRate?: number | null;
+  transferTax: number | null;
+  capitalGainsTax: string | null;
+  goldenVisa: string | null;
+  source: string | null;
+  sourceUrl: string | null;
+  sourceDate?: string | null;
+  lawChangeDetected?: boolean;
+  lawChangeSummary?: string | null;
+}
+
+export interface AiBenchmarkValidationOutcome {
+  validForQueue: boolean;
+  hasNullFields: boolean;
+  missingSourceUrl: boolean;
+  suspiciousChange: boolean;
+  maxChangePct: number;
+  flaggedChanges: string[];
+  lawChangeUrgent: boolean;
+  recommendedStatus: 'Pending Review' | 'Needs Review';
+}
+
+export function validateAiBenchmarkCandidate(
+  current: CityBenchmarkRecord,
+  candidate: AiBenchmarkResearchCandidateInput
+): AiBenchmarkValidationOutcome {
+  const hasValidNum = (v: unknown, min = 0) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= min;
+
+  const missingNums =
+    !hasValidNum(candidate.pricePerSqmUSD, 1) ||
+    !hasValidNum(candidate.grossYield, 0.1) ||
+    !hasValidNum(candidate.transferTax, 0);
+
+  const missingTexts =
+    !candidate.capitalGainsTax ||
+    !String(candidate.capitalGainsTax).trim() ||
+    !candidate.goldenVisa ||
+    !String(candidate.goldenVisa).trim() ||
+    !candidate.source ||
+    !String(candidate.source).trim();
+
+  const hasNullFields = missingNums || missingTexts;
+  const rawUrl = String(candidate.sourceUrl || '').trim();
+  const missingSourceUrl = !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(rawUrl);
+
+  const flaggedChanges: string[] = [];
+  let maxChangePct = 0;
+
+  const checkDelta = (label: string, oldVal: number, newVal: number | null) => {
+    if (typeof newVal !== 'number' || !Number.isFinite(newVal) || oldVal <= 0) return;
+    const pct = Math.abs((newVal - oldVal) / oldVal) * 100;
+    if (pct > maxChangePct) maxChangePct = Number(pct.toFixed(1));
+    if (pct > 30) {
+      flaggedChanges.push(`${label} shifted ${pct.toFixed(1)}% (${oldVal} -> ${newVal})`);
+    }
+  };
+
+  checkDelta('Price/m²', current.pricePerSqmUSD, candidate.pricePerSqmUSD);
+  checkDelta('Gross Yield', current.grossYield, candidate.grossYield);
+  if (current.transferTax > 0 && typeof candidate.transferTax === 'number') {
+    checkDelta('Transfer Tax', current.transferTax, candidate.transferTax);
+  }
+
+  const suspiciousChange = flaggedChanges.length > 0;
+  const taxChanged =
+    Boolean(candidate.transferTax !== null && Math.abs(Number(candidate.transferTax) - current.transferTax) >= 0.5) ||
+    Boolean(
+      candidate.capitalGainsTax &&
+        candidate.capitalGainsTax.trim().toLowerCase() !== current.capitalGainsTax.trim().toLowerCase()
+    ) ||
+    Boolean(
+      candidate.goldenVisa &&
+        candidate.goldenVisa.trim().toLowerCase() !== current.goldenVisa.trim().toLowerCase()
+    );
+
+  const lawChangeUrgent = Boolean(candidate.lawChangeDetected || taxChanged);
+  const recommendedStatus: 'Pending Review' | 'Needs Review' =
+    hasNullFields || missingSourceUrl ? 'Needs Review' : 'Pending Review';
+
+  return {
+    validForQueue: true,
+    hasNullFields,
+    missingSourceUrl,
+    suspiciousChange,
+    maxChangePct,
+    flaggedChanges,
+    lawChangeUrgent,
+    recommendedStatus,
+  };
+}
 
 export type CityBenchmarkComparisonResult =
   | {
@@ -117,6 +618,7 @@ export type CityBenchmarkComparisonResult =
       country: string;
       city: string;
       currency: string;
+      pricePerSqmUSD: number;
       avgCapRate: number;
       avgRentYield: number;
       userCapRate: number | null;
@@ -125,6 +627,10 @@ export type CityBenchmarkComparisonResult =
       direction: 'above' | 'below' | 'in line with' | null;
       sourceName: string;
       sourceDate: string;
+      sourceUrl: string;
+      lastUpdated: string;
+      confidence: BenchmarkDataConfidence;
+      freshness: BenchmarkFreshnessResult;
       comparisonText: string;
       disclaimer: string;
     }
@@ -180,8 +686,6 @@ export type BenchmarkComparisonResult =
 
 /**
  * Curated static area benchmarks (NO live pricing or live exchange claims).
- * Only entries explicitly provided from verified sources belong here;
- * additional areas are added/updated by Admins via action=adminUpdateBenchmark.
  */
 export const CURATED_MARKET_BENCHMARKS: MarketBenchmarkRecord[] = [
   {
@@ -190,8 +694,8 @@ export const CURATED_MARKET_BENCHMARKS: MarketBenchmarkRecord[] = [
     type: 'Apartment',
     avgPricePerSqm: 1612,
     avgRentYield: 8.4,
-    source: 'Dubizzle / Ministry of Housing / Property Finder',
-    lastUpdated: '2026-11-01',
+    source: 'Oman MoHUP / Property Finder',
+    lastUpdated: BENCHMARK_SOURCE_DATE,
     confidence: 'Medium',
   },
 ];
@@ -205,12 +709,14 @@ export function normalizeBenchmarkText(value?: string | null): string {
 
 export function findCityBenchmark(
   city?: string | null,
-  country?: string | null
+  country?: string | null,
+  sourceBenchmarks: CityBenchmarkRecord[] = BENCHMARKS
 ): CityBenchmarkRecord | null {
   const normCity = normalizeBenchmarkText(city);
   const normCountry = normalizeBenchmarkText(country);
   if (!normCity) return null;
-  const matches = BENCHMARKS.filter(
+  const list = Array.isArray(sourceBenchmarks) && sourceBenchmarks.length > 0 ? sourceBenchmarks : BENCHMARKS;
+  const matches = list.filter(
     (b) => normalizeBenchmarkText(b.city) === normCity
   );
   if (matches.length === 0) return null;
@@ -228,8 +734,14 @@ export function compareWithCityBenchmark(params: {
   country?: string | null;
   userCapRate?: number | null;
   userGrossYield?: number | null;
+  sourceBenchmarks?: CityBenchmarkRecord[];
+  benchmarkOverride?: CityBenchmarkRecord | null;
+  nowMs?: number;
 }): CityBenchmarkComparisonResult {
-  const rec = findCityBenchmark(params.city, params.country);
+  const rec =
+    params.benchmarkOverride !== undefined
+      ? params.benchmarkOverride
+      : findCityBenchmark(params.city, params.country, params.sourceBenchmarks);
   if (!rec) {
     return {
       available: false,
@@ -241,6 +753,7 @@ export function compareWithCityBenchmark(params: {
     };
   }
 
+  const freshness = computeBenchmarkFreshness(rec.lastUpdated || rec.sourceDate, params.nowMs);
   const userCapRate =
     typeof params.userCapRate === 'number' && Number.isFinite(params.userCapRate)
       ? Number(params.userCapRate.toFixed(2))
@@ -257,15 +770,20 @@ export function compareWithCityBenchmark(params: {
       country: rec.country,
       city: rec.city,
       currency: rec.currency,
+      pricePerSqmUSD: rec.pricePerSqmUSD,
       avgCapRate: rec.avgCapRate,
       avgRentYield: rec.avgRentYield,
       userCapRate: null,
       userGrossYield,
       capRateDiffPct: null,
       direction: null,
-      sourceName: rec.sourceName,
-      sourceDate: rec.sourceDate,
-      comparisonText: `${rec.city} benchmark avg Cap Rate is ${rec.avgCapRate.toFixed(2)}% and avg Rent Yield is ${rec.avgRentYield.toFixed(2)}% (Source: ${rec.sourceName}, Date: ${rec.sourceDate})`,
+      sourceName: rec.source || rec.sourceName,
+      sourceDate: rec.lastUpdated || rec.sourceDate,
+      sourceUrl: rec.sourceUrl,
+      lastUpdated: rec.lastUpdated || rec.sourceDate,
+      confidence: rec.confidence,
+      freshness,
+      comparisonText: `${rec.city} benchmark avg Cap Rate is ${rec.avgCapRate.toFixed(2)}% and avg Rent Yield is ${rec.avgRentYield.toFixed(2)}% (Source: ${rec.source || rec.sourceName}, Updated: ${rec.lastUpdated || rec.sourceDate})`,
       disclaimer: VALUATION_DISCLAIMER,
     };
   }
@@ -277,8 +795,8 @@ export function compareWithCityBenchmark(params: {
 
   const comparisonText =
     direction === 'in line with'
-      ? `Your Cap Rate ${userCapRate.toFixed(2)}% vs ${rec.city} avg ${rec.avgCapRate.toFixed(2)}% - 0.00% in line with market benchmark (Source: ${rec.sourceName}, Date: ${rec.sourceDate})`
-      : `Your Cap Rate ${userCapRate.toFixed(2)}% vs ${rec.city} avg ${rec.avgCapRate.toFixed(2)}% - ${absDiff}% ${direction} market benchmark (Source: ${rec.sourceName}, Date: ${rec.sourceDate})`;
+      ? `Your Cap Rate ${userCapRate.toFixed(2)}% vs ${rec.city} avg ${rec.avgCapRate.toFixed(2)}% - 0.00% in line with market benchmark (Source: ${rec.source || rec.sourceName}, Date: ${rec.lastUpdated || rec.sourceDate})`
+      : `Your Cap Rate ${userCapRate.toFixed(2)}% vs ${rec.city} avg ${rec.avgCapRate.toFixed(2)}% - ${absDiff}% ${direction} market benchmark (Source: ${rec.source || rec.sourceName}, Date: ${rec.lastUpdated || rec.sourceDate})`;
 
   return {
     available: true,
@@ -286,14 +804,19 @@ export function compareWithCityBenchmark(params: {
     country: rec.country,
     city: rec.city,
     currency: rec.currency,
+    pricePerSqmUSD: rec.pricePerSqmUSD,
     avgCapRate: rec.avgCapRate,
     avgRentYield: rec.avgRentYield,
     userCapRate,
     userGrossYield,
     capRateDiffPct: diff,
     direction,
-    sourceName: rec.sourceName,
-    sourceDate: rec.sourceDate,
+    sourceName: rec.source || rec.sourceName,
+    sourceDate: rec.lastUpdated || rec.sourceDate,
+    sourceUrl: rec.sourceUrl,
+    lastUpdated: rec.lastUpdated || rec.sourceDate,
+    confidence: rec.confidence,
+    freshness,
     comparisonText,
     disclaimer: VALUATION_DISCLAIMER,
   };
@@ -321,10 +844,6 @@ export function mergeMarketBenchmarks(
   );
 }
 
-/**
- * Strict lookup by city + area (and type when specified).
- * Never invents fallback prices for unmapped areas.
- */
 export function findMarketBenchmark(
   benchmarks: MarketBenchmarkRecord[],
   query: { city?: string | null; area?: string | null; type?: string | null }

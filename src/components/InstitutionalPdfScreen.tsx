@@ -410,7 +410,7 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
                     <strong className="text-[#141418]">Market Benchmark Source:</strong>{' '}
                     {memo.cityBenchmarkComparison?.available
                       ? `${memo.cityBenchmarkComparison.sourceName} (${memo.cityBenchmarkComparison.sourceDate}) — ${memo.cityBenchmarkComparison.comparisonText}`
-                      : memo.marketBenchmarks?.source || 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026'}{' '}
+                      : memo.marketBenchmarks?.source || 'Public market reports / Official Land Registries / Numbeo / Global Property Guide'}{' '}
                     (Updated: {memo.cityBenchmarkComparison?.available ? memo.cityBenchmarkComparison.sourceDate : memo.marketBenchmarks?.updatedDate || dateStr})
                   </div>
                   <p>

@@ -564,7 +564,9 @@ export interface MarketMatrixRow {
   inflationPct?: number | null;
   benchmarkLabel?: string;
   source?: string;
+  sourceUrl?: string;
   updatedDate?: string;
+  confidence?: 'Verified' | 'Estimated';
   dataType?: 'Actual' | 'Estimated' | 'Demo';
   taxSource?: string;
   taxVerifiedDate?: string;

@@ -7,6 +7,11 @@
  *
  * Scopes: openid, email, profile
  * Prompt: select_account
+ *
+ * Google Cloud Console -> OAuth 2.0 Client ID -> Authorized JavaScript origins MUST include:
+ * - https://aqari-ai-rho.vercel.app
+ * - https://*.vercel.app
+ * - http://localhost:5173
  */
 
 export interface GoogleVerifiedUser {
@@ -33,37 +38,24 @@ export const isValidGoogleClientId = (id?: string | null): boolean => {
   return clean.includes('.apps.googleusercontent.com') || clean.length > 20;
 };
 
-export const setCustomGoogleClientId = (id: string): void => {
-  if (typeof window !== 'undefined') {
-    localStorage.setItem('aqari_custom_google_client_id', id.trim());
-  }
-};
-
 export const getGoogleClientId = (): string => {
-  if (typeof window !== 'undefined') {
-    const custom = localStorage.getItem('aqari_custom_google_client_id');
-    if (custom && isValidGoogleClientId(custom)) {
-      return custom.trim();
-    }
-  }
-
   const fromEnv =
-    (typeof process !== 'undefined' && process.env?.GOOGLE_CLIENT_ID) ||
     (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_GOOGLE_CLIENT_ID) ||
+    (typeof process !== 'undefined' && process.env?.VITE_GOOGLE_CLIENT_ID) ||
+    (typeof process !== 'undefined' && process.env?.GOOGLE_CLIENT_ID) ||
     '';
-  return fromEnv.trim();
+  return String(fromEnv || '').trim();
 };
 
 export const getGoogleRedirectUri = (): string => {
   const fromEnv =
-    (typeof process !== 'undefined' && process.env?.GOOGLE_REDIRECT_URI) ||
     (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_GOOGLE_REDIRECT_URI) ||
+    (typeof process !== 'undefined' && process.env?.GOOGLE_REDIRECT_URI) ||
     '';
-  if (fromEnv.trim()) {
-    return fromEnv.trim();
+  if (String(fromEnv || '').trim()) {
+    return String(fromEnv).trim();
   }
   if (typeof window !== 'undefined') {
-    // If running on Vercel deployment, prioritize configured Vercel URL
     if (window.location.hostname.includes('vercel.app')) {
       return 'https://aqari-ai-rho.vercel.app/api/auth/callback/google';
     }
@@ -167,23 +159,24 @@ export function buildGoogleOAuthUrl(options?: { loginHint?: string; state?: stri
 
 export const formatOAuthErrorMessage = (rawError: string | Error | unknown): string => {
   const text = typeof rawError === 'string' ? rawError : (rawError as Error)?.message || '';
+  const lower = text.toLowerCase();
+
+  if (lower.includes('popup_closed_by_user') || lower.includes('access_denied')) {
+    return 'Google sign-in was cancelled. You can also continue with Email login below.';
+  }
 
   if (
-    text.includes('invalid_client') ||
-    text.includes('OAuth client was not found') ||
-    text.includes('401')
+    lower.includes('invalid_client') ||
+    lower.includes('oauth client was not found') ||
+    lower.includes('client missing') ||
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('origin') ||
+    lower.includes('idpiframe_initialization_failed') ||
+    lower.includes('gsi')
   ) {
-    return 'Google OAuth Error (401: invalid_client): The OAuth client was not found in Google Cloud Console. Ensure your new OAuth 2.0 Web Client ID is configured in .env and Vercel environment variables.';
+    return 'Google login unavailable, please use Email login.';
   }
 
-  if (text.includes('idpiframe_initialization_failed') || text.includes('origin_mismatch')) {
-    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'this URL';
-    return `Authorized JavaScript origin mismatch. Please add "${currentOrigin}" to Authorized JavaScript origins in Google Cloud Console.`;
-  }
-
-  if (text.includes('popup_closed_by_user') || text.includes('access_denied')) {
-    return 'Sign-in cancelled by user.';
-  }
-
-  return text || 'Google sign-in encountered an error. Please try again.';
+  return 'Google login unavailable, please use Email login.';
 };

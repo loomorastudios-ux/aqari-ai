@@ -10,6 +10,7 @@ import {
   LiveMarketResponse,
   LiveMarketCity,
 } from '../../lib/marketData';
+import { BENCHMARKS, BENCHMARK_SOURCE_DATE, BENCHMARK_SOURCE_NAME } from '../../lib/marketBenchmarks';
 import type { MarketNewsArticle } from '../../lib/marketNews';
 
 const FX_CACHE_KEY = 'aqari_fx_rates_cache_v2';
@@ -186,61 +187,34 @@ export async function fetchLiveNews(): Promise<{
 }
 
 export function mapLiveCitiesToMatrix(live: LiveMarketResponse): MarketMatrixRow[] {
-  const foreignOwnershipMap: Record<string, string> = {
-    Muscat: '100% Freehold in ITC Zones',
-    Dubai: '100% Freehold Designated Areas',
-    'Abu Dhabi': '100% Freehold Investment Zones',
-    Riyadh: 'Foreign Freehold via REGA Approval',
-    Jeddah: 'Foreign Freehold via REGA Approval',
-    Doha: '100% Freehold Designated Zones',
-    'Kuwait City': 'GCC Citizens / Approved Structures',
-    London: 'Freehold & Leasehold Open',
-    'New York': '100% Freehold Worldwide',
-  };
+  const byCity = new Map(BENCHMARKS.map((b) => [b.city.toLowerCase(), b]));
 
-  const goldenVisaMap: Record<string, number | null> = {
-    Muscat: 650000,
-    Dubai: 545000,
-    'Abu Dhabi': 545000,
-    Riyadh: 1060000,
-    Jeddah: 1060000,
-    Doha: 1000000,
-    'Kuwait City': null,
-    London: null,
-    'New York': 800000,
-  };
-
-  const taxSourceMap: Record<string, string> = {
-    Muscat: 'Oman Ministry of Housing & Urban Planning / Royal Decree 29/2018 (ITC)',
-    Dubai: 'Dubai Land Department (DLD) & UAE Federal Tax Authority',
-    'Abu Dhabi': 'Abu Dhabi DMT & UAE Federal Tax Authority',
-    Riyadh: 'Saudi REGA / ZATCA Real Estate Transaction Tax (RETT)',
-    Jeddah: 'Saudi REGA / ZATCA Real Estate Transaction Tax (RETT)',
-    Doha: 'Qatar Ministry of Justice / Real Estate Registry',
-    'Kuwait City': 'Kuwait Ministry of Justice Registry',
-    London: 'HM Revenue & Customs (HMRC) SDLT & Non-Resident CGT',
-    'New York': 'NYC Dept. of Finance / NYS Dept. of Taxation & IRS',
-  };
-
-  return live.cities.map((c) => ({
-    city: c.city,
-    country: c.country,
-    flag: c.flag,
-    basePriceSqMUSD: c.price_per_m2,
-    avgGrossYield: c.gross_yield,
-    transferTaxPct: c.transfer_tax,
-    foreignOwnership: foreignOwnershipMap[c.city] || '100% Freehold Open',
-    capitalGainsTax: c.capital_gains_tax,
-    goldenVisaUSD: goldenVisaMap[c.city] ?? null,
-    rentalGrowthYoY: c.rental_yoy,
-    inflationPct: c.inflation_pct,
-    benchmarkLabel: c.benchmark_label,
-    source: c.source || 'Public market reports / Numbeo / Global Property Guide - as of Nov 2026',
-    updatedDate: (c as any).updated_date || live.last_synced_display || 'Nov 2026',
-    dataType: ((c as any).data_type as 'Actual' | 'Estimated' | 'Demo') || 'Estimated',
-    taxSource: taxSourceMap[c.city] || `${c.country} Tax & Land Registry`,
-    taxVerifiedDate: 'Nov 2026',
-  }));
+  return live.cities.map((c) => {
+    const base = byCity.get(c.city.toLowerCase());
+    const updatedDate = c.updated_date || base?.lastUpdated || BENCHMARK_SOURCE_DATE;
+    const confidence = c.confidence || base?.confidence || 'Verified';
+    return {
+      city: c.city,
+      country: c.country,
+      flag: c.flag,
+      basePriceSqMUSD: c.price_per_m2,
+      avgGrossYield: c.gross_yield,
+      transferTaxPct: c.transfer_tax,
+      foreignOwnership: c.foreign_ownership || base?.foreignOwnership || '100% Freehold Open',
+      capitalGainsTax: c.capital_gains_tax,
+      goldenVisaUSD: c.golden_visa_usd ?? base?.goldenVisaUSD ?? null,
+      rentalGrowthYoY: c.rental_yoy,
+      inflationPct: c.inflation_pct,
+      benchmarkLabel: c.benchmark_label,
+      source: c.source || base?.source || BENCHMARK_SOURCE_NAME,
+      sourceUrl: c.source_url || base?.sourceUrl,
+      updatedDate,
+      confidence,
+      dataType: (c.data_type as 'Actual' | 'Estimated' | 'Demo') || (confidence === 'Verified' ? 'Actual' : 'Estimated'),
+      taxSource: base?.taxSource || `${c.country} Tax & Land Registry`,
+      taxVerifiedDate: updatedDate,
+    };
+  });
 }
 
 export async function fetchMarketData(): Promise<MarketMatrixRow[]> {

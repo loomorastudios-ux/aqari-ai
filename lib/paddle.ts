@@ -428,11 +428,17 @@ export function parseAllowlistedCheckoutPlan(rawPlan: unknown): CheckoutPlanKey 
 }
 
 export function parseAllowlistedCreditPack(rawPackId: unknown): CreditPackKey | null {
+  if (typeof rawPackId === 'number') {
+    if (rawPackId === 25) return 'pack_25';
+    if (rawPackId === 100) return 'pack_100';
+    if (rawPackId === 500) return 'pack_500';
+    return null;
+  }
   if (typeof rawPackId !== 'string') return null;
   const clean = rawPackId.trim().toLowerCase();
-  if (clean === 'pack_25' || clean === 'pack_100' || clean === 'pack_500') {
-    return clean;
-  }
+  if (clean === '25' || clean === 'pack_25') return 'pack_25';
+  if (clean === '100' || clean === 'pack_100') return 'pack_100';
+  if (clean === '500' || clean === 'pack_500') return 'pack_500';
   return null;
 }
 
@@ -827,4 +833,39 @@ export function resolveServerItemFromPriceId(
   }
 
   return null;
+}
+
+export function getMissingServerEnvDiagnostics(): {
+  missing: string[];
+  configured: Record<string, boolean>;
+  extraPiecesConfigured: boolean;
+} {
+  const keys = [
+    'ADMIN_TOKEN',
+    'ADMIN_CODE',
+    'SESSION_SECRET',
+    'PADDLE_API_KEY',
+    'PADDLE_WEBHOOK_SECRET',
+    'PADDLE_PRICE_ID_CREDIT_25',
+    'PADDLE_PRICE_ID_CREDIT_100',
+    'PADDLE_PRICE_ID_CREDIT_500',
+    'RESEND_API_KEY',
+    'GOOGLE_CLIENT_ID',
+  ];
+  const configured: Record<string, boolean> = {};
+  const missing: string[] = [];
+  for (const k of keys) {
+    const val = cleanEnvStr(getEnv(k));
+    const present =
+      k.startsWith('PADDLE_PRICE_ID_')
+        ? Boolean(val && !isPlaceholderPriceId(val) && isValidPaddlePriceId(val))
+        : Boolean(val);
+    configured[k] = present;
+    if (!present) missing.push(k);
+  }
+  const extraPiecesConfigured =
+    configured.PADDLE_PRICE_ID_CREDIT_25 &&
+    configured.PADDLE_PRICE_ID_CREDIT_100 &&
+    configured.PADDLE_PRICE_ID_CREDIT_500;
+  return { missing, configured, extraPiecesConfigured };
 }

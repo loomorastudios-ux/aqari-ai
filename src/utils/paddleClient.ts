@@ -578,6 +578,74 @@ export async function createServerCheckoutSession(payload: {
   };
 }
 
+export async function createExtraPiecesCheckoutSession(payload: {
+  pack?: 25 | 100 | 500;
+  packId?: CreditPackId;
+  refundAcceptedAt?: string;
+}): Promise<ServerCheckoutSession> {
+  const resolvedPack =
+    payload.pack ||
+    (payload.packId ? CREDIT_PACK_CREDITS[payload.packId] : 25);
+
+  let res: Response;
+  try {
+    res = await fetch('/api/app?action=createExtraPiecesCheckout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        pack: resolvedPack,
+        packId: payload.packId,
+        refundAcceptedAt: payload.refundAcceptedAt || new Date().toISOString(),
+      }),
+    });
+  } catch {
+    throw new Error('Network error contacting checkout service. Please try again.');
+  }
+
+  const rawText = await res.text().catch(() => '');
+  let data: any = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    data = null;
+  }
+
+  if (!res.ok || !data?.success || !data?.transactionId) {
+    if (data?.code === 'EXTRA_PIECES_NOT_CONFIGURED') {
+      const err = new Error(data?.error || 'Extra Pieces coming soon - Contact Support');
+      (err as any).code = 'EXTRA_PIECES_NOT_CONFIGURED';
+      throw err;
+    }
+    if (res.status === 401) {
+      throw new Error(data?.error || 'Authentication required for checkout. Please sign in again.');
+    }
+    if (res.status === 429) {
+      throw new Error(data?.error || 'Too many checkout attempts. Please wait briefly.');
+    }
+    if (typeof data?.fix === 'string' && data.fix.trim()) {
+      const errCode = typeof data?.error === 'string' && data.error.trim() ? data.error.trim() : '';
+      throw new Error(errCode ? `${errCode}: ${data.fix.trim()}` : data.fix.trim());
+    }
+    throw new Error(
+      formatPaddleCheckoutErrorMessage(
+        data?.error || data,
+        'Checkout unavailable, please try again in 1 minute'
+      )
+    );
+  }
+
+  return {
+    transactionId: String(data.transactionId),
+    checkoutUrl: String(data.checkoutUrl || data.url || ''),
+    environment: data.environment === 'sandbox' ? 'sandbox' : 'production',
+    purchaseType: 'credit_pack',
+    quantity: Number(data.quantity || 1),
+    oneTimeOnly: Boolean(data.oneTimeOnly ?? true),
+    licensingDays: 0,
+  };
+}
+
 async function openServerTransactionCheckout(session: ServerCheckoutSession): Promise<void> {
   activeTransactionId = session.transactionId;
   let paddle: Paddle | undefined;
@@ -654,7 +722,8 @@ export async function openPaddleCreditPackCheckout(
     onClose: handlers.onClose,
   };
 
-  const session = await createServerCheckoutSession({
+  const session = await createExtraPiecesCheckoutSession({
+    pack: (CREDIT_PACK_CREDITS[handlers.packId] ?? 25) as 25 | 100 | 500,
     packId: handlers.packId,
     refundAcceptedAt: handlers.refundAcceptedAt,
   });

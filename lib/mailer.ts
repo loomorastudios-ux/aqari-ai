@@ -104,12 +104,57 @@ export function buildExpiredEmail(params: { name: string; previousPlan: PlanKey 
   return { subject, text, html };
 }
 
+export function buildEmailLoginLinkEmail(params: {
+  email: string;
+  verifyUrl: string;
+}) {
+  const subject = 'Sign in to AQARI Terminal (One-Time Email Link)';
+  const text = [
+    `Hello,`,
+    '',
+    `Click this secure one-time link to sign in to AQARI Terminal as ${params.email}:`,
+    params.verifyUrl,
+    '',
+    `This link expires in 15 minutes and can only be used once.`,
+    `If you did not request this sign-in link, please ignore this email.`,
+    '',
+    `AQARI Support`,
+    `loomorastudios@gmail.com`,
+  ].join('\n');
+
+  const html = `
+<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+    <div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;">
+      <div style="font-family:monospace;color:#D4AF37;font-size:12px;letter-spacing:1.5px;font-weight:bold;margin-bottom:12px;">
+        AQARI TERMINAL • SECURE EMAIL SIGN-IN
+      </div>
+      <h1 style="font-size:20px;margin:0 0 14px;color:#ffffff;">
+        Continue to AQARI Terminal
+      </h1>
+      <p style="font-size:14px;line-height:1.6;color:#d4d4d8;margin:0 0 20px;">
+        Click the button below to sign in as <strong>${params.email}</strong>. This link expires in 15 minutes.
+      </p>
+      <a href="${params.verifyUrl}" style="display:inline-block;padding:12px 24px;background:#D4AF37;color:#000000;font-weight:800;font-family:monospace;text-decoration:none;border-radius:10px;font-size:13px;">
+        Sign In to AQARI &rarr;
+      </a>
+      <p style="font-size:12px;line-height:1.6;color:#a1a1aa;margin:20px 0 0;border-top:1px solid #27272a;padding-top:14px;">
+        Need help? Contact AQARI Support at loomorastudios@gmail.com.
+      </p>
+    </div>
+  </body>
+</html>`.trim();
+
+  return { subject, text, html };
+}
+
 export async function dispatchEmail(params: {
   to: string;
   subject: string;
   text: string;
   html: string;
-  type: 'day29_renewal' | 'plan_expired' | 'test_day29';
+  type: 'day29_renewal' | 'plan_expired' | 'test_day29' | 'email_login_link';
 }): Promise<EmailSendResult> {
   const resendKey = (process.env.RESEND_API_KEY || '').replace(/^["']|["']$/g, '').trim();
   const hasResendKey = Boolean(resendKey);
