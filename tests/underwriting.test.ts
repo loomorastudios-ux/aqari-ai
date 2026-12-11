@@ -3104,11 +3104,32 @@ test('Admin & App CORS + Cross-Domain Session: allowlisted origins echo Origin, 
       );
     }
 
+    // Localhost and Admin Vercel preview domains must be allowed with exact echoed Origin
+    for (const dynamicGoodOrigin of [
+      'http://localhost:5173',
+      'http://localhost:3000',
+      'https://admin-preview99.vercel.app',
+    ]) {
+      const optDynamicAllowed = await fn({
+        action: 'users',
+        method: 'OPTIONS',
+        headers: { origin: dynamicGoodOrigin },
+      });
+      assert.equal(optDynamicAllowed.statusCode, 200);
+      assert.equal(optDynamicAllowed.headers['Access-Control-Allow-Origin'], dynamicGoodOrigin);
+      assert.equal(optDynamicAllowed.headers['Access-Control-Allow-Credentials'], 'true');
+      assert.equal(optDynamicAllowed.headers['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS');
+      assert.equal(
+        optDynamicAllowed.headers['Access-Control-Allow-Headers'],
+        'Content-Type, Authorization, x-admin-token'
+      );
+    }
+
     // Disallowed / arbitrary origins NEVER get * or reflected Access-Control-Allow-Origin
     for (const badOrigin of [
       'https://evil.com',
       'https://other-admin.vercel.app',
-      'http://localhost:5173',
+      'https://attacker.vercel.app',
     ]) {
       const optBlocked = await fn({
         action: 'users',
@@ -8432,6 +8453,237 @@ test('PROMPT 11: Real DCF IRR solver, editable assumptions, and Mobile (<768px) 
   assert.ok(appSrc.includes('overflow-x-clip'));
   assert.ok(!navSrc.includes('®') && !yieldSimSrc.includes('®'));
 });
+
+test('PROMPT MAIN FIX: Link Admin — CORS preflight/headers, missing ADMIN_TOKEN error, health, adminGetStats, adminGetUsers, and all Admin POST actions', async (t) => {
+  const prevEnv = {
+    ADMIN_TOKEN: process.env.ADMIN_TOKEN,
+    ADMIN_CODE: process.env.ADMIN_CODE,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+  };
+  const ts = Date.now();
+  const token = `tok_link_admin_${ts}`;
+  const adminEmail = `owner_link_${ts}@aqari.test`;
+  const userActive = `user_active_${ts}@aqari.test`;
+  const userExpiring24h = `user_exp24_${ts}@aqari.test`;
+  const userExpiring5d = `user_exp5d_${ts}@aqari.test`;
+
+  process.env.ADMIN_TOKEN = token;
+  process.env.ADMIN_CODE = `code_${ts}`;
+  process.env.ADMIN_EMAIL = adminEmail;
+
+  await seedTestStoreUser(userActive, {
+    email: userActive,
+    name: 'Active User',
+    plan: 'pro',
+    analyses_total: 100,
+    analyses_used: 10,
+    analyses_left: 90,
+    extra_credits: 25,
+    license_start: ts - 5 * 86_400_000,
+    license_end: ts + 25 * 86_400_000,
+    status: 'active',
+  });
+  await seedTestStoreUser(userExpiring24h, {
+    email: userExpiring24h,
+    name: 'Exp24 User',
+    plan: 'starter',
+    analyses_total: 30,
+    analyses_used: 5,
+    analyses_left: 25,
+    license_start: ts - 29 * 86_400_000,
+    license_end: ts + 12 * 3600_000,
+    status: 'active',
+  });
+  await seedTestStoreUser(userExpiring5d, {
+    email: userExpiring5d,
+    name: 'Exp5d User',
+    plan: 'starter',
+    analyses_total: 30,
+    analyses_used: 0,
+    analyses_left: 30,
+    license_start: ts - 25 * 86_400_000,
+    license_end: ts + 5 * 86_400_000,
+    status: 'active',
+  });
+
+  t.after(async () => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await deleteTestUsers(adminEmail, userActive, userExpiring24h, userExpiring5d);
+  });
+
+  const adminOrigin = 'https://admin-aqari2.vercel.app';
+  const localOrigin = 'http://localhost:5173';
+
+  // 1. OPTIONS preflight returns 200 with CORS headers & zero auth check
+  for (const orig of [adminOrigin, localOrigin]) {
+    const preflight = await invokeApi({
+      action: 'adminGetStats',
+      method: 'OPTIONS',
+      headers: { origin: orig },
+    });
+    assert.equal(preflight.statusCode, 200);
+    assert.equal(preflight.headers['Access-Control-Allow-Origin'], orig);
+    assert.equal(preflight.headers['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS');
+    assert.equal(
+      preflight.headers['Access-Control-Allow-Headers'],
+      'Content-Type, Authorization, x-admin-token'
+    );
+  }
+
+  // 2. health returns { ok: true, time } + CORS headers
+  const healthRes = await invokeApi({
+    action: 'health',
+    method: 'GET',
+    headers: { origin: adminOrigin },
+  });
+  assert.equal(healthRes.statusCode, 200);
+  assert.equal(healthRes.headers['Access-Control-Allow-Origin'], adminOrigin);
+  assert.equal(healthRes.data.ok, true);
+  assert.ok(typeof healthRes.data.time === 'string' && healthRes.data.time.length > 10);
+
+  // 3. Missing ADMIN_TOKEN in Vercel Main returns clear error WITH CORS headers (never Failed to fetch)
+  process.env.ADMIN_TOKEN = '';
+  const missingTokenRes = await invokeApi({
+    action: 'adminGetStats',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': 'some-client-token' },
+    body: {},
+  });
+  assert.equal(missingTokenRes.statusCode, 503);
+  assert.equal(missingTokenRes.headers['Access-Control-Allow-Origin'], adminOrigin);
+  assert.equal(missingTokenRes.data.ok, false);
+  assert.equal(missingTokenRes.data.error, 'ADMIN_TOKEN missing in Vercel Main');
+  process.env.ADMIN_TOKEN = token;
+
+  // 4. adminGetStats via POST with x-admin-token returns full stats + CORS
+  const { clearAdminStatsCacheForTest } = await import('../api/app');
+  clearAdminStatsCacheForTest();
+  const statsRes = await invokeApi({
+    action: 'adminGetStats',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: {},
+  });
+  assert.equal(statsRes.statusCode, 200);
+  assert.equal(statsRes.headers['Access-Control-Allow-Origin'], adminOrigin);
+  assert.equal(statsRes.data.ok, true);
+  assert.ok(typeof statsRes.data.totalUsers === 'number' && statsRes.data.totalUsers >= 3);
+  assert.ok(typeof statsRes.data.activePlans === 'number' && statsRes.data.activePlans >= 3);
+  assert.ok(typeof statsRes.data.expiring24h === 'number' && statsRes.data.expiring24h >= 1);
+  assert.ok(typeof statsRes.data.expiring7d === 'number' && statsRes.data.expiring7d >= 2);
+  assert.ok(typeof statsRes.data.totalRevenue === 'number');
+  assert.ok(typeof statsRes.data.totalPieces === 'number' && statsRes.data.totalPieces >= 145);
+  assert.ok(typeof statsRes.data.pendingEnterprise === 'number');
+  assert.ok(typeof statsRes.data.unreadInbox === 'number');
+
+  // 5. adminGetUsers via POST with x-admin-token returns { ok: true, users }
+  const usersRes = await invokeApi({
+    action: 'adminGetUsers',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { query: `${ts}@aqari.test` },
+  });
+  assert.equal(usersRes.statusCode, 200);
+  assert.equal(usersRes.headers['Access-Control-Allow-Origin'], adminOrigin);
+  assert.equal(usersRes.data.ok, true);
+  assert.ok(Array.isArray(usersRes.data.users) && usersRes.data.users.length === 3);
+
+  // 6. All Admin POST actions succeed with x-admin-token + return { ok: true } + CORS
+  const actPlanRes = await invokeApi({
+    action: 'admin-activate-plan',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { email: userActive, plan: 'SOVEREIGN', period: 'monthly', reason: 'Link test activation' },
+  });
+  assert.equal(actPlanRes.statusCode, 200);
+  assert.equal(actPlanRes.headers['Access-Control-Allow-Origin'], adminOrigin);
+  assert.equal(actPlanRes.data.ok, true);
+
+  const extendRes = await invokeApi({
+    action: 'admin-extend',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { email: userActive, days: 15, reason: 'Link test extend' },
+  });
+  assert.equal(extendRes.statusCode, 200);
+  assert.equal(extendRes.data.ok, true);
+
+  const entRes = await invokeApi({
+    action: 'admin-add-entitlement',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { email: userActive, pieces: 40, days: 5, reason: 'Link test entitlement' },
+  });
+  assert.equal(entRes.statusCode, 200);
+  assert.equal(entRes.data.ok, true);
+  assert.equal(entRes.data.credits_added, 40);
+
+  const lockRes = await invokeApi({
+    action: 'admin-lock',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { email: userExpiring5d, locked: true, reason: 'Link test lock' },
+  });
+  assert.equal(lockRes.statusCode, 200);
+  assert.equal(lockRes.data.ok, true);
+  assert.equal(lockRes.data.locked, true);
+
+  const maintRes = await invokeApi({
+    action: 'admin-set-maintenance',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { maintenance: false, reason: 'Link test maintenance check' },
+  });
+  assert.equal(maintRes.statusCode, 200);
+  assert.equal(maintRes.data.ok, true);
+
+  const replyRes = await invokeApi({
+    action: 'admin-reply-inbox',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { email: userActive, message: 'Analyst desk test reply', reason: 'Link test reply' },
+  });
+  assert.equal(replyRes.statusCode, 200);
+  assert.equal(replyRes.data.ok, true);
+
+  const manualVerifyRes = await invokeApi({
+    action: 'admin-manual-verify',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: {
+      email: userExpiring24h,
+      transaction_id: `txn_link_verify_${ts}`,
+      packId: 'pack_25',
+      reason: 'Link test manual verify',
+    },
+  });
+  assert.equal(manualVerifyRes.statusCode, 200);
+  assert.equal(manualVerifyRes.data.ok, true);
+
+  const auditRes = await invokeApi({
+    action: 'adminGetAuditLog',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { page: 1, limit: 20 },
+  });
+  assert.equal(auditRes.statusCode, 200);
+  assert.equal(auditRes.data.ok, true);
+  assert.ok(Array.isArray(auditRes.data.logs) && auditRes.data.logs.length > 0);
+  assert.ok(Array.isArray(auditRes.data.entries) && auditRes.data.entries.length === auditRes.data.logs.length);
+
+  const benchAiRes = await invokeApi({
+    action: 'refreshBenchmarksAI',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { disableAi: true, reason: 'Link test AI refresh' },
+  });
+  assert.equal(benchAiRes.statusCode, 200);
+  assert.equal(benchAiRes.data.ok, true);
+});
+
 
 
 

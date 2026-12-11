@@ -20,9 +20,42 @@ export const ALLOWED_CORS_ORIGINS: readonly string[] = [
   ...ADMIN_ALLOWED_ORIGINS,
 ];
 
+function getEnvCorsOrigins(): string[] {
+  const extra: string[] = [];
+  for (const key of ['ADMIN_ORIGIN', 'ADMIN_VERCEL_URL', 'ALLOWED_ORIGINS', 'ADMIN_ALLOWED_ORIGINS']) {
+    const raw =
+      typeof process !== 'undefined' && process?.env ? String(process.env[key] || '').trim() : '';
+    if (!raw) continue;
+    for (const part of raw.split(',')) {
+      const cleaned = part.replace(/^["']|["']$/g, '').trim().replace(/\/+$/, '');
+      if (!cleaned) continue;
+      extra.push(cleaned.startsWith('http://') || cleaned.startsWith('https://') ? cleaned : `https://${cleaned}`);
+    }
+  }
+  return extra;
+}
+
+export function isAllowedAdminVercelOrLocalOrigin(origin: string): boolean {
+  const clean = String(origin || '').trim().replace(/\/+$/, '');
+  if (!clean) return false;
+  if (ALLOWED_CORS_ORIGINS.includes(clean)) return true;
+  if (getEnvCorsOrigins().includes(clean)) return true;
+  if (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i.test(clean)) return true;
+  if (/^https:\/\/(?:admin|aqari)(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(clean)) return true;
+  if (/^https:\/\/[a-z0-9-]+-(?:aqari2?|loomorastudios)(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
 export function isAdminRequestOrigin(req: any): boolean {
-  const origin = String(req?.headers?.origin || req?.headers?.Origin || '').trim();
-  return ADMIN_ALLOWED_ORIGINS.includes(origin);
+  const origin = String(req?.headers?.origin || req?.headers?.Origin || '').trim().replace(/\/+$/, '');
+  if (!origin) return false;
+  if (ADMIN_ALLOWED_ORIGINS.includes(origin)) return true;
+  if (/^https:\/\/admin(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(origin)) return true;
+  if (/^https:\/\/aqari-admin(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+-aqari2(?:-[a-z0-9-]+)*\.vercel\.app$/i.test(origin)) return true;
+  return false;
 }
 
 export function applyAdminOnlyCors(req: any, res: any): void {
@@ -30,10 +63,10 @@ export function applyAdminOnlyCors(req: any, res: any): void {
     res?.setHeader?.('X-Content-Type-Options', 'nosniff');
     res?.setHeader?.('Vary', 'Origin');
 
-    const origin = String(req?.headers?.origin || req?.headers?.Origin || '').trim();
+    const origin = String(req?.headers?.origin || req?.headers?.Origin || '').trim().replace(/\/+$/, '');
     const matchedOrigin = !origin
       ? ADMIN_ALLOWED_ORIGIN
-      : ALLOWED_CORS_ORIGINS.includes(origin)
+      : isAllowedAdminVercelOrLocalOrigin(origin)
       ? origin
       : '';
 
@@ -63,7 +96,7 @@ export interface VerifiedGoogleClaims {
 
 export type AdminGuardResult =
   | { ok: true; user: AuthSessionUser }
-  | { ok: false; status: 401 | 403 | 500; error: string; code: string };
+  | { ok: false; status: 401 | 403 | 500 | 503; error: string; code: string; missing?: string[] };
 
 function cleanEnvValue(value?: string | null): string {
   return (value || '').replace(/^["']|["']$/g, '').trim();
@@ -452,8 +485,23 @@ export async function requireAdmin(req: any): Promise<AdminGuardResult> {
     configuredAdminEmail || configuredAdminCode || configuredAdminToken
   );
 
+  const hasAdminTokenHeader = Boolean(
+    req?.headers &&
+      (Object.prototype.hasOwnProperty.call(req.headers, 'x-admin-token') ||
+        Object.prototype.hasOwnProperty.call(req.headers, 'X-Admin-Token'))
+  );
+
   // 1. Accept direct x-admin-token / Bearer token matching ADMIN_TOKEN (timing-safe)
   const providedHeaderToken = extractAdminTokenFromRequest(req);
+  if (hasAdminTokenHeader && !configuredAdminToken) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'ADMIN_TOKEN missing in Vercel Main',
+      code: 'ADMIN_TOKEN_MISSING',
+      missing: ['ADMIN_TOKEN'],
+    };
+  }
   if (providedHeaderToken && configuredAdminToken && verifyAdminTokenValue(providedHeaderToken)) {
     const now = Date.now();
     return {
@@ -471,15 +519,6 @@ export async function requireAdmin(req: any): Promise<AdminGuardResult> {
     };
   }
 
-  if (isProductionDeployment() && !anyAdminConfigured) {
-    return {
-      ok: false,
-      status: 500,
-      error: 'admin not configured',
-      code: 'ADMIN_NOT_CONFIGURED',
-    };
-  }
-
   const session = await getSessionFromRequest(req);
   if (!session) {
     return {
@@ -493,9 +532,10 @@ export async function requireAdmin(req: any): Promise<AdminGuardResult> {
   if (!anyAdminConfigured && session.isAdminSession !== true) {
     return {
       ok: false,
-      status: 500,
-      error: 'admin not configured',
-      code: 'ADMIN_NOT_CONFIGURED',
+      status: 503,
+      error: 'ADMIN_TOKEN missing in Vercel Main',
+      code: 'ADMIN_TOKEN_MISSING',
+      missing: ['ADMIN_TOKEN'],
     };
   }
 

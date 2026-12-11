@@ -4056,6 +4056,7 @@ async function verifyAdminCodeRequest(
         ? 'Unauthorized: valid ADMIN_CODE or admin session required'
         : guard.error,
     code: guard.code,
+    ...(guard.missing ? { missing: guard.missing } : {}),
   };
 }
 
@@ -5261,7 +5262,7 @@ async function verifyAdminRequest(
   req: any
 ): Promise<
   | { ok: true; via: 'token' | 'session'; email?: string }
-  | { ok: false; status: 401 | 403; error: string }
+  | { ok: false; status: 401 | 403 | 500 | 503; error: string; code?: string; missing?: string[] }
 > {
   if (verifyAdminToken(req)) {
     return { ok: true, via: 'token' };
@@ -5272,8 +5273,10 @@ async function verifyAdminRequest(
   }
   return {
     ok: false,
-    status: res.status === 401 ? 401 : 403,
-    error: res.status === 401 ? 'Unauthorized' : 'Forbidden',
+    status: res.status,
+    error: res.status === 503 ? res.error : res.status === 401 ? 'Unauthorized' : 'Forbidden',
+    code: res.code,
+    ...(res.missing ? { missing: res.missing } : {}),
   };
 }
 
@@ -5283,9 +5286,15 @@ const ADMIN_STATS_TTL_SECONDS = 300;
 
 interface AdminStatsPayload {
   totalUsers: number;
+  activePlans: number;
+  expiring24h: number;
+  expiring7d: number;
   totalPaidUsers: number;
   totalAnalyses: number;
+  totalPieces: number;
   totalRevenue: number;
+  pendingEnterprise: number;
+  unreadInbox: number;
   last24hAnalyses: number;
   last24hPayments: number;
   cached: boolean;
@@ -5385,7 +5394,12 @@ async function computeAdminStatsWithCache(): Promise<AdminStatsPayload> {
       const raw = await redis.get<string>(ADMIN_STATS_CACHE_KEY);
       if (raw) {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (parsed && typeof parsed.totalUsers === 'number') {
+        if (
+          parsed &&
+          typeof parsed.totalUsers === 'number' &&
+          typeof parsed.activePlans === 'number' &&
+          typeof parsed.totalPieces === 'number'
+        ) {
           memoryAdminStatsCache = {
             expiresAt: now + ADMIN_STATS_TTL_MS,
             data: parsed as AdminStatsPayload,
@@ -5398,11 +5412,14 @@ async function computeAdminStatsWithCache(): Promise<AdminStatsPayload> {
     }
   }
 
-  const [allUsers, allPayments] = await Promise.all([
+  const [allUsers, allPayments, enterpriseInquiries, analystThreadsMap] = await Promise.all([
     getAllServerUsersFromDb(),
     getAllPaymentsFromDb(),
+    getEnterpriseInquiriesFromDb().catch(() => []),
+    getAnalystThreadsMap().catch(() => ({})),
   ]);
-  const dayAgo = now - 24 * 60 * 60 * 1000;
+  const dayMs = 24 * 60 * 60 * 1000;
+  const dayAgo = now - dayMs;
 
   const totalUsers = allUsers.length;
   const totalPaidUsers = allUsers.filter((u) => {
@@ -5410,10 +5427,40 @@ async function computeAdminStatsWithCache(): Promise<AdminStatsPayload> {
     return pk !== 'free' && u?.cancel_status !== 'refunded' && String(u?.status || '') !== 'cancelled';
   }).length;
 
+  let activePlans = 0;
+  let expiring24h = 0;
+  let expiring7d = 0;
+  let totalPieces = 0;
   let totalAnalyses = 0;
   let last24hAnalyses = 0;
 
   for (const u of allUsers) {
+    const pk = normalizePlanKey(u?.plan);
+    const isCancelledOrRefunded =
+      u?.cancel_status === 'refunded' || String(u?.status || '').toLowerCase() === 'cancelled';
+    const isLocked = Boolean(u?.admin_locked);
+    const endMs = Number(u?.license_end || 0);
+    const isActivePaid =
+      pk !== 'free' &&
+      !isCancelledOrRefunded &&
+      !isLocked &&
+      (endMs === 0 || endMs > now);
+
+    if (isActivePaid) {
+      activePlans += 1;
+      if (endMs > now) {
+        if (endMs <= now + dayMs) {
+          expiring24h += 1;
+        }
+        if (endMs <= now + 7 * dayMs) {
+          expiring7d += 1;
+        }
+      }
+    }
+
+    const lockState = evaluateLockState(u as any, now);
+    totalPieces += Math.max(0, Number(lockState.analysesLeft || 0));
+
     const uid = u.userId || getUserIdForEmail(u.email);
     const stored = await getAnalyses(uid);
     const seenIds = new Set<string>();
@@ -5471,11 +5518,28 @@ async function computeAdminStatsWithCache(): Promise<AdminStatsPayload> {
     }
   }
 
+  const pendingEnterprise = (Array.isArray(enterpriseInquiries) ? enterpriseInquiries : []).filter(
+    (inq: any) =>
+      !['resolved', 'closed', 'completed', 'rejected', 'archived'].includes(
+        String(inq?.status || 'pending').toLowerCase()
+      )
+  ).length;
+
+  const unreadInbox = Object.values(analystThreadsMap || {}).filter(
+    (t: any) => t && (Number(t.unreadForAdmin || 0) > 0 || String(t.status || '') === 'Open')
+  ).length;
+
   const snapshot: AdminStatsPayload = {
     totalUsers,
+    activePlans,
+    expiring24h,
+    expiring7d,
     totalPaidUsers,
     totalAnalyses,
+    totalPieces,
     totalRevenue: Number(totalRevenue.toFixed(2)),
+    pendingEnterprise,
+    unreadInbox,
     last24hAnalyses,
     last24hPayments,
     cached: false,
@@ -5667,6 +5731,9 @@ export default async function handler(req: any, res: any) {
             'admin-lock',
             'admin-set-maintenance',
             'admin-activate-plan',
+            'admin-add-entitlement',
+            'adminGetUsers',
+            'adminGetStats',
             'adminSearchUsers',
             'adminGetUser',
             'adminActivatePlan',
@@ -5717,10 +5784,13 @@ export default async function handler(req: any, res: any) {
             paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
           });
         }
+        const nowIso = new Date().toISOString();
         return res.status(200).json({
           ok: true,
           success: true,
           status: 'ok',
+          time: nowIso,
+          timestamp: nowIso,
           storage: 'upstash-redis',
           latencyMs: hc.latencyMs,
           paddleEnv,
@@ -5834,17 +5904,101 @@ export default async function handler(req: any, res: any) {
         const adminAuth = await requireAdmin(req);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
+            ok: false,
             success: false,
             error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'GET' && req.method !== 'POST') {
-          return res.status(405).json({ success: false, error: 'Method not allowed' });
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
         const stats = await computeAdminStatsWithCache();
         return res.status(200).json({
+          ok: true,
           success: true,
           ...stats,
+        });
+      }
+
+      case 'admingetusers':
+      case 'admin-get-users': {
+        const adminAuth = await requireAdmin(req);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const queryText = String(
+          getQueryParam(req, url, 'query') ||
+            getQueryParam(req, url, 'q') ||
+            parsedBody?.query ||
+            parsedBody?.q ||
+            ''
+        )
+          .trim()
+          .toLowerCase();
+        const allUsers = await getAllUsersFromAppDb();
+        const filtered = queryText
+          ? allUsers.filter(
+              (u) =>
+                String(u?.email || '').toLowerCase().includes(queryText) ||
+                String(u?.name || '').toLowerCase().includes(queryText) ||
+                String(u?.plan || '').toLowerCase().includes(queryText)
+            )
+          : allUsers;
+
+        const users = await Promise.all(
+          filtered.map(async (u) => {
+            const planKey = normalizePlanKey(u.plan);
+            const planDef = PLAN_DEFINITIONS[planKey];
+            const license = await computeServerLicenseStatus(u);
+            const lock = evaluateLockState(u);
+            return {
+              email: u.email,
+              name: u.name,
+              plan: planKey,
+              planDisplay: planDef.displayName,
+              status: lock.status,
+              admin_locked: Boolean(u.admin_locked),
+              admin_lock_reason: u.admin_lock_reason || null,
+              purchase_date: u.license_start ? new Date(u.license_start).toISOString() : null,
+              expiry_date:
+                planKey === 'free'
+                  ? null
+                  : u.license_end
+                  ? new Date(u.license_end).toISOString()
+                  : null,
+              license_start: u.license_start,
+              license_end: u.license_end,
+              days_left: license.daysLeft,
+              is_expired: license.isExpired,
+              credits_balance: Math.max(0, Number(u.extra_credits || 0)),
+              extra_credits: Math.max(0, Number(u.extra_credits || 0)),
+              analyses_used: Number(u.analyses_used || 0),
+              analyses_left: Number(lock.analysesLeft || 0),
+              analyses_total: Number(u.analyses_total || 0),
+              total_paid_usd: Number(u.total_paid_usd || 0),
+              last_order_id: u.last_order_id || null,
+              updated_at: u.updated_at || null,
+            };
+          })
+        );
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          total: users.length,
+          users,
+          items: users,
         });
       }
 
@@ -5860,20 +6014,21 @@ export default async function handler(req: any, res: any) {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const queryText = String(
-          getQueryParam(req, url, 'query') ??
-            getQueryParam(req, url, 'q') ??
-            parsedBody?.query ??
+          getQueryParam(req, url, 'query') ||
+            getQueryParam(req, url, 'q') ||
+            parsedBody?.query ||
+            parsedBody?.q ||
             ''
         ).trim();
         const filterVal = String(
-          getQueryParam(req, url, 'filter') ?? parsedBody?.filter ?? 'all'
+          getQueryParam(req, url, 'filter') || parsedBody?.filter || 'all'
         )
           .trim()
           .toLowerCase();
-        const pageVal = Number(getQueryParam(req, url, 'page') ?? parsedBody?.page ?? 1) || 1;
+        const pageVal = Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1;
         const limitVal = Math.min(
           50,
-          Math.max(1, Number(getQueryParam(req, url, 'limit') ?? parsedBody?.limit ?? 20) || 20)
+          Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20)
         );
 
         const searchResult = await searchAdminUsers({
@@ -5901,7 +6056,7 @@ export default async function handler(req: any, res: any) {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const rawEmail = String(
-          getQueryParam(req, url, 'email') ?? parsedBody?.email ?? ''
+          getQueryParam(req, url, 'email') || parsedBody?.email || ''
         ).trim();
         const targetEmail = normalizeEmail(rawEmail);
         if (!targetEmail || !targetEmail.includes('@')) {
@@ -6067,6 +6222,7 @@ export default async function handler(req: any, res: any) {
           ? new Date(activated.license_end).toISOString()
           : null;
         return res.status(200).json({
+          ok: true,
           success: true,
           email: activated.email,
           plan: PLAN_DEFINITIONS[targetPlan].displayName,
@@ -6154,17 +6310,20 @@ export default async function handler(req: any, res: any) {
         const adminAuth = await requireAdmin(req);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
+            ok: false,
             success: false,
             error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'GET' && req.method !== 'POST') {
-          return res.status(405).json({ success: false, error: 'Method not allowed' });
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
-        const pageVal = Number(getQueryParam(req, url, 'page') ?? parsedBody?.page ?? 1) || 1;
+        const pageVal = Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1;
         const limitVal = Math.min(
           100,
-          Math.max(1, Number(getQueryParam(req, url, 'limit') ?? parsedBody?.limit ?? 100) || 100)
+          Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 100) || 100)
         );
         const auditRes = await getAdminAuditLogEntries({
           page: pageVal,
@@ -6172,8 +6331,10 @@ export default async function handler(req: any, res: any) {
         });
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
+          ok: true,
           success: true,
           ...auditRes,
+          entries: auditRes.logs,
         });
       }
 
@@ -6297,7 +6458,7 @@ export default async function handler(req: any, res: any) {
         }
         const limitVal = Math.min(
           50,
-          Math.max(1, Number(getQueryParam(req, url, 'limit') ?? parsedBody?.limit ?? 50) || 50)
+          Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 50) || 50)
         );
         const list = await getFeedbackListFromDb(limitVal);
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -6620,7 +6781,11 @@ export default async function handler(req: any, res: any) {
           ip: getClientIp(req),
         });
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
-        return res.status(200).json(result);
+        return res.status(200).json({
+          ...result,
+          ok: true,
+          success: true,
+        });
       }
 
       case 'admingetbenchmarkqueue': {
@@ -12171,6 +12336,7 @@ export default async function handler(req: any, res: any) {
           ip: getClientIp(req),
         });
         return res.status(200).json({
+          ok: true,
           success: true,
           ...updated,
         });
@@ -16163,8 +16329,18 @@ Return JSON with:
       }
 
       case 'admin-list': {
+        if (!getConfiguredAdminToken()) {
+          return res.status(503).json({
+            ok: false,
+            success: false,
+            error: 'ADMIN_TOKEN missing in Vercel Main',
+            code: 'ADMIN_TOKEN_MISSING',
+            missing: ['ADMIN_TOKEN'],
+          });
+        }
         if (!verifyAdminToken(req)) {
           return res.status(401).json({
+            ok: false,
             success: false,
             error: 'Unauthorized: invalid or missing x-admin-token',
           });
@@ -16333,7 +16509,10 @@ Return JSON with:
           ip: getClientIp(req),
         });
 
+        await invalidateAdminStatsCache();
+
         return res.status(200).json({
+          ok: true,
           success: true,
           thread,
           message: 'Reply sent to client',
@@ -16455,7 +16634,10 @@ Return JSON with:
           ip: getClientIp(req),
         });
 
+        await invalidateAdminStatsCache();
+
         return res.status(200).json({
+          ok: true,
           success: true,
           order_id: orderId,
           applied: appliedLabel,
@@ -16526,7 +16708,10 @@ Return JSON with:
           ip: getClientIp(req),
         });
 
+        await invalidateAdminStatsCache();
+
         return res.status(200).json({
+          ok: true,
           success: true,
           days,
           expiry_date: nextEndIso,
@@ -16535,10 +16720,13 @@ Return JSON with:
         });
       }
 
+      case 'admin-add-entitlement':
+      case 'adminaddentitlement':
       case 'admin-add-credits': {
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
+            ok: false,
             success: false,
             error: adminAuth.error,
             ...(adminAuth.code ? { code: adminAuth.code } : {}),
@@ -16546,15 +16734,29 @@ Return JSON with:
           });
         }
         if (req.method !== 'POST') {
-          return res.status(405).json({ success: false, error: 'Method not allowed' });
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
         const body = parsedBody || {};
         const targetEmail = normalizeEmail(body.email);
-        const credits = Math.round(Number(body.credits ?? body.amount ?? 0));
-        if (!targetEmail || !targetEmail.includes('@') || !Number.isFinite(credits) || credits <= 0) {
+        const credits = Math.round(
+          Number(body.credits ?? body.pieces ?? body.extra_credits ?? body.analyses ?? body.amount ?? 0)
+        );
+        const addDays = body.days !== undefined ? Math.round(Number(body.days)) : 0;
+        const hasContractFields =
+          body.custom_analyses_limit !== undefined ||
+          body.custom_image_pdf_limit !== undefined ||
+          body.custom_listings_limit !== undefined ||
+          body.custom_portfolio_limit !== undefined ||
+          body.white_label_enabled !== undefined ||
+          body.custom_api_enabled !== undefined;
+
+        const hasValidCredits = Number.isFinite(credits) && credits > 0;
+        const hasValidDays = Number.isFinite(addDays) && addDays > 0;
+        if (!targetEmail || !targetEmail.includes('@') || (!hasValidCredits && !hasValidDays && !hasContractFields)) {
           return res.status(400).json({
+            ok: false,
             success: false,
-            error: 'Valid target email and positive credits count are required.',
+            error: 'Valid target email and entitlement grant (credits/pieces, days, or custom limits) are required.',
           });
         }
 
@@ -16563,23 +16765,61 @@ Return JSON with:
           (await getOrCreateServerUser(targetEmail));
         const now = Date.now();
         const iso = new Date(now).toISOString();
-        const nextExtra = Math.max(0, Number(existing.extra_credits || 0)) + credits;
+        const creditsDelta = hasValidCredits ? credits : 0;
+        const nextExtra = Math.max(0, Number(existing.extra_credits || 0)) + creditsDelta;
         const lockBefore = evaluateLockState(existing, now);
         const nextLeft = lockBefore.planAnalysesLeft + nextExtra;
-        const nextTotal = Math.max(0, Number(existing.analyses_total || 0)) + credits;
+        const nextTotal = Math.max(0, Number(existing.analyses_total || 0)) + creditsDelta;
+
+        const patch: Record<string, any> = {
+          extra_credits: nextExtra,
+          analyses_left: nextLeft,
+          analyses_total: nextTotal,
+        };
+        if (hasValidDays) {
+          const baseEnd = Math.max(now, Number(existing.license_end || 0));
+          patch.license_end = baseEnd + addDays * 24 * 60 * 60 * 1000;
+          patch.status = 'active';
+        }
+        if (body.custom_analyses_limit !== undefined) {
+          patch.custom_analyses_limit =
+            body.custom_analyses_limit === null ? null : Math.max(0, Number(body.custom_analyses_limit));
+        }
+        if (body.custom_image_pdf_limit !== undefined) {
+          patch.custom_image_pdf_limit =
+            body.custom_image_pdf_limit === null ? null : Math.max(0, Number(body.custom_image_pdf_limit));
+        }
+        if (body.custom_listings_limit !== undefined) {
+          patch.custom_listings_limit =
+            body.custom_listings_limit === null ? null : Math.max(0, Number(body.custom_listings_limit));
+        }
+        if (body.custom_portfolio_limit !== undefined) {
+          patch.custom_portfolio_limit =
+            body.custom_portfolio_limit === null ? null : Math.max(0, Number(body.custom_portfolio_limit));
+        }
+        if (body.white_label_enabled !== undefined) {
+          patch.white_label_enabled = Boolean(body.white_label_enabled);
+        }
+        if (body.custom_api_enabled !== undefined) {
+          patch.custom_api_enabled = Boolean(body.custom_api_enabled);
+        }
+
+        const msgParts: string[] = [];
+        if (creditsDelta > 0) msgParts.push(`+${creditsDelta} non-expiring credits/pieces`);
+        if (hasValidDays) msgParts.push(`+${addDays} days`);
+        if (hasContractFields) msgParts.push('custom enterprise entitlements');
+        const entitlementLabel = msgParts.join(', ');
 
         const updated = await updateServerUser(
           targetEmail,
           {
-            extra_credits: nextExtra,
-            analyses_left: nextLeft,
-            analyses_total: nextTotal,
+            ...patch,
             timeline: [
               {
                 id: `tl_${now}_${Math.random().toString(36).slice(2, 6)}`,
                 timestamp: iso,
                 type: 'admin_plan_change' as const,
-                message: `Admin added +${credits} non-expiring credits (new balance: ${nextExtra})`,
+                message: `Admin granted entitlement (${entitlementLabel}; balance: ${nextExtra})`,
                 actor: adminAuth.email || 'admin-api',
               },
               ...(existing.timeline || []),
@@ -16588,21 +16828,32 @@ Return JSON with:
           { syncCredits: true }
         );
 
+        const auditAct =
+          action === 'admin-add-credits' ? 'admin-add-credits' : 'admin-add-entitlement';
         await recordAdminAuditLogEverywhere({
-          action: 'admin-add-credits',
+          action: auditAct,
           adminEmail: adminAuth.email,
           targetEmail,
-          reason: String(body.reason || `Added +${credits} credits`),
-          details: { credits_added: credits, credits_balance: nextExtra, via: adminAuth.via },
+          reason: String(body.reason || `Granted ${entitlementLabel}`),
+          details: {
+            credits_added: creditsDelta,
+            credits_balance: nextExtra,
+            days_added: hasValidDays ? addDays : 0,
+            via: adminAuth.via,
+          },
           ip: getClientIp(req),
         });
 
+        await invalidateAdminStatsCache();
+
         return res.status(200).json({
+          ok: true,
           success: true,
-          credits_added: credits,
+          credits_added: creditsDelta,
           credits_balance: nextExtra,
+          analyses_left: Number(updated.analyses_left || 0),
           user: sanitizeUserForClient(updated),
-          message: `Added +${credits} non-expiring credits to ${targetEmail}.`,
+          message: `Granted ${entitlementLabel} to ${targetEmail}.`,
         });
       }
 
@@ -16610,6 +16861,7 @@ Return JSON with:
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
+            ok: false,
             success: false,
             error: adminAuth.error,
             ...(adminAuth.code ? { code: adminAuth.code } : {}),
@@ -16617,12 +16869,13 @@ Return JSON with:
           });
         }
         if (req.method !== 'POST') {
-          return res.status(405).json({ success: false, error: 'Method not allowed' });
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
         const body = parsedBody || {};
         const targetEmail = normalizeEmail(body.email);
         if (!targetEmail || !targetEmail.includes('@')) {
           return res.status(400).json({
+            ok: false,
             success: false,
             error: 'Valid target email is required.',
           });
@@ -16663,7 +16916,10 @@ Return JSON with:
           ip: getClientIp(req),
         });
 
+        await invalidateAdminStatsCache();
+
         return res.status(200).json({
+          ok: true,
           success: true,
           locked,
           credits_balance: Math.max(0, Number(updated.extra_credits || 0)),
@@ -16782,6 +17038,8 @@ Return JSON with:
             'admin-lock',
             'admin-set-maintenance',
             'admin-activate-plan',
+            'admin-add-entitlement',
+            'adminGetUsers',
             'adminSearchUsers',
             'adminGetUser',
             'adminActivatePlan',
