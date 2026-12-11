@@ -3939,8 +3939,124 @@ async function appendAdminAuditLogToDb(entry: {
   targetEmail?: string;
   details?: Record<string, any>;
   reason?: string;
+  adminEmail?: string;
 }): Promise<any> {
   return appendAdminAuditLogStoreDb(entry);
+}
+
+async function recordAdminAuditLogEverywhere(params: {
+  action: string;
+  adminEmail: string;
+  targetEmail: string;
+  reason?: string;
+  details?: Record<string, any>;
+  ip: string;
+}): Promise<void> {
+  const cleanReason = String(params.reason || params.action || '').trim();
+  const payloadDetails = {
+    ...(params.details || {}),
+    reason: cleanReason,
+  };
+  await Promise.all([
+    logAdminAction({
+      adminEmail: params.adminEmail || 'admin@aqari.local',
+      targetEmail: params.targetEmail || 'system',
+      action: params.action,
+      details: payloadDetails,
+      ip: params.ip || '127.0.0.1',
+    }).catch(() => {}),
+    appendAdminAuditLogToDb({
+      action: params.action,
+      adminEmail: params.adminEmail || 'admin@aqari.local',
+      targetEmail: params.targetEmail || 'system',
+      reason: cleanReason,
+      details: payloadDetails,
+    }).catch(() => {}),
+  ]);
+}
+
+async function verifyAdminCodeRequest(
+  req: any,
+  parsedBody: any,
+  url: URL
+): Promise<
+  | { ok: true; via: 'admin_code' | 'session_admin_code' | 'token' | 'session'; email: string }
+  | { ok: false; status: 401 | 403 | 500 | 503; error: string; code?: string; missing?: string[] }
+> {
+  const hdrCodeRaw = req?.headers?.['x-admin-code'] ?? req?.headers?.['X-Admin-Code'];
+  const hdrCode = Array.isArray(hdrCodeRaw) ? String(hdrCodeRaw[0] || '').trim() : String(hdrCodeRaw || '').trim();
+  const bodyCode = String(
+    parsedBody?.adminCode ?? parsedBody?.admin_code ?? parsedBody?.code ?? ''
+  ).trim();
+  const queryCode = String(
+    getQueryParam(req, url, 'adminCode') || getQueryParam(req, url, 'admin_code') || ''
+  ).trim();
+  const explicitCode = hdrCode || bodyCode || queryCode;
+
+  if (explicitCode) {
+    if (!getConfiguredAdminCode()) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'ADMIN_CODE missing in Main Vercel - Redeploy Main',
+        code: 'ADMIN_CODE_MISSING',
+        missing: ['ADMIN_CODE'],
+      };
+    }
+    const ip = getClientIp(req);
+    const lockKey = `admin_action_code_fail:${ip}`;
+    const preLock = await isRateLimitExceeded(lockKey, 10);
+    if (preLock.locked) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Too many failed Admin Code attempts. Try again later.',
+        code: 'ADMIN_LOCKED_OUT',
+      };
+    }
+    if (!verifyAdminCode(explicitCode)) {
+      await persistentRateLimit(lockKey, 10, 5 * 60 * 1000).catch(() => {});
+      return {
+        ok: false,
+        status: 401,
+        error: 'Invalid Admin Code.',
+        code: 'INVALID_ADMIN_CODE',
+      };
+    }
+    await clearRateLimitKey(lockKey).catch(() => {});
+    return {
+      ok: true,
+      via: 'admin_code',
+      email: getConfiguredAdminEmail() || 'admin@aqari.local',
+    };
+  }
+
+  if (verifyAdminToken(req)) {
+    return {
+      ok: true,
+      via: 'token',
+      email: getConfiguredAdminEmail() || 'admin@aqari.local',
+    };
+  }
+
+  const guard = await requireAdmin(req);
+  if (guard.ok) {
+    return {
+      ok: true,
+      via: guard.user?.authMethod === 'admin_code' ? 'session_admin_code' : 'session',
+      email: guard.user?.email || getConfiguredAdminEmail() || 'admin@aqari.local',
+    };
+  }
+
+  return {
+    ok: false,
+    status: guard.status,
+    error:
+      guard.status === 401
+        ? 'Unauthorized: valid ADMIN_CODE or admin session required'
+        : guard.error,
+    code: guard.code,
+  };
 }
 
 async function getAdminAuditLogsFromDb(limit = 200): Promise<any[]> {
@@ -5543,10 +5659,14 @@ export default async function handler(req: any, res: any) {
             'nextauth',
             'admin-list',
             'admin-reply',
+            'admin-reply-inbox',
             'admin-verify-order',
+            'admin-manual-verify',
             'admin-extend',
             'admin-add-credits',
             'admin-lock',
+            'admin-set-maintenance',
+            'admin-activate-plan',
             'adminSearchUsers',
             'adminGetUser',
             'adminActivatePlan',
@@ -5557,6 +5677,7 @@ export default async function handler(req: any, res: any) {
             'adminGetGrowth',
             'getMarketBenchmarks',
             'adminUpdateBenchmark',
+            'refreshBenchmarksAI',
           ],
         });
       }
@@ -5805,12 +5926,15 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'admin-activate-plan':
       case 'adminactivateplan': {
-        const adminAuth = await requireAdmin(req);
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
             success: false,
             error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
@@ -5823,7 +5947,12 @@ export default async function handler(req: any, res: any) {
             error: 'Valid target email is required.',
           });
         }
-        const reason = String(parsedBody?.reason || '').trim();
+        const hasReasonField = parsedBody?.reason !== undefined;
+        const reason = hasReasonField
+          ? String(parsedBody.reason || '').trim()
+          : action === 'admin-activate-plan'
+          ? 'Manual Admin Plan Activation'
+          : '';
         if (!reason) {
           return res.status(400).json({
             success: false,
@@ -5874,25 +6003,32 @@ export default async function handler(req: any, res: any) {
           }
         }
 
-        const existingUser = await getUserCoreFromStore(targetEmail);
+        let existingUser = await getUserCoreFromStore(targetEmail);
         if (!existingUser) {
-          return res.status(404).json({
-            success: false,
-            error: 'User not found.',
-          });
+          if (action === 'admin-activate-plan') {
+            existingUser = await getOrCreateUserInDb(targetEmail);
+          } else {
+            return res.status(404).json({
+              success: false,
+              error: 'User not found.',
+            });
+          }
         }
 
         const now = Date.now();
+        const effectiveDurationMs = requestedDays !== null ? requestedDays * 24 * 60 * 60 * 1000 : durationMs;
         const planLimit = getBillingPlanTerms(targetPlan, targetPeriod).analyses;
         const extraCredits = Math.max(0, Number(existingUser.extra_credits || 0));
+        const auditActionName =
+          action === 'admin-activate-plan' ? 'admin-activate-plan' : 'adminActivatePlan';
         const { user: activated } = await updatePlanInStore({
           emailOrUserId: targetEmail,
           newPlan: targetPlan,
           period: targetPeriod,
           reason,
-          adminEmail: adminAuth.user.email,
+          adminEmail: adminAuth.email,
           licenseStart: now,
-          licenseEnd: now + durationMs,
+          licenseEnd: now + effectiveDurationMs,
           analysesTotal: planLimit + extraCredits,
           analysesUsed: 0,
           analysesLeft: planLimit + extraCredits,
@@ -5908,8 +6044,22 @@ export default async function handler(req: any, res: any) {
             status: 'active',
           },
           ip: getClientIp(req),
-          actionName: 'adminActivatePlan',
+          actionName: auditActionName,
         });
+
+        await appendAdminAuditLogToDb({
+          action: auditActionName,
+          adminEmail: adminAuth.email,
+          targetEmail,
+          reason,
+          details: {
+            reason,
+            plan: targetPlan,
+            period: targetPeriod,
+            analysesLimit: planLimit,
+            via: adminAuth.via,
+          },
+        }).catch(() => {});
 
         await invalidateAdminStatsCache();
 
@@ -6431,11 +6581,13 @@ export default async function handler(req: any, res: any) {
       }
 
       case 'refreshbenchmarksai': {
-        const adminAuth = await verifyAdminRequest(req);
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
             success: false,
             error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
@@ -6454,17 +6606,19 @@ export default async function handler(req: any, res: any) {
           force: parsedBody?.force !== false,
           disableAi: parsedBody?.disableAi === true,
         });
-        await logAdminAction({
+        await recordAdminAuditLogEverywhere({
           adminEmail,
           targetEmail: 'benchmarks:ai-queue',
           action: 'refreshBenchmarksAI',
+          reason: String(parsedBody?.reason || 'AI Benchmark Research Sync'),
           details: {
             unavailable: result.unavailable,
             queuedCount: result.queue.length,
             urgentLawCount: result.urgentLawAlerts.length,
+            via: adminAuth.via,
           },
           ip: getClientIp(req),
-        }).catch(() => {});
+        });
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json(result);
       }
@@ -11985,29 +12139,37 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'admin-set-maintenance':
       case 'adminsetmaintenance': {
-        const adminAuth = await requireAdmin(req);
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
             success: false,
             error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
-        const nextMaint = Boolean(parsedBody?.maintenance);
+        const nextMaint = Boolean(parsedBody?.maintenance ?? parsedBody?.enabled);
         const updated = await saveAppSettingsToDb({
           maintenance: nextMaint,
-          updatedBy: adminAuth.user.email,
+          updatedBy: adminAuth.email,
         });
-        await logAdminAction({
-          adminEmail: adminAuth.user.email,
+        await recordAdminAuditLogEverywhere({
+          adminEmail: adminAuth.email,
           targetEmail: 'system:maintenance',
-          action: 'ADMIN_SET_MAINTENANCE',
-          details: { maintenance: nextMaint },
+          action:
+            action === 'admin-set-maintenance' ? 'admin-set-maintenance' : 'ADMIN_SET_MAINTENANCE',
+          reason: String(
+            parsedBody?.reason ||
+              (nextMaint ? 'Maintenance mode enabled' : 'Maintenance mode disabled')
+          ),
+          details: { maintenance: nextMaint, via: adminAuth.via },
           ip: getClientIp(req),
-        }).catch(() => {});
+        });
         return res.status(200).json({
           success: true,
           ...updated,
@@ -16112,19 +16274,23 @@ Return JSON with:
         });
       }
 
+      case 'admin-reply-inbox':
       case 'admin-reply': {
-        if (!verifyAdminToken(req)) {
-          return res.status(401).json({
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
             success: false,
-            error: 'Unauthorized: invalid or missing x-admin-token',
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const body = parsedBody || {};
-        const targetEmail = normalizeEmail(body.email);
-        const text = String(body.message || body.text || '').trim().slice(0, 3000);
+        const targetEmail = normalizeEmail(body.email || body.clientEmail || body.userEmail);
+        const text = String(body.message || body.reply || body.text || '').trim().slice(0, 3000);
         if (!targetEmail || !targetEmail.includes('@') || !text) {
           return res.status(400).json({
             success: false,
@@ -16137,7 +16303,7 @@ Return JSON with:
         const msg = {
           id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
           sender: 'admin',
-          senderEmail: getAdminEmail(),
+          senderEmail: adminAuth.email || getAdminEmail(),
           text,
           timestamp: new Date(now).toISOString(),
           attachedAnalysisTitle: body.attachedAnalysisTitle || undefined,
@@ -16158,11 +16324,13 @@ Return JSON with:
           eventType: 'admin_analyst_reply',
         }).catch(() => {});
 
-        await appendAdminAuditLogToDb({
-          action: 'admin-reply',
+        await recordAdminAuditLogEverywhere({
+          action: action === 'admin-reply-inbox' ? 'admin-reply-inbox' : 'admin-reply',
+          adminEmail: adminAuth.email,
           targetEmail,
-          reason: body.reason || 'Analyst reply sent',
-          details: { messageId: msg.id, status: thread.status },
+          reason: String(body.reason || 'Analyst inbox reply sent'),
+          details: { messageId: msg.id, status: thread.status, via: adminAuth.via },
+          ip: getClientIp(req),
         });
 
         return res.status(200).json({
@@ -16172,19 +16340,25 @@ Return JSON with:
         });
       }
 
+      case 'admin-manual-verify':
       case 'admin-verify-order': {
-        if (!verifyAdminToken(req)) {
-          return res.status(401).json({
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
             success: false,
-            error: 'Unauthorized: invalid or missing x-admin-token',
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const body = parsedBody || {};
-        const targetEmail = normalizeEmail(body.email || body.login_email);
-        const orderId = normalizeOrderId(String(body.transaction_id || body.order_id || '').trim());
+        const targetEmail = normalizeEmail(body.email || body.login_email || body.userEmail);
+        const orderId = normalizeOrderId(
+          String(body.transaction_id || body.transactionId || body.order_id || body.orderId || '').trim()
+        );
         if (!targetEmail || !targetEmail.includes('@') || !orderId) {
           return res.status(400).json({
             success: false,
@@ -16272,11 +16446,13 @@ Return JSON with:
           appliedLabel = `${PLAN_DEFINITIONS[planKey].displayName} (${requestedPeriod})`;
         }
 
-        await appendAdminAuditLogToDb({
-          action: 'admin-verify-order',
+        await recordAdminAuditLogEverywhere({
+          action: action === 'admin-manual-verify' ? 'admin-manual-verify' : 'admin-verify-order',
+          adminEmail: adminAuth.email,
           targetEmail,
           reason: String(body.reason || `Verified order ${orderId}`),
-          details: { order_id: orderId, applied: appliedLabel },
+          details: { order_id: orderId, applied: appliedLabel, via: adminAuth.via },
+          ip: getClientIp(req),
         });
 
         return res.status(200).json({
@@ -16289,10 +16465,13 @@ Return JSON with:
       }
 
       case 'admin-extend': {
-        if (!verifyAdminToken(req)) {
-          return res.status(401).json({
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
             success: false,
-            error: 'Unauthorized: invalid or missing x-admin-token',
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
@@ -16329,8 +16508,8 @@ Return JSON with:
                 id: `tl_${now}_${Math.random().toString(36).slice(2, 6)}`,
                 timestamp: iso,
                 type: 'admin_plan_change' as const,
-                message: `Admin extended 30-day access by +${days} days (new expiry: ${nextEndIso})`,
-                actor: 'admin-api',
+                message: `Admin extended access by +${days} days (new expiry: ${nextEndIso})`,
+                actor: adminAuth.email || 'admin-api',
               },
               ...(existing.timeline || []),
             ].slice(0, 200),
@@ -16338,11 +16517,13 @@ Return JSON with:
           { syncCredits: false }
         );
 
-        await appendAdminAuditLogToDb({
+        await recordAdminAuditLogEverywhere({
           action: 'admin-extend',
+          adminEmail: adminAuth.email,
           targetEmail,
           reason: String(body.reason || `Extended +${days} days`),
-          details: { days, expiry_date: nextEndIso },
+          details: { days, expiry_date: nextEndIso, via: adminAuth.via },
+          ip: getClientIp(req),
         });
 
         return res.status(200).json({
@@ -16355,10 +16536,13 @@ Return JSON with:
       }
 
       case 'admin-add-credits': {
-        if (!verifyAdminToken(req)) {
-          return res.status(401).json({
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
             success: false,
-            error: 'Unauthorized: invalid or missing x-admin-token',
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
@@ -16396,7 +16580,7 @@ Return JSON with:
                 timestamp: iso,
                 type: 'admin_plan_change' as const,
                 message: `Admin added +${credits} non-expiring credits (new balance: ${nextExtra})`,
-                actor: 'admin-api',
+                actor: adminAuth.email || 'admin-api',
               },
               ...(existing.timeline || []),
             ].slice(0, 200),
@@ -16404,11 +16588,13 @@ Return JSON with:
           { syncCredits: true }
         );
 
-        await appendAdminAuditLogToDb({
+        await recordAdminAuditLogEverywhere({
           action: 'admin-add-credits',
+          adminEmail: adminAuth.email,
           targetEmail,
           reason: String(body.reason || `Added +${credits} credits`),
-          details: { credits_added: credits, credits_balance: nextExtra },
+          details: { credits_added: credits, credits_balance: nextExtra, via: adminAuth.via },
+          ip: getClientIp(req),
         });
 
         return res.status(200).json({
@@ -16421,10 +16607,13 @@ Return JSON with:
       }
 
       case 'admin-lock': {
-        if (!verifyAdminToken(req)) {
-          return res.status(401).json({
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
             success: false,
-            error: 'Unauthorized: invalid or missing x-admin-token',
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
           });
         }
         if (req.method !== 'POST') {
@@ -16457,7 +16646,7 @@ Return JSON with:
                 timestamp: iso,
                 type: 'admin_plan_change' as const,
                 message: `Admin ${locked ? 'LOCKED' : 'UNLOCKED'} account (${reason})`,
-                actor: 'admin-api',
+                actor: adminAuth.email || 'admin-api',
               },
               ...(existing.timeline || []),
             ].slice(0, 200),
@@ -16465,11 +16654,13 @@ Return JSON with:
           { syncCredits: false }
         );
 
-        await appendAdminAuditLogToDb({
+        await recordAdminAuditLogEverywhere({
           action: 'admin-lock',
+          adminEmail: adminAuth.email,
           targetEmail,
           reason,
-          details: { locked, credits_balance: updated.extra_credits || 0 },
+          details: { locked, credits_balance: updated.extra_credits || 0, via: adminAuth.via },
+          ip: getClientIp(req),
         });
 
         return res.status(200).json({
@@ -16583,10 +16774,14 @@ Return JSON with:
             'google-callback',
             'admin-list',
             'admin-reply',
+            'admin-reply-inbox',
             'admin-verify-order',
+            'admin-manual-verify',
             'admin-extend',
             'admin-add-credits',
             'admin-lock',
+            'admin-set-maintenance',
+            'admin-activate-plan',
             'adminSearchUsers',
             'adminGetUser',
             'adminActivatePlan',
