@@ -1518,6 +1518,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           >
             ← Back to Site
           </button>
+
+          <footer className="pt-3 border-t border-white/[0.08] text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
+            © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+          </footer>
         </div>
       </div>
     );
@@ -3997,6 +4001,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
         )}
+
+        <footer className="mt-10 pt-6 pb-4 border-t border-white/[0.08] text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
+          © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+        </footer>
       </div>
 
       {/* User Detail Forensic Modal */}

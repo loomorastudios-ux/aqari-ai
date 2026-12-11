@@ -2063,6 +2063,10 @@ function AppContent() {
             loomorastudios@gmail.com
           </a>
         </div>
+
+        <div className="pt-3 border-t border-white/[0.06] text-[11px] text-zinc-500 text-center leading-relaxed">
+          © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+        </div>
       </div>
     </footer>
   );
@@ -3407,6 +3411,9 @@ function AppContent() {
                         <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                         <span>Feedback / Report Issue</span>
                       </button>
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
+                      © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
                     </div>
                   </footer>
                 </>

@@ -684,9 +684,15 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
               : 'ONE-TIME PAYMENT, NO RENEWAL • MONTHLY (30D) OR YEARLY (360D)'}
           </span>
         </div>
+        <div className="text-xs font-mono uppercase tracking-[0.2em] text-[#D4AF37] font-bold mb-1">
+          AQARI AI™
+        </div>
         <h2 className="text-3xl sm:text-5xl font-bold tracking-tight text-white">
           {isAr ? 'باقات واضحة للمحطة التحليلية' : 'Transparent Terminal Pricing'}
         </h2>
+        <div className="text-xs font-mono text-[#D4AF37]/90 mt-2">
+          AQARI AI™ - Trademark Pending in Oman
+        </div>
         <p className="text-zinc-400 text-sm mt-3 leading-relaxed">
           {isAr
             ? 'جميع الباقات دفع لمرة واحدة بدون تجديد (باقة 30 يوم أو 360 يوم، الكمية مقفلة على 1). Quantity is locked to 1. Multiple quantities will be refunded.'

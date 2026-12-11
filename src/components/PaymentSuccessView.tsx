@@ -187,6 +187,9 @@ export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
               loomorastudios@gmail.com
             </a>
           </div>
+          <footer className="pt-3 border-t border-white/[0.08] text-[11px] text-zinc-500 text-center leading-relaxed">
+            © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+          </footer>
         </div>
       </div>
     </div>

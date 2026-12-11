@@ -422,6 +422,9 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
                   <p>
                     Regulatory Disclaimer: This memorandum is prepared solely for decision support and informational modeling. Not legal, tax, valuation, or investment advice.
                   </p>
+                  <p className="pt-2 border-t border-[#DFD6C3] text-center text-[10px] text-[#5C584F]">
+                    © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+                  </p>
                 </footer>
               </div>
             </article>

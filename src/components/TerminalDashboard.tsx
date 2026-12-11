@@ -4647,7 +4647,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-bold text-white tracking-tight text-sm sm:text-base whitespace-nowrap">AQARI TERMINAL</span>
+            <span className="font-bold text-white tracking-tight text-sm sm:text-base whitespace-nowrap">
+              <span className="sm:hidden">
+                AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+              </span>
+              <span className="hidden sm:inline">
+                AQARI AI<sup className="text-[0.6em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+              </span>
+            </span>
             <span className="hidden sm:inline-block text-[10px] font-mono px-2 py-0.5 rounded bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30 uppercase font-semibold">
               TERMINAL APP
             </span>
@@ -11854,8 +11861,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
             <div className="flex justify-center">
               <PWAInstallButton variant="footer" />
             </div>
-            <div className="text-xs font-mono text-zinc-500">
-              © 2026 Loomora Studios - AQARI TERMINAL. All rights reserved.
+            <div className="text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
+              © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
             </div>
           </footer>
 

@@ -245,7 +245,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <span className="font-mono font-black text-xs text-[#D4AF37]">AQ</span>
                       </div>
                     </div>
-                    <span className="font-bold text-white text-sm tracking-tight">AQARI</span>
+                    <span className="font-bold text-white text-sm tracking-tight">
+                      AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                    </span>
                   </a>
                   <button
                     type="button"
@@ -397,7 +399,15 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="space-y-4 overflow-y-auto overflow-x-hidden">
                 <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
                   <span className="font-mono font-bold text-sm text-[#D4AF37]">
-                    {isAr ? 'أقسام AQARI' : 'AQARI SECTIONS'}
+                    {isAr ? (
+                      <>
+                        أقسام AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                      </>
+                    ) : (
+                      <>
+                        AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup> SECTIONS
+                      </>
+                    )}
                   </span>
                   <button
                     type="button"
@@ -644,7 +654,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 sm:gap-2">
                       <span className="font-bold tracking-tight text-white text-sm sm:text-base lg:text-lg group-hover:text-[#D4AF37] transition whitespace-nowrap">
-                        AQARI
+                        <span className="sm:hidden">
+                          AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                        </span>
+                        <span className="hidden sm:inline">
+                          AQARI AI<sup className="text-[0.6em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                        </span>
                       </span>
                       <span className="text-[9px] sm:text-[10px] uppercase font-mono px-1 sm:px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 tracking-wider hidden sm:inline-block whitespace-nowrap">
                         TERMINAL

@@ -77,6 +77,12 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   <h1 className="text-2xl sm:text-3xl font-bold text-white">Terms of Service</h1>
                 </div>
               </div>
+              <div className="p-4 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/40 text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                <strong className="text-[#D4AF37]">Trademark Notice:</strong> AQARI AI™ is a trademark of
+                Loomora Studios, filed in Oman via Invest Easy - Ministry of Commerce &amp; Industry.
+                Application pending. Use of the registered symbol is not permitted until registration
+                certificate is issued. Use ™ only.
+              </div>
               <div className="space-y-4 text-sm text-zinc-300">
                 <p>
                   <strong>Operator &amp; Company:</strong> AQARI TERMINAL is operated by{' '}
