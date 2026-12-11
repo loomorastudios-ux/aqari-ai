@@ -36,6 +36,7 @@ import {
 } from '../../lib/plans';
 import { CITIES, findCityEntry, searchCities, CityEntry } from '../../data/cities';
 import {
+  calculateRealPropertyIrr,
   calculateUnderwriting,
   computePortfolioAggregation,
 } from '../../lib/underwriting';
@@ -59,6 +60,8 @@ import {
   compareWithCityBenchmark,
   computeBenchmarkFreshness,
   computeSensitivityBuffer,
+  findCityBenchmark,
+  getCityBenchmarkIrrDefaults,
   type BenchmarkComparisonResult,
   type BenchmarkFreshnessResult,
   type CityBenchmarkComparisonResult,
@@ -214,6 +217,27 @@ function formatCityOptionLabel(entry: CityEntry): string {
   return `${entry.city} (${entry.country} ${entry.countryCode})`;
 }
 
+function computeSavedBenchmarkIrr(
+  cityName: string,
+  purchasePriceUSD: number,
+  annualRentUSD: number,
+  holdingPeriodYears = 5
+): number | null {
+  const bench = findCityBenchmark(cityName);
+  const defaults = bench ? getCityBenchmarkIrrDefaults(bench) : null;
+  const res = calculateRealPropertyIrr({
+    purchasePriceUSD,
+    annualRentUSD,
+    vacancyPct: 5,
+    transferTaxPct: defaults ? defaults.transferTaxPct : 0,
+    capitalGainsTaxPct: defaults ? defaults.capitalGainsTaxPct : 0,
+    annualRentGrowthPct: defaults ? defaults.rentGrowthPct : 0,
+    annualAppreciationPct: defaults ? defaults.annualAppreciationPct : 0,
+    holdingPeriodYears,
+  });
+  return res.irrPct !== null ? Number(res.irrPct.toFixed(1)) : null;
+}
+
 // Institutional Demo Benchmarks shown in Empty Saved/Portfolio and kept accessible
 const DEMO_SAVED_BENCHMARKS: SavedAnalysis[] = [
   {
@@ -224,7 +248,7 @@ const DEMO_SAVED_BENCHMARKS: SavedAnalysis[] = [
     rent: 9093,
     capRate: 8.8,
     cashOnCash: 9.4,
-    irr: 14.9,
+    irr: computeSavedBenchmarkIrr('Dubai', 1240000, 9093 * 12),
     dscr: '1.82',
     monthlyCashflow: 3920,
     riskScore: 'AAA',
@@ -240,7 +264,7 @@ const DEMO_SAVED_BENCHMARKS: SavedAnalysis[] = [
     rent: 4570,
     capRate: 8.4,
     cashOnCash: 9.8,
-    irr: 14.6,
+    irr: computeSavedBenchmarkIrr('Muscat', 652800, 4570 * 12),
     dscr: '1.85',
     monthlyCashflow: 2150,
     riskScore: 'AAA',
@@ -256,7 +280,7 @@ const DEMO_SAVED_BENCHMARKS: SavedAnalysis[] = [
     rent: 7186,
     capRate: 8.8,
     cashOnCash: 9.6,
-    irr: 15.2,
+    irr: computeSavedBenchmarkIrr('Riyadh', 980000, 7186 * 12),
     dscr: '1.79',
     monthlyCashflow: 3250,
     riskScore: 'AAA',
@@ -2050,7 +2074,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ? 680000
         : 420000;
     const estMonthlyRent = Math.round((basePrice * (fcResult.currentAvgCapRate / 100)) / 12);
-    const estIrr = Number((fcResult.forecastCap5Y + fcResult.priceGrowth12M * 1.4).toFixed(1));
+    const estIrr = computeSavedBenchmarkIrr(fcResult.city, basePrice, estMonthlyRent * 12, 5);
     const estCashflow = Math.round(estMonthlyRent * 0.42);
     const newAnalysis: SavedAnalysis = {
       id: `fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2315,7 +2339,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       onOpenRenewal();
       return;
     }
-    const estIrr = Number((ddResult.propertyCapRate + ddResult.estPriceGrowthPct).toFixed(1));
+    const estIrr = computeSavedBenchmarkIrr(ddResult.city, ddResult.price, ddResult.monthlyRent * 12, 5);
     const estCashflow = Math.round((ddResult.price * (ddResult.propertyCapRate / 100)) / 12);
     const newAnalysis: SavedAnalysis = {
       id: `dd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -2597,7 +2621,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       rent: monthlyCashflow,
       capRate: optResult.blendedCapRate,
       cashOnCash: optResult.blendedCapRate,
-      irr: Number((optResult.blendedCapRate + 4.5).toFixed(1)),
+      irr: computeSavedBenchmarkIrr(
+        optResult.cities[0] || 'Muscat',
+        optResult.totalCapital,
+        optResult.totalEstAnnualIncomeUSD,
+        5
+      ),
       dscr: '1.85',
       monthlyCashflow,
       riskScore: optResult.diversificationScore >= 80 ? 'AAA' : 'AA',
@@ -2857,7 +2886,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       rent: advResult.estMonthlyIncomeUSD,
       capRate: advResult.cityAvgCapRate,
       cashOnCash: advResult.cityAvgCapRate,
-      irr: Number((advResult.cityAvgCapRate + 4.8).toFixed(1)),
+      irr: computeSavedBenchmarkIrr(
+        advResult.city,
+        advResult.budget,
+        advResult.estMonthlyIncomeUSD * 12,
+        5
+      ),
       dscr: advResult.recommendation === 'Buy' ? '1.72' : '1.40',
       monthlyCashflow: advResult.estMonthlyIncomeUSD,
       riskScore: advResult.recommendation === 'Buy' ? 'AAA' : 'AA',
@@ -4017,7 +4051,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         rent: 4570,
         capRate: 8.4,
         cashOnCash: 9.8,
-        irr: 14.6,
+        irr: computeSavedBenchmarkIrr('Muscat', 652800, 4570 * 12),
         dscr: '1.85',
         monthlyCashflow: 2150,
         riskScore: 'AAA',
@@ -4032,7 +4066,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         rent: 8160,
         capRate: 7.9,
         cashOnCash: 8.4,
-        irr: 13.2,
+        irr: computeSavedBenchmarkIrr('Dubai', 1240000, 8160 * 12),
         dscr: '1.68',
         monthlyCashflow: 3840,
         riskScore: 'AAA',
@@ -4047,7 +4081,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         rent: 12720,
         capRate: 4.8,
         cashOnCash: 5.1,
-        irr: 9.9,
+        irr: computeSavedBenchmarkIrr('London', 3180000, 12720 * 12),
         dscr: '1.42',
         monthlyCashflow: 4100,
         riskScore: 'AA',
@@ -4629,7 +4663,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       )}
 
       {/* Top Header */}
-      <header className="h-16 border-b border-white/[0.08] bg-black/80 backdrop-blur-2xl px-4 lg:px-6 flex items-center justify-between shrink-0 sticky top-0 z-40">
+      <header className="h-16 border-b border-white/[0.08] bg-black/80 backdrop-blur-2xl px-4 lg:px-6 flex items-center justify-between shrink-0 sticky top-0 z-40 overflow-x-clip">
         
         {/* Brand / Logo + Mobile Menu Toggle */}
         <div className="flex items-center gap-2 sm:gap-3">

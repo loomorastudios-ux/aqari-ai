@@ -1737,3 +1737,355 @@ export function computePortfolioAggregation(items: PortfolioAssetInput[]): Portf
         : { value: null, reason: 'Insufficient valid asset IRRs', assumptions: irrAssumptions },
   };
 }
+
+export interface RealPropertyIrrInputs {
+  purchasePriceUSD: number | null | undefined;
+  annualRentUSD: number | null | undefined;
+  serviceChargeAnnualUSD?: number;
+  maintenanceAnnualUSD?: number;
+  vacancyPct?: number; // default 5%
+  annualPropertyTaxUSD?: number;
+  transferTaxPct?: number; // from city benchmark
+  capitalGainsTaxPct?: number; // from city benchmark
+  closingCostsPct?: number; // default 2%
+  sellingCostsPct?: number; // default 3%
+  holdingPeriodYears?: number; // 1 | 3 | 5 | 10 (default 5)
+  annualRentGrowthPct?: number; // from city benchmark inflation
+  annualAppreciationPct?: number; // from city benchmark appreciation
+  exitPriceOverrideUSD?: number | null;
+  discountRatePct?: number; // default 8%
+}
+
+export interface RealIrrScheduleRow {
+  year: number;
+  grossRentUSD: number;
+  vacancyLossUSD: number;
+  fixedCostsUSD: number;
+  totalCostsUSD: number;
+  netRentUSD: number;
+  exitProceedsNetUSD: number;
+  cashFlowUSD: number;
+  cumulativeCashFlowUSD: number;
+}
+
+export interface RealPropertyIrrResult {
+  valid: boolean;
+  validationError: string | null;
+  irrPct: number | null;
+  irrStatus: 'ok' | 'negative_cashflows' | 'insufficient_data';
+  irrError: string | null;
+  solverUsed: 'newton-raphson' | 'binary-search' | null;
+  iterations: number;
+  npvAt8PctUSD: number | null;
+  cashOnCashYear1Pct: number | null;
+  totalProfitUSD: number | null;
+  breakEvenYear: number | null;
+  breakEvenLabel: string;
+  holdingPeriodYears: number;
+  purchasePriceUSD: number;
+  annualRentUSD: number;
+  transferTaxUSD: number;
+  closingCostsUSD: number;
+  year0OutflowUSD: number;
+  year1VacancyLossUSD: number;
+  year1TotalCostsUSD: number;
+  year1NetRentUSD: number;
+  formulaExitPriceUSD: number;
+  exitPriceUSD: number;
+  capitalGainUSD: number;
+  capitalGainsTaxUSD: number;
+  sellingCostsUSD: number;
+  netExitProceedsUSD: number;
+  cashFlows: number[];
+  schedule: RealIrrScheduleRow[];
+}
+
+export function calculateRealPropertyIrr(raw: RealPropertyIrrInputs): RealPropertyIrrResult {
+  const purchase = Number(raw?.purchasePriceUSD);
+  const annualRent = Number(raw?.annualRentUSD);
+  const holdingRaw = Number(raw?.holdingPeriodYears ?? 5);
+  const holdingPeriodYears = [1, 3, 5, 10].includes(Math.round(holdingRaw))
+    ? Math.round(holdingRaw)
+    : Math.max(1, Math.min(30, Math.round(holdingRaw || 5)));
+
+  const emptyResult = (validationError: string): RealPropertyIrrResult => ({
+    valid: false,
+    validationError,
+    irrPct: null,
+    irrStatus: 'insufficient_data',
+    irrError: validationError,
+    solverUsed: null,
+    iterations: 0,
+    npvAt8PctUSD: null,
+    cashOnCashYear1Pct: null,
+    totalProfitUSD: null,
+    breakEvenYear: null,
+    breakEvenLabel: '--',
+    holdingPeriodYears,
+    purchasePriceUSD: Number.isFinite(purchase) && purchase > 0 ? purchase : 0,
+    annualRentUSD: Number.isFinite(annualRent) && annualRent > 0 ? annualRent : 0,
+    transferTaxUSD: 0,
+    closingCostsUSD: 0,
+    year0OutflowUSD: 0,
+    year1VacancyLossUSD: 0,
+    year1TotalCostsUSD: 0,
+    year1NetRentUSD: 0,
+    formulaExitPriceUSD: 0,
+    exitPriceUSD: 0,
+    capitalGainUSD: 0,
+    capitalGainsTaxUSD: 0,
+    sellingCostsUSD: 0,
+    netExitProceedsUSD: 0,
+    cashFlows: [],
+    schedule: [],
+  });
+
+  if (!Number.isFinite(purchase) || purchase <= 0 || !Number.isFinite(annualRent) || annualRent <= 0) {
+    return emptyResult('أدخل السعر والإيجار لحساب IRR الحقيقي');
+  }
+
+  const serviceCharge = Math.max(0, Number(raw.serviceChargeAnnualUSD ?? 0) || 0);
+  const maintenance = Math.max(0, Number(raw.maintenanceAnnualUSD ?? 0) || 0);
+  const annualTax = Math.max(0, Number(raw.annualPropertyTaxUSD ?? 0) || 0);
+  const vacancyPct = Math.max(0, Math.min(95, Number.isFinite(Number(raw.vacancyPct)) ? Number(raw.vacancyPct) : 5));
+  const transferTaxPct = Math.max(0, Math.min(100, Number(raw.transferTaxPct ?? 0) || 0));
+  const capitalGainsTaxPct = Math.max(0, Math.min(60, Number(raw.capitalGainsTaxPct ?? 0) || 0));
+  const closingCostsPct = Math.max(0, Math.min(25, Number.isFinite(Number(raw.closingCostsPct)) ? Number(raw.closingCostsPct) : 2));
+  const sellingCostsPct = Math.max(0, Math.min(25, Number.isFinite(Number(raw.sellingCostsPct)) ? Number(raw.sellingCostsPct) : 3));
+  const rentGrowthPct = Math.max(-20, Math.min(30, Number(raw.annualRentGrowthPct ?? 0) || 0));
+  const appreciationPct = Math.max(-50, Math.min(30, Number(raw.annualAppreciationPct ?? 0) || 0));
+  const discountRatePct = Math.max(0, Math.min(50, Number.isFinite(Number(raw.discountRatePct)) ? Number(raw.discountRatePct) : 8));
+
+  const transferTaxUSD = purchase * (transferTaxPct / 100);
+  const closingCostsUSD = purchase * (closingCostsPct / 100);
+  const year0OutflowUSD = purchase + transferTaxUSD + closingCostsUSD;
+
+  const formulaExitPriceUSD = purchase * Math.pow(1 + appreciationPct / 100, holdingPeriodYears);
+  const hasExitOverride =
+    raw.exitPriceOverrideUSD !== null &&
+    raw.exitPriceOverrideUSD !== undefined &&
+    Number.isFinite(Number(raw.exitPriceOverrideUSD)) &&
+    Number(raw.exitPriceOverrideUSD) >= 0;
+  const exitPriceUSD = hasExitOverride ? Number(raw.exitPriceOverrideUSD) : formulaExitPriceUSD;
+
+  const capitalGainUSD = Math.max(0, exitPriceUSD - purchase);
+  const capitalGainsTaxUSD = capitalGainUSD * (capitalGainsTaxPct / 100);
+  const sellingCostsUSD = exitPriceUSD * (sellingCostsPct / 100);
+  const netExitProceedsUSD = exitPriceUSD - capitalGainsTaxUSD - sellingCostsUSD;
+
+  const cashFlows: number[] = [-year0OutflowUSD];
+  const schedule: RealIrrScheduleRow[] = [];
+  let cumulative = -year0OutflowUSD;
+
+  schedule.push({
+    year: 0,
+    grossRentUSD: 0,
+    vacancyLossUSD: 0,
+    fixedCostsUSD: 0,
+    totalCostsUSD: Math.round(transferTaxUSD + closingCostsUSD),
+    netRentUSD: 0,
+    exitProceedsNetUSD: 0,
+    cashFlowUSD: Math.round(-year0OutflowUSD),
+    cumulativeCashFlowUSD: Math.round(cumulative),
+  });
+
+  let year1VacancyLossUSD = 0;
+  let year1TotalCostsUSD = 0;
+  let year1NetRentUSD = 0;
+  let breakEvenYear: number | null = null;
+
+  for (let yr = 1; yr <= holdingPeriodYears; yr++) {
+    const grossRent = annualRent * Math.pow(1 + rentGrowthPct / 100, yr - 1);
+    const vacancyLoss = grossRent * (vacancyPct / 100);
+    const fixedCosts = serviceCharge + maintenance + annualTax;
+    const totalCosts = vacancyLoss + fixedCosts;
+    const netRent = grossRent - totalCosts;
+    const exitPart = yr === holdingPeriodYears ? netExitProceedsUSD : 0;
+    const cf = netRent + exitPart;
+
+    if (yr === 1) {
+      year1VacancyLossUSD = vacancyLoss;
+      year1TotalCostsUSD = totalCosts;
+      year1NetRentUSD = netRent;
+    }
+
+    const prevCum = cumulative;
+    cumulative += cf;
+    if (breakEvenYear === null && prevCum < 0 && cumulative >= 0 && cf > 0) {
+      const fraction = -prevCum / cf;
+      breakEvenYear = Number(((yr - 1) + Math.max(0, Math.min(1, fraction))).toFixed(1));
+    }
+
+    cashFlows.push(cf);
+    schedule.push({
+      year: yr,
+      grossRentUSD: Math.round(grossRent),
+      vacancyLossUSD: Math.round(vacancyLoss),
+      fixedCostsUSD: Math.round(fixedCosts),
+      totalCostsUSD: Math.round(totalCosts),
+      netRentUSD: Math.round(netRent),
+      exitProceedsNetUSD: Math.round(exitPart),
+      cashFlowUSD: Math.round(cf),
+      cumulativeCashFlowUSD: Math.round(cumulative),
+    });
+  }
+
+  const totalProfitUSD = cashFlows.reduce((sum, v) => sum + v, 0);
+  const disc = discountRatePct / 100;
+  const npvAt8PctUSD = cashFlows.reduce(
+    (sum, cf, t) => sum + cf / Math.pow(1 + disc, t),
+    0
+  );
+  const cashOnCashYear1Pct = year0OutflowUSD > 0 ? (year1NetRentUSD / year0OutflowUSD) * 100 : null;
+
+  const MAX_ITER = 100;
+  const TOLERANCE = 0.0001;
+
+  const evalNpv = (rate: number): number => {
+    let total = 0;
+    for (let t = 0; t < cashFlows.length; t++) {
+      const denom = Math.pow(1 + rate, t);
+      if (!Number.isFinite(denom) || denom === 0) return NaN;
+      total += cashFlows[t] / denom;
+    }
+    return total;
+  };
+
+  const evalNpvDerivative = (rate: number): number => {
+    let total = 0;
+    for (let t = 1; t < cashFlows.length; t++) {
+      const denom = Math.pow(1 + rate, t + 1);
+      if (!Number.isFinite(denom) || denom === 0) return NaN;
+      total += (-t * cashFlows[t]) / denom;
+    }
+    return total;
+  };
+
+  const hasPositiveSubsequent = cashFlows.slice(1).some((c) => c > 0);
+  let irrPct: number | null = null;
+  let solverUsed: 'newton-raphson' | 'binary-search' | null = null;
+  let iterations = 0;
+
+  if (hasPositiveSubsequent) {
+    // 1) Try Newton-Raphson (max 100 iterations, tolerance 0.0001)
+    for (const seed of [0.08, 0.0, 0.15, -0.05]) {
+      let r = seed;
+      let nrConverged = false;
+      for (let i = 1; i <= MAX_ITER; i++) {
+        const f = evalNpv(r);
+        const df = evalNpvDerivative(r);
+        if (!Number.isFinite(f) || !Number.isFinite(df) || Math.abs(df) < 1e-10) {
+          break;
+        }
+        const nextR = r - f / df;
+        if (!Number.isFinite(nextR) || nextR <= -0.999 || nextR > 50) {
+          break;
+        }
+        if (Math.abs(nextR - r) <= TOLERANCE && Math.abs(evalNpv(nextR)) <= 1.0) {
+          r = nextR;
+          iterations = i;
+          nrConverged = true;
+          break;
+        }
+        r = nextR;
+      }
+      if (nrConverged && Number.isFinite(r) && r > -0.999 && r <= 50) {
+        irrPct = Number((r * 100).toFixed(2));
+        solverUsed = 'newton-raphson';
+        break;
+      }
+    }
+
+    // 2) Fallback: Binary Search / Bisection (max 100 iterations, tolerance 0.0001)
+    if (irrPct === null) {
+      const grid = [
+        -0.99, -0.95, -0.9, -0.75, -0.5, -0.25, -0.1, -0.02, 0,
+        0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 3.0, 5.0, 15.0, 50.0,
+      ];
+      let low = -0.99;
+      let high = 50.0;
+      let npvLow = evalNpv(low);
+      let npvHigh = evalNpv(high);
+      let foundBracket = Number.isFinite(npvLow) && Number.isFinite(npvHigh) && npvLow * npvHigh <= 0;
+
+      if (!foundBracket) {
+        for (let i = 0; i < grid.length - 1; i++) {
+          const a = evalNpv(grid[i]);
+          const b = evalNpv(grid[i + 1]);
+          if (Number.isFinite(a) && Number.isFinite(b) && a * b <= 0) {
+            low = grid[i];
+            high = grid[i + 1];
+            npvLow = a;
+            npvHigh = b;
+            foundBracket = true;
+            break;
+          }
+        }
+      }
+
+      if (foundBracket) {
+        let mid = (low + high) / 2;
+        for (let iter = 1; iter <= MAX_ITER; iter++) {
+          mid = (low + high) / 2;
+          const npvMid = evalNpv(mid);
+          iterations = iter;
+          if (!Number.isFinite(npvMid)) break;
+          if (Math.abs(npvMid) <= TOLERANCE || (high - low) / 2 <= TOLERANCE) {
+            break;
+          }
+          if ((npvLow > 0 && npvMid > 0) || (npvLow < 0 && npvMid < 0)) {
+            low = mid;
+            npvLow = npvMid;
+          } else {
+            high = mid;
+            npvHigh = npvMid;
+          }
+        }
+        if (Number.isFinite(mid) && mid > -0.999 && mid <= 50) {
+          irrPct = Number((mid * 100).toFixed(2));
+          solverUsed = 'binary-search';
+        }
+      }
+    }
+  }
+
+  const breakEvenLabel =
+    breakEvenYear !== null
+      ? `Year ${breakEvenYear}`
+      : `Not reached within ${holdingPeriodYears} yrs`;
+
+  return {
+    valid: true,
+    validationError: null,
+    irrPct,
+    irrStatus: irrPct !== null ? 'ok' : 'negative_cashflows',
+    irrError: irrPct === null ? 'IRR: لا يمكن حسابه - التدفقات سالبة' : null,
+    solverUsed,
+    iterations,
+    npvAt8PctUSD: Number.isFinite(npvAt8PctUSD) ? Math.round(npvAt8PctUSD) : null,
+    cashOnCashYear1Pct:
+      cashOnCashYear1Pct !== null && Number.isFinite(cashOnCashYear1Pct)
+        ? Number(cashOnCashYear1Pct.toFixed(2))
+        : null,
+    totalProfitUSD: Number.isFinite(totalProfitUSD) ? Math.round(totalProfitUSD) : null,
+    breakEvenYear,
+    breakEvenLabel,
+    holdingPeriodYears,
+    purchasePriceUSD: Math.round(purchase),
+    annualRentUSD: Math.round(annualRent),
+    transferTaxUSD: Math.round(transferTaxUSD),
+    closingCostsUSD: Math.round(closingCostsUSD),
+    year0OutflowUSD: Math.round(year0OutflowUSD),
+    year1VacancyLossUSD: Math.round(year1VacancyLossUSD),
+    year1TotalCostsUSD: Math.round(year1TotalCostsUSD),
+    year1NetRentUSD: Math.round(year1NetRentUSD),
+    formulaExitPriceUSD: Math.round(formulaExitPriceUSD),
+    exitPriceUSD: Math.round(exitPriceUSD),
+    capitalGainUSD: Math.round(capitalGainUSD),
+    capitalGainsTaxUSD: Math.round(capitalGainsTaxUSD),
+    sellingCostsUSD: Math.round(sellingCostsUSD),
+    netExitProceedsUSD: Math.round(netExitProceedsUSD),
+    cashFlows: cashFlows.map((v) => Math.round(v)),
+    schedule,
+  };
+}

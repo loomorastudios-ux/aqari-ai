@@ -19,6 +19,7 @@ import {
   calculateAppreciationMetric,
   calculateIRRMetric,
   computeIrrFromCashflows,
+  calculateRealPropertyIrr,
 } from '../lib/underwriting';
 import {
   BENCHMARK_SOURCE_DATE,
@@ -26,6 +27,8 @@ import {
   NO_BENCHMARK_MESSAGE,
   findMarketBenchmark,
   compareWithMarketBenchmark,
+  findCityBenchmark,
+  getCityBenchmarkIrrDefaults,
 } from '../lib/marketBenchmarks';
 
 // In-process Upstash Redis REST server for deterministic persistent-storage tests
@@ -8269,6 +8272,167 @@ test('Prompt 9: Two-Row Navbar, City Autocomplete (1273 Cities), Paddle Qty=1 Lo
   assert.ok(appSrc.includes('bg-[#0A0A0A]') && appSrc.includes("localStorage.getItem('aqari_lang') === 'ar' ? 'ar' : 'en'"));
   assert.ok(indexHtml.includes('<html lang="en" dir="ltr"') && indexHtml.includes('content="notranslate"'));
 });
+
+test('PROMPT 11: Real DCF IRR solver, editable assumptions, and Mobile (<768px) Top Bar + Right Drawer', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  // 1. Validation: missing Purchase Price or Annual Rent blocks IRR cleanly
+  const emptyInputsIrr = calculateRealPropertyIrr({
+    purchasePriceUSD: 0,
+    annualRentUSD: 0,
+    holdingPeriodYears: 5,
+  });
+  assert.equal(emptyInputsIrr.valid, false);
+  assert.equal(emptyInputsIrr.irrPct, null);
+  assert.equal(emptyInputsIrr.irrStatus, 'insufficient_data');
+  assert.equal(emptyInputsIrr.validationError, 'أدخل السعر والإيجار لحساب IRR الحقيقي');
+
+  const missingRentIrr = calculateRealPropertyIrr({
+    purchasePriceUSD: 500000,
+    annualRentUSD: 0,
+    holdingPeriodYears: 5,
+  });
+  assert.equal(missingRentIrr.valid, false);
+  assert.equal(missingRentIrr.irrPct, null);
+  assert.equal(missingRentIrr.validationError, 'أدخل السعر والإيجار لحساب IRR الحقيقي');
+
+  // 2. Real DCF Cash Flow & Solver Check against verified city benchmark defaults (Dubai & London)
+  const dubaiBench = findCityBenchmark('Dubai');
+  assert.ok(dubaiBench);
+  const dubaiDefaults = getCityBenchmarkIrrDefaults(dubaiBench!);
+  assert.equal(dubaiDefaults.transferTaxPct, 4);
+  assert.equal(dubaiDefaults.capitalGainsTaxPct, 0);
+
+  const realDubai5Yr = calculateRealPropertyIrr({
+    purchasePriceUSD: 500000,
+    annualRentUSD: 44000,
+    serviceChargeAnnualUSD: 2500,
+    maintenanceAnnualUSD: 1500,
+    vacancyPct: 5,
+    annualPropertyTaxUSD: 0,
+    transferTaxPct: dubaiDefaults.transferTaxPct,
+    capitalGainsTaxPct: dubaiDefaults.capitalGainsTaxPct,
+    closingCostsPct: 2,
+    sellingCostsPct: 3,
+    annualRentGrowthPct: dubaiDefaults.rentGrowthPct,
+    annualAppreciationPct: dubaiDefaults.annualAppreciationPct,
+    holdingPeriodYears: 5,
+  });
+
+  assert.equal(realDubai5Yr.valid, true);
+  assert.equal(realDubai5Yr.irrStatus, 'ok');
+  assert.ok(realDubai5Yr.irrPct !== null && Number.isFinite(realDubai5Yr.irrPct));
+  assert.ok(realDubai5Yr.iterations <= 100);
+  assert.equal(realDubai5Yr.cashFlows.length, 6); // Year 0..5
+
+  // Verify Year 0 outflow = -Purchase - Transfer Tax - Closing Costs
+  const expectedYear0 = -(500000 + 500000 * 0.04 + 500000 * 0.02);
+  assert.ok(Math.abs(realDubai5Yr.cashFlows[0] - expectedYear0) < 1);
+
+  // Verify NPV(IRR) brackets 0 around 2-decimal rounded irrPct (exact within +/- 0.0001 tolerance)
+  const r = (realDubai5Yr.irrPct || 0) / 100;
+  const npvAtSolvedIrr = realDubai5Yr.cashFlows.reduce(
+    (sum, cf, t) => sum + cf / Math.pow(1 + r, t),
+    0
+  );
+  const npvLower = realDubai5Yr.cashFlows.reduce(
+    (sum, cf, t) => sum + cf / Math.pow(1 + (r - 0.0001), t),
+    0
+  );
+  const npvUpper = realDubai5Yr.cashFlows.reduce(
+    (sum, cf, t) => sum + cf / Math.pow(1 + (r + 0.0001), t),
+    0
+  );
+  assert.ok(
+    Math.abs(npvAtSolvedIrr) < 250 && npvLower >= 0 && npvUpper <= 0,
+    `Solved IRR ${realDubai5Yr.irrPct}% should bracket NPV=0 within 0.0001, got ${npvAtSolvedIrr} (${npvLower}..${npvUpper})`
+  );
+  assert.ok(realDubai5Yr.npvAt8PctUSD !== null);
+  assert.ok(realDubai5Yr.cashOnCashYear1Pct !== null);
+  assert.ok(realDubai5Yr.totalProfitUSD !== null);
+  assert.ok(realDubai5Yr.breakEvenYear !== null && realDubai5Yr.breakEvenYear >= 1);
+
+  // Changing Exit Price Override or Holding Period changes calculated IRR immediately (no hardcoded numbers)
+  const realDubai10Yr = calculateRealPropertyIrr({
+    purchasePriceUSD: 500000,
+    annualRentUSD: 44000,
+    serviceChargeAnnualUSD: 2500,
+    maintenanceAnnualUSD: 1500,
+    vacancyPct: 5,
+    transferTaxPct: dubaiDefaults.transferTaxPct,
+    capitalGainsTaxPct: dubaiDefaults.capitalGainsTaxPct,
+    annualRentGrowthPct: dubaiDefaults.rentGrowthPct,
+    annualAppreciationPct: dubaiDefaults.annualAppreciationPct,
+    holdingPeriodYears: 10,
+  });
+  assert.equal(realDubai10Yr.cashFlows.length, 11);
+  assert.notEqual(realDubai10Yr.irrPct, realDubai5Yr.irrPct);
+
+  const overrideExitIrr = calculateRealPropertyIrr({
+    purchasePriceUSD: 500000,
+    annualRentUSD: 44000,
+    vacancyPct: 5,
+    transferTaxPct: dubaiDefaults.transferTaxPct,
+    capitalGainsTaxPct: dubaiDefaults.capitalGainsTaxPct,
+    annualRentGrowthPct: dubaiDefaults.rentGrowthPct,
+    annualAppreciationPct: dubaiDefaults.annualAppreciationPct,
+    exitPriceOverrideUSD: 720000,
+    holdingPeriodYears: 5,
+  });
+  assert.equal(overrideExitIrr.exitPriceUSD, 720000);
+  assert.ok((overrideExitIrr.irrPct || 0) > (realDubai5Yr.irrPct || 0));
+
+  // 3. Negative cash flows across entire horizon -> no valid IRR
+  const allNegativeIrr = calculateRealPropertyIrr({
+    purchasePriceUSD: 500000,
+    annualRentUSD: 5000,
+    serviceChargeAnnualUSD: 8000,
+    maintenanceAnnualUSD: 5000,
+    vacancyPct: 10,
+    exitPriceOverrideUSD: 0,
+    sellingCostsPct: 0,
+    holdingPeriodYears: 5,
+  });
+  assert.equal(allNegativeIrr.valid, true);
+  assert.equal(allNegativeIrr.irrPct, null);
+  assert.equal(allNegativeIrr.irrStatus, 'negative_cashflows');
+  assert.equal(allNegativeIrr.irrError, 'IRR: لا يمكن حسابه - التدفقات سالبة');
+
+  // 4. YieldSimulator UI checks: starts empty, real DCF IRR, assumptions box, negative cashflow guard
+  const yieldSimSrc = fs.readFileSync(path.resolve('src/components/YieldSimulator.tsx'), 'utf8');
+  assert.ok(yieldSimSrc.includes("useState<string>('')"), 'Price/Rent drafts must start empty');
+  assert.ok(!yieldSimSrc.includes('capRate + 4.5') && !yieldSimSrc.includes('cityAvgCapRate + 4.8'));
+  assert.ok(yieldSimSrc.includes('calculateRealPropertyIrr'));
+  assert.ok(yieldSimSrc.includes('أدخل السعر والإيجار لحساب IRR الحقيقي'));
+  assert.ok(yieldSimSrc.includes('IRR: لا يمكن حسابه - التدفقات سالبة'));
+  assert.ok(yieldSimSrc.includes('sim-assumptions-box'));
+  assert.ok(yieldSimSrc.includes('NPV @ 8%'));
+  assert.ok(yieldSimSrc.includes('Cash-on-Cash Year 1'));
+  assert.ok(yieldSimSrc.includes('Break-even'));
+  assert.ok(yieldSimSrc.includes('[1, 3, 5, 10]'));
+
+  // 5. TerminalDashboard no longer uses fake capRate+4.5 / cityAvgCapRate+4.8 formulas
+  const termDashSrc = fs.readFileSync(path.resolve('src/components/TerminalDashboard.tsx'), 'utf8');
+  assert.ok(!termDashSrc.includes('optResult.blendedCapRate + 4.5'));
+  assert.ok(!termDashSrc.includes('advResult.cityAvgCapRate + 4.8'));
+  assert.ok(!termDashSrc.includes('forecastCap5Y + fcResult.priceGrowth12M * 1.4'));
+  assert.ok(termDashSrc.includes('computeSavedBenchmarkIrr'));
+
+  // 6. Mobile (<768px) Two-Row Top Bar + Right Drawer + Desktop (>768px) untouched + no overflow
+  const navSrc = fs.readFileSync(path.resolve('src/components/Navbar.tsx'), 'utf8');
+  const pwaBtnSrc = fs.readFileSync(path.resolve('src/components/PWAInstallButton.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+
+  assert.ok(navSrc.includes('md:hidden flex flex-col gap-2 w-full min-w-0'));
+  assert.ok(navSrc.includes('hidden md:flex flex-col gap-2 w-full min-w-0'));
+  assert.ok(navSrc.includes('<PWAInstallButton variant="navbar-icon" />'));
+  assert.ok(navSrc.includes('fixed top-0 right-0 bottom-0') && navSrc.includes('border-l border-white/15'));
+  assert.ok(navSrc.includes('truncateEmailMax18') && navSrc.includes('text-[12px]'));
+  assert.ok(pwaBtnSrc.includes("'navbar-icon'"));
+  assert.ok(appSrc.includes('overflow-x-clip'));
+  assert.ok(!navSrc.includes('®') && !yieldSimSrc.includes('®'));
+});
+
 
 
 

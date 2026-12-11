@@ -3427,7 +3427,7 @@ function AppContent() {
       <div
         id="landingPage"
         style={{ display: isTerminal ? 'none' : 'block' }}
-        className="min-h-screen bg-black text-slate-100 flex flex-col selection:bg-[#D4AF37]/30 selection:text-white relative"
+        className="min-h-screen bg-black text-slate-100 flex flex-col selection:bg-[#D4AF37]/30 selection:text-white relative overflow-x-clip"
       >
         <AmbientBackground />
         <CustomCursor />
@@ -3730,6 +3730,8 @@ function AppContent() {
               const el = document.getElementById('pricing');
               el?.scrollIntoView({ behavior: 'smooth' });
             }}
+            lang={lang}
+            marketLive={marketLive}
           />
 
           <CrossBorderMatrix

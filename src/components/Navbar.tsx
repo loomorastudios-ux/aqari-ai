@@ -8,6 +8,7 @@ import {
   PricingPublicPayload,
 } from '../../lib/plans';
 import { getPaddleEnvironment } from '../utils/paddleClient';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -46,6 +47,12 @@ export const HOMEPAGE_NAV_LINKS = [
   { id: 'news', label: 'News', labelAr: 'الأخبار', href: '#news', tag: 'WIRE' },
   { id: 'faq', label: 'FAQ', labelAr: 'الأسئلة الشائعة', href: '#faq', tag: 'HELP' },
 ] as const;
+
+export function truncateEmailMax18(email: string): string {
+  const clean = String(email || '').trim();
+  if (clean.length <= 18) return clean;
+  return `${clean.slice(0, 18)}...`;
+}
 
 interface NavbarProps {
   currentCurrency: CurrencyCode;
@@ -372,13 +379,13 @@ export const Navbar: React.FC<NavbarProps> = ({
         </>
       )}
 
-      {/* Mobile Hamburger Menu Drawer (zero horizontal overflow) */}
+      {/* Mobile / Tablet Hamburger Menu Drawer from RIGHT (zero horizontal overflow) */}
       <div className="xl:hidden">
         {!mobileSidebarOpen && (
           <button
             type="button"
             onClick={() => setMobileSidebarOpen(true)}
-            className="fixed left-3 bottom-4 z-50 inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-black/90 border border-[#D4AF37]/60 text-[#D4AF37] text-xs font-mono font-bold shadow-2xl backdrop-blur-xl cursor-pointer min-h-[44px]"
+            className="hidden md:inline-flex fixed right-4 bottom-4 z-50 items-center gap-2 px-3.5 py-2.5 rounded-xl bg-black/90 border border-[#D4AF37]/60 text-[#D4AF37] text-xs font-mono font-bold shadow-2xl backdrop-blur-xl cursor-pointer min-h-[44px]"
             aria-label="Show navigation sidebar"
           >
             <Menu className="w-4 h-4" />
@@ -388,12 +395,12 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {mobileSidebarOpen && (
           <div
-            className="fixed inset-0 z-50 bg-[#0A0A0A] overflow-y-auto overflow-x-hidden"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto overflow-x-hidden"
             onClick={() => setMobileSidebarOpen(false)}
           >
             <aside
               aria-label="Mobile Navigation Sidebar"
-              className="fixed top-0 left-0 bottom-0 w-72 max-w-[85vw] bg-[#0A0A0A] border-r border-white/15 p-4 flex flex-col justify-between shadow-2xl overflow-y-auto overflow-x-hidden"
+              className="fixed top-0 right-0 bottom-0 w-72 max-w-[85vw] bg-[#0A0A0A] border-l border-white/15 p-4 flex flex-col justify-between shadow-2xl overflow-y-auto overflow-x-hidden"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="space-y-4 overflow-y-auto overflow-x-hidden">
@@ -401,11 +408,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <span className="font-mono font-bold text-sm text-[#D4AF37]">
                     {isAr ? (
                       <>
-                        أقسام AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                        أقسام AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
                       </>
                     ) : (
                       <>
-                        AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup> SECTIONS
+                        AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup> SECTIONS
                       </>
                     )}
                   </span>
@@ -617,7 +624,140 @@ export const Navbar: React.FC<NavbarProps> = ({
             isScrolledDesktop ? 'xl:hidden' : ''
           }`}
         >
-          <div className="max-w-7xl mx-auto flex flex-col gap-2 w-full min-w-0">
+          <div className="max-w-7xl mx-auto w-full min-w-0">
+            {/* MOBILE ONLY (<768px): Two-Row Compact Top Bar with zero horizontal overflow */}
+            <div className="md:hidden flex flex-col gap-2 w-full min-w-0">
+              {/* Mobile Row 1: Logo AQARI AI™ (left) + Lang Toggle + Install Icon + Hamburger (right) */}
+              <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                <a
+                  href="#/landing"
+                  onClick={(e) => {
+                    if (onGoToHome) {
+                      e.preventDefault();
+                      onGoToHome();
+                    }
+                  }}
+                  className="flex items-center gap-2 shrink-0"
+                >
+                  <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#D4AF37] via-[#B8860B] to-[#996515] p-0.5 shadow-[0_0_12px_rgba(212,175,55,0.35)] shrink-0">
+                    <div className="w-full h-full bg-black rounded-[6px] flex items-center justify-center">
+                      <span className="font-mono font-black text-[11px] text-[#D4AF37] tracking-tighter">
+                        AQ
+                      </span>
+                    </div>
+                  </div>
+                  <span className="font-bold tracking-tight text-white text-sm whitespace-nowrap">
+                    AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                  </span>
+                </a>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onToggleLang && (
+                    <button
+                      type="button"
+                      onClick={onToggleLang}
+                      aria-label="Toggle language"
+                      title={isAr ? 'Switch to English' : 'التبديل إلى العربية'}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-mono font-bold text-zinc-200 hover:text-[#D4AF37] transition cursor-pointer min-h-[36px] shrink-0"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                      <span>{isAr ? 'EN' : 'عربي'}</span>
+                    </button>
+                  )}
+
+                  <PWAInstallButton variant="navbar-icon" />
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+                    className="p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer transition shrink-0"
+                    aria-label="Toggle mobile navigation sidebar"
+                  >
+                    {mobileSidebarOpen ? (
+                      <X className="w-4 h-4 text-[#D4AF37]" />
+                    ) : (
+                      <Menu className="w-4 h-4 text-white" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Mobile Row 2: Single row (12px font), email truncated (max 18 + ...), Pieces badge, Days Left badge */}
+              <div className="flex items-center justify-between gap-1.5 w-full min-w-0 pt-1.5 border-t border-white/[0.06] text-[12px] font-mono">
+                {user && license ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={onGoToTerminal}
+                      className="text-left text-[12px] font-sans font-medium text-white hover:text-[#D4AF37] truncate min-w-0 flex-1 cursor-pointer"
+                      title={user.email}
+                    >
+                      {truncateEmailMax18(user.email)}
+                    </button>
+                    <span
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className="text-[12px] px-1.5 py-0.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] font-semibold whitespace-nowrap shrink-0"
+                    >
+                      {!isPiecesLoaded
+                        ? '...'
+                        : license.isUnlimitedAnalyses
+                        ? isAr
+                          ? 'غير محدود'
+                          : 'Unlimited'
+                        : isAr
+                        ? `${license.analysesLeft ?? 0} قطعة`
+                        : `${license.analysesLeft ?? 0} Pieces`}
+                    </span>
+                    <span
+                      dir="ltr"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      className={`text-[12px] px-1.5 py-0.5 rounded-lg border whitespace-nowrap shrink-0 ${
+                        isExpired
+                          ? 'bg-rose-950/60 border-rose-500/40 text-rose-300 font-bold'
+                          : isFreePlan
+                          ? 'bg-white/[0.04] border-white/10 text-zinc-300'
+                          : 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
+                      }`}
+                    >
+                      {isFreePlan
+                        ? isAr
+                          ? 'بدون انتهاء'
+                          : 'No Expiry'
+                        : isExpired
+                        ? isAr
+                          ? 'منتهي'
+                          : 'Expired'
+                        : isAr
+                        ? `${daysLeft}ي متبقي`
+                        : `${daysLeft}d left`}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-[12px] text-zinc-300 font-sans truncate min-w-0 flex-1">
+                      {isAr ? 'زائر' : 'Guest'}
+                    </span>
+                    <span
+                      dir="ltr"
+                      className="text-[12px] px-1.5 py-0.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] font-semibold whitespace-nowrap shrink-0"
+                    >
+                      {isAr ? '3 قطع مجانية' : '3 Free Pieces'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenAuth}
+                      className="text-[12px] px-2.5 py-0.5 rounded-lg bg-[#D4AF37] text-black font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {isAr ? 'دخول' : 'Sign In'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* DESKTOP (>768px): Keep Two-Row Header from PROMPT 9 unchanged */}
+            <div className="hidden md:flex flex-col gap-2 w-full min-w-0">
             {/* ROW 1: Logo + Plan/Pieces/Days + Language Toggle + User Email (Truncated w/ Tooltip) */}
             <div className="flex items-center justify-between gap-2 sm:gap-3 w-full min-w-0">
               <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -930,6 +1070,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </a>
                 );
               })}
+            </div>
             </div>
           </div>
         </nav>

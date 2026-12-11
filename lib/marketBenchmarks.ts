@@ -37,6 +37,8 @@ export interface CityBenchmarkRecord {
   goldenVisa: string;
   goldenVisaUSD: number | null;
   rentalGrowthYoY: number;
+  annualAppreciationPct: number;
+  benchmarkInflationPct: number;
   foreignOwnership: string;
   taxSource: string;
   source: string;
@@ -67,6 +69,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$650K',
     goldenVisaUSD: 650000,
     rentalGrowthYoY: 7.2,
+    annualAppreciationPct: 3.5,
+    benchmarkInflationPct: 1.1,
     foreignOwnership: '100% Freehold in ITC Zones',
     taxSource: 'Oman MoHUP / Royal Decree 29/2018 (ITC)',
     source: 'Oman MoHUP / NCSI / Global Property Guide',
@@ -95,6 +99,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$545K',
     goldenVisaUSD: 545000,
     rentalGrowthYoY: 11.5,
+    annualAppreciationPct: 5.2,
+    benchmarkInflationPct: 2.0,
     foreignOwnership: '100% Freehold Designated Areas',
     taxSource: 'Dubai Land Department (DLD) & UAE FTA',
     source: 'Dubai Land Department (DLD) / FTA / Property Monitor',
@@ -123,6 +129,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$545K',
     goldenVisaUSD: 545000,
     rentalGrowthYoY: 8.1,
+    annualAppreciationPct: 3.8,
+    benchmarkInflationPct: 2.0,
     foreignOwnership: '100% Freehold Investment Zones',
     taxSource: 'Abu Dhabi DMT & UAE FTA',
     source: 'Abu Dhabi DMT / DARI / UAE FTA',
@@ -151,6 +159,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$1.06M',
     goldenVisaUSD: 1060000,
     rentalGrowthYoY: 14.8,
+    annualAppreciationPct: 6.5,
+    benchmarkInflationPct: 1.8,
     foreignOwnership: 'Foreign Freehold via REGA Approval',
     taxSource: 'Saudi REGA / ZATCA RETT',
     source: 'Saudi REGA / ZATCA / GASTAT',
@@ -179,6 +189,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$1.06M',
     goldenVisaUSD: 1060000,
     rentalGrowthYoY: 9.2,
+    annualAppreciationPct: 4.2,
+    benchmarkInflationPct: 1.8,
     foreignOwnership: 'Foreign Freehold via REGA Approval',
     taxSource: 'Saudi REGA / ZATCA RETT',
     source: 'Saudi REGA / ZATCA / Knight Frank KSA',
@@ -207,6 +219,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$1M',
     goldenVisaUSD: 1000000,
     rentalGrowthYoY: 5.4,
+    annualAppreciationPct: 3.0,
+    benchmarkInflationPct: 1.4,
     foreignOwnership: '100% Freehold Designated Zones',
     taxSource: 'Qatar Ministry of Justice Registry',
     source: 'Qatar MOJ Real Estate Registry / Cushman',
@@ -235,6 +249,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: 'None',
     goldenVisaUSD: null,
     rentalGrowthYoY: 5.8,
+    annualAppreciationPct: 3.2,
+    benchmarkInflationPct: 2.5,
     foreignOwnership: 'Freehold & Leasehold Open',
     taxSource: 'UK HMRC SDLT & Non-Resident CGT',
     source: 'UK HMRC / HM Land Registry / ONS',
@@ -263,6 +279,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$800K',
     goldenVisaUSD: 800000,
     rentalGrowthYoY: 4.9,
+    annualAppreciationPct: 3.6,
+    benchmarkInflationPct: 2.8,
     foreignOwnership: '100% Freehold / Condo / Co-op',
     taxSource: 'IRS / NYC DOF / NYS Tax',
     source: 'IRS / FHFA / NYC Dept. of Finance',
@@ -291,6 +309,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$800K',
     goldenVisaUSD: 800000,
     rentalGrowthYoY: 6.4,
+    annualAppreciationPct: 4.8,
+    benchmarkInflationPct: 2.8,
     foreignOwnership: '100% Freehold Worldwide',
     taxSource: 'Florida DOR / IRS FIRPTA',
     source: 'IRS / FHFA / Florida Dept. of Revenue',
@@ -319,6 +339,8 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     goldenVisa: '$1.85M',
     goldenVisaUSD: 1850000,
     rentalGrowthYoY: 4.2,
+    annualAppreciationPct: 3.4,
+    benchmarkInflationPct: 2.3,
     foreignOwnership: 'Non-Landed Condos (60% Foreign ABSD)',
     taxSource: 'IRAS ABSD Schedule & URA REALIS',
     source: 'Singapore IRAS / URA REALIS',
@@ -331,6 +353,77 @@ export const BENCHMARKS: CityBenchmarkRecord[] = [
     currency: 'SGD',
   },
 ];
+
+export function parseBenchmarkCapitalGainsPct(capitalGainsTax?: string | null): number {
+  const raw = String(capitalGainsTax || '').trim();
+  if (!raw || /^0%/.test(raw) || /tax-free/i.test(raw)) return 0;
+  const rangeMatch = /(\d+(?:\.\d+)?)\s*%?\s*[-–]\s*(\d+(?:\.\d+)?)\s*%/.exec(raw);
+  if (rangeMatch) {
+    const low = Number(rangeMatch[1]);
+    const high = Number(rangeMatch[2]);
+    if (Number.isFinite(low) && Number.isFinite(high)) {
+      return Number(((low + high) / 2).toFixed(1));
+    }
+  }
+  const singleMatch = /(\d+(?:\.\d+)?)\s*%/.exec(raw);
+  if (singleMatch) {
+    const val = Number(singleMatch[1]);
+    if (Number.isFinite(val)) return val;
+  }
+  return 0;
+}
+
+export interface CityBenchmarkIrrDefaults {
+  city: string;
+  country: string;
+  pricePerSqmUSD: number;
+  grossYieldPct: number;
+  transferTaxPct: number;
+  capitalGainsTaxPct: number;
+  capitalGainsTaxLabel: string;
+  taxSource: string;
+  rentGrowthPct: number;
+  rentGrowthSource: string;
+  annualAppreciationPct: number;
+  appreciationSource: string;
+  sourceName: string;
+  sourceUrl: string;
+  lastUpdated: string;
+}
+
+export function getCityBenchmarkIrrDefaults(
+  cityBenchmark: CityBenchmarkRecord,
+  liveInflationEntry?: { value: number; year?: string } | null
+): CityBenchmarkIrrDefaults {
+  const hasLiveInflation =
+    Boolean(liveInflationEntry) &&
+    typeof liveInflationEntry?.value === 'number' &&
+    Number.isFinite(liveInflationEntry.value);
+  const rentGrowthPct = hasLiveInflation
+    ? Number(liveInflationEntry!.value.toFixed(2))
+    : cityBenchmark.benchmarkInflationPct;
+  const rentGrowthSource = hasLiveInflation
+    ? `World Bank CPI ${liveInflationEntry?.year || ''} (${cityBenchmark.countryIso3})`
+    : `World Bank / ${cityBenchmark.sourceName} CPI Benchmark`;
+
+  return {
+    city: cityBenchmark.city,
+    country: cityBenchmark.country,
+    pricePerSqmUSD: cityBenchmark.pricePerSqmUSD,
+    grossYieldPct: cityBenchmark.grossYield,
+    transferTaxPct: cityBenchmark.transferTax,
+    capitalGainsTaxPct: parseBenchmarkCapitalGainsPct(cityBenchmark.capitalGainsTax),
+    capitalGainsTaxLabel: cityBenchmark.capitalGainsTax,
+    taxSource: cityBenchmark.taxSource,
+    rentGrowthPct,
+    rentGrowthSource,
+    annualAppreciationPct: cityBenchmark.annualAppreciationPct,
+    appreciationSource: `${cityBenchmark.sourceName} (${cityBenchmark.lastUpdated || BENCHMARK_SOURCE_DATE})`,
+    sourceName: cityBenchmark.sourceName || cityBenchmark.source,
+    sourceUrl: cityBenchmark.sourceUrl,
+    lastUpdated: cityBenchmark.lastUpdated || cityBenchmark.sourceDate || BENCHMARK_SOURCE_DATE,
+  };
+}
 
 export interface BenchmarkFreshnessResult {
   lastUpdated: string;

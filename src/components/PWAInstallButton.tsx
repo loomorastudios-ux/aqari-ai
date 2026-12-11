@@ -3,7 +3,7 @@ import { Download, Share2, PlusSquare, X, Check, Smartphone, Monitor } from 'luc
 import { usePWAInstall } from '../utils/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'navbar' | 'hero' | 'floating' | 'footer';
+  variant?: 'navbar' | 'navbar-icon' | 'hero' | 'floating' | 'footer';
   className?: string;
 }
 
@@ -41,11 +41,45 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   };
 
   if (justInstalled) {
+    if (variant === 'navbar-icon') {
+      return (
+        <div
+          className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-xl bg-emerald-950/80 border border-emerald-500/50 text-emerald-400 inline-flex items-center justify-center shrink-0 ${className}`}
+          title="App Installed"
+          aria-label="App Installed"
+        >
+          <Check className="w-4 h-4" />
+        </div>
+      );
+    }
     return (
       <div className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-950/80 border border-emerald-500/50 text-emerald-400 text-xs font-mono">
         <Check className="w-4 h-4" />
         <span>App Installed!</span>
       </div>
+    );
+  }
+
+  if (variant === 'navbar-icon') {
+    return (
+      <>
+        <button
+          onClick={handleInstallClick}
+          type="button"
+          title="Install AQARI AI App"
+          aria-label="Install App"
+          className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-[#D4AF37]/40 hover:border-[#D4AF37] text-[#D4AF37] inline-flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0 ${className}`}
+        >
+          <Download className="w-4 h-4 shrink-0" />
+        </button>
+
+        {showInstructionsModal && (
+          <InstallInstructionsModal
+            isIOS={isIOS}
+            onClose={() => setShowInstructionsModal(false)}
+          />
+        )}
+      </>
     );
   }
 
