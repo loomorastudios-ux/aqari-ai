@@ -49,8 +49,23 @@ export const MarqueeTicker: React.FC<MarqueeTickerProps> = ({ marketLive }) => {
   const items = [...cityBenchmarkItems, ...macroItems];
 
   return (
-    <div className="w-full bg-black/75 border-y border-white/[0.08] backdrop-blur-md overflow-hidden py-2.5 z-20 relative select-none">
-      <div className="flex items-center">
+    <div className="w-full bg-black/75 border-y border-white/[0.08] backdrop-blur-md overflow-x-clip py-2 z-20 relative select-none">
+      {/* MOBILE ONLY (<768px): Full Benchmark text wraps 2 lines, no cut-off, no horizontal scroll */}
+      <div
+        className="md:hidden px-3 py-1 text-center text-[11px] leading-snug font-mono uppercase tracking-wide text-[#D4AF37] break-words"
+        title={`Source: ${BENCHMARK_SOURCE_NAME} (${BENCHMARK_SOURCE_DATE})`}
+      >
+        <div className="inline-flex items-center justify-center gap-1.5 font-bold">
+          <Activity className="w-3 h-3 text-[#D4AF37] shrink-0" />
+          <span>BENCHMARK - {BENCHMARK_SOURCE_DATE.toUpperCase()}</span>
+          <span className="text-zinc-500">•</span>
+        </div>{' '}
+        <span className="text-[10px] text-zinc-300 font-normal">
+          PUBLIC MARKET REPORTS / NUMBEO / GLOBAL PROPERTY GUIDE
+        </span>
+      </div>
+
+      <div className="hidden md:flex items-center overflow-hidden">
         {/* Market Benchmark Badge */}
         <div
           className="flex items-center gap-2 px-3 py-1 bg-[#D4AF37]/10 border border-[#D4AF37]/30 rounded-full text-[10px] font-mono uppercase tracking-wider text-[#D4AF37] shrink-0 ml-4 mr-3"

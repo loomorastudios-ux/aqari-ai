@@ -36,6 +36,8 @@ import {
   PanelLeftOpen,
   Coins,
   Globe,
+  Copy,
+  Check,
 } from 'lucide-react';
 
 export const HOMEPAGE_NAV_LINKS = [
@@ -87,6 +89,17 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [desktopSidebarVisible, setDesktopSidebarVisible] = useState(true);
   const [isScrolledDesktop, setIsScrolledDesktop] = useState(false);
   const [activeSectionId, setActiveSectionId] = useState<string>('properties');
+  const [emailCopied, setEmailCopied] = useState(false);
+
+  const handleCopyEmail = async (email: string) => {
+    try {
+      await navigator.clipboard.writeText(email);
+      setEmailCopied(true);
+      window.setTimeout(() => setEmailCopied(false), 1800);
+    } catch {
+      // Clipboard API unavailable
+    }
+  };
 
   useEffect(() => {
     const handleScroll = () => {
@@ -486,6 +499,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
 
               <div className="pt-3 border-t border-white/[0.08] space-y-2">
+                <div className="md:hidden">
+                  <PWAInstallButton />
+                </div>
                 {onToggleLang && (
                   <button
                     type="button"
@@ -575,27 +591,57 @@ export const Navbar: React.FC<NavbarProps> = ({
         )}
 
         {offerActive && offerHeadline && (
-          <div className="bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#D4AF37] text-black text-xs font-semibold py-1.5 px-4 text-center tracking-wide flex flex-wrap items-center justify-center gap-2 shadow-lg">
-            <Flame className="w-4 h-4 fill-amber-900 text-amber-900 shrink-0" />
-            <span>{offerHeadline}</span>
-            {(config.discount.percent > 0 || config.discount.code) && (
-              <span
-                dir="ltr"
-                style={{ fontVariantNumeric: 'tabular-nums' }}
-                className="bg-black text-[#D4AF37] px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider"
+          <>
+            {/* MOBILE ONLY (<768px): 2 lines centered, 13px, black on gold, NO truncation */}
+            <div className="md:hidden bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#D4AF37] text-black text-[13px] leading-snug font-semibold py-2 px-3 text-center tracking-wide shadow-lg space-y-1">
+              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                <Flame className="w-3.5 h-3.5 fill-amber-900 text-amber-900 shrink-0" />
+                <span>{offerHeadline}</span>
+              </div>
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                {(config.discount.percent > 0 || config.discount.code) && (
+                  <span
+                    dir="ltr"
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                    className="bg-black text-[#D4AF37] px-2 py-0.5 rounded text-[11px] font-mono font-bold tracking-wider"
+                  >
+                    {config.discount.percent > 0 ? `-${config.discount.percent}%` : ''}
+                    {config.discount.code ? `${config.discount.percent > 0 ? ' • ' : ''}${config.discount.code}` : ''}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenPricing}
+                  className="underline font-bold hover:opacity-80 transition cursor-pointer text-[13px]"
+                >
+                  {isAr ? 'استفد من العرض' : 'Claim Offer'} &rarr;
+                </button>
+              </div>
+            </div>
+
+            {/* DESKTOP (>=768px): Unchanged single-row Launch Offer banner */}
+            <div className="hidden md:flex bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#D4AF37] text-black text-xs font-semibold py-1.5 px-4 text-center tracking-wide flex-wrap items-center justify-center gap-2 shadow-lg">
+              <Flame className="w-4 h-4 fill-amber-900 text-amber-900 shrink-0" />
+              <span>{offerHeadline}</span>
+              {(config.discount.percent > 0 || config.discount.code) && (
+                <span
+                  dir="ltr"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                  className="bg-black text-[#D4AF37] px-2 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider"
+                >
+                  {config.discount.percent > 0 ? `-${config.discount.percent}%` : ''}
+                  {config.discount.code ? `${config.discount.percent > 0 ? ' • ' : ''}${config.discount.code}` : ''}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onOpenPricing}
+                className="ml-2 underline font-bold hover:opacity-80 transition cursor-pointer text-[11px]"
               >
-                {config.discount.percent > 0 ? `-${config.discount.percent}%` : ''}
-                {config.discount.code ? `${config.discount.percent > 0 ? ' • ' : ''}${config.discount.code}` : ''}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={onOpenPricing}
-              className="ml-2 underline font-bold hover:opacity-80 transition cursor-pointer text-[11px]"
-            >
-              {isAr ? 'استفد من العرض' : 'Claim Offer'} &rarr;
-            </button>
-          </div>
+                {isAr ? 'استفد من العرض' : 'Claim Offer'} &rarr;
+              </button>
+            </div>
+          </>
         )}
 
         {isExpired && (
@@ -625,10 +671,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           }`}
         >
           <div className="max-w-7xl mx-auto w-full min-w-0">
-            {/* MOBILE ONLY (<768px): Two-Row Compact Top Bar with zero horizontal overflow */}
+            {/* MOBILE ONLY (<768px): 3 Clear Rows with zero truncation & zero horizontal overflow */}
             <div className="md:hidden flex flex-col gap-2 w-full min-w-0">
-              {/* Mobile Row 1: Logo AQARI AI™ (left) + Lang Toggle + Install Icon + Hamburger (right) */}
-              <div className="flex items-center justify-between gap-2 w-full min-w-0">
+              {/* Mobile Row 1: Logo AQARI AI™ (left) + [عربي] + [☰] (right), height 44px, no overlap */}
+              <div className="flex items-center justify-between gap-2 w-full min-w-0 h-[44px]">
                 <a
                   href="#/landing"
                   onClick={(e) => {
@@ -651,26 +697,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </span>
                 </a>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   {onToggleLang && (
                     <button
                       type="button"
                       onClick={onToggleLang}
                       aria-label="Toggle language"
                       title={isAr ? 'Switch to English' : 'التبديل إلى العربية'}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-mono font-bold text-zinc-200 hover:text-[#D4AF37] transition cursor-pointer min-h-[36px] shrink-0"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[12px] font-mono font-bold text-zinc-200 hover:text-[#D4AF37] transition cursor-pointer min-h-[36px] shrink-0"
                     >
                       <Globe className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
                       <span>{isAr ? 'EN' : 'عربي'}</span>
                     </button>
                   )}
 
-                  <PWAInstallButton variant="navbar-icon" />
-
                   <button
                     type="button"
                     onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
-                    className="p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer transition shrink-0"
+                    className="p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer transition shrink-0"
                     aria-label="Toggle mobile navigation sidebar"
                   >
                     {mobileSidebarOpen ? (
@@ -682,22 +726,39 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               </div>
 
-              {/* Mobile Row 2: Single row (12px font), email truncated (max 18 + ...), Pieces badge, Days Left badge */}
-              <div className="flex items-center justify-between gap-1.5 w-full min-w-0 pt-1.5 border-t border-white/[0.06] text-[12px] font-mono">
-                {user && license ? (
-                  <>
+              {user && license ? (
+                <>
+                  {/* Mobile Row 2: Full email on its own line, NOT truncated, 12px + copy icon */}
+                  <div className="flex items-center justify-center gap-1.5 w-full min-w-0 pt-1.5 border-t border-white/[0.06]">
                     <button
                       type="button"
                       onClick={onGoToTerminal}
-                      className="text-left text-[12px] font-sans font-medium text-white hover:text-[#D4AF37] truncate min-w-0 flex-1 cursor-pointer"
-                      title={user.email}
+                      dir="ltr"
+                      className="text-[12px] font-sans font-medium text-white hover:text-[#D4AF37] break-all text-center cursor-pointer"
                     >
-                      {truncateEmailMax18(user.email)}
+                      {user.email}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyEmail(user.email)}
+                      aria-label={emailCopied ? 'Email copied' : 'Copy email'}
+                      title={emailCopied ? 'Copied' : 'Copy email'}
+                      className="p-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 hover:text-[#D4AF37] shrink-0 cursor-pointer transition"
+                    >
+                      {emailCopied ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Mobile Row 3: [X Pieces] [No Expiry] as 2 pills side by side centered */}
+                  <div className="flex items-center justify-center gap-2 w-full flex-wrap text-[12px] font-mono">
                     <span
                       dir="ltr"
                       style={{ fontVariantNumeric: 'tabular-nums' }}
-                      className="text-[12px] px-1.5 py-0.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] font-semibold whitespace-nowrap shrink-0"
+                      className="text-[12px] px-2.5 py-0.5 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] font-semibold whitespace-nowrap shrink-0"
                     >
                       {!isPiecesLoaded
                         ? '...'
@@ -712,7 +773,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span
                       dir="ltr"
                       style={{ fontVariantNumeric: 'tabular-nums' }}
-                      className={`text-[12px] px-1.5 py-0.5 rounded-lg border whitespace-nowrap shrink-0 ${
+                      className={`text-[12px] px-2.5 py-0.5 rounded-full border whitespace-nowrap shrink-0 ${
                         isExpired
                           ? 'bg-rose-950/60 border-rose-500/40 text-rose-300 font-bold'
                           : isFreePlan
@@ -732,28 +793,25 @@ export const Navbar: React.FC<NavbarProps> = ({
                         ? `${daysLeft}ي متبقي`
                         : `${daysLeft}d left`}
                     </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-[12px] text-zinc-300 font-sans truncate min-w-0 flex-1">
-                      {isAr ? 'زائر' : 'Guest'}
-                    </span>
-                    <span
-                      dir="ltr"
-                      className="text-[12px] px-1.5 py-0.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] font-semibold whitespace-nowrap shrink-0"
-                    >
-                      {isAr ? '3 قطع مجانية' : '3 Free Pieces'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onOpenAuth}
-                      className="text-[12px] px-2.5 py-0.5 rounded-lg bg-[#D4AF37] text-black font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {isAr ? 'دخول' : 'Sign In'}
-                    </button>
-                  </>
-                )}
-              </div>
+                  </div>
+                </>
+              ) : (
+                <div className="flex items-center justify-center gap-2 w-full pt-1.5 border-t border-white/[0.06] text-[12px] font-mono flex-wrap">
+                  <span
+                    dir="ltr"
+                    className="text-[12px] px-2.5 py-0.5 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[#D4AF37] font-semibold whitespace-nowrap shrink-0"
+                  >
+                    {isAr ? '3 قطع مجانية' : '3 Free Pieces'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    className="text-[12px] px-3 py-0.5 rounded-full bg-[#D4AF37] text-black font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isAr ? 'دخول' : 'Sign In'}
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* DESKTOP (>768px): Keep Two-Row Header from PROMPT 9 unchanged */}

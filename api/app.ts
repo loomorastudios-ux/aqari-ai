@@ -5281,8 +5281,8 @@ async function verifyAdminRequest(
 }
 
 const ADMIN_STATS_CACHE_KEY = 'aqari:admin_stats_cache:v1';
-const ADMIN_STATS_TTL_MS = 5 * 60 * 1000;
-const ADMIN_STATS_TTL_SECONDS = 300;
+const ADMIN_STATS_TTL_MS = 30 * 1000;
+const ADMIN_STATS_TTL_SECONDS = 30;
 
 interface AdminStatsPayload {
   totalUsers: number;
@@ -5598,8 +5598,26 @@ function sanitizeServerErrorText(msg: unknown): string {
 // 6. MAIN SERVERLESS HANDLER (NEVER RETURNS 500 EXCEPT FATAL INTERNAL ERRORS)
 // =========================================================================
 
-function sendSafeJsonResponse(req: any, res: any, statusCode: number, payload: Record<string, any>) {
+function applyMainApiCors(req: any, res: any): void {
   applyAdminOnlyCors(req, res);
+  try {
+    const existingOrigin =
+      typeof res?.getHeader === 'function' ? res.getHeader('Access-Control-Allow-Origin') : undefined;
+    if (!existingOrigin) {
+      res?.setHeader?.('Access-Control-Allow-Origin', '*');
+    }
+    res?.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res?.setHeader?.(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, x-admin-token'
+    );
+  } catch {
+    // Never allow header setting to throw inside serverless entrypoints
+  }
+}
+
+function sendSafeJsonResponse(req: any, res: any, statusCode: number, payload: Record<string, any>) {
+  applyMainApiCors(req, res);
   try {
     if (typeof res?.status === 'function' && typeof res?.json === 'function') {
       return res.status(statusCode).json(payload);
@@ -5614,7 +5632,7 @@ function sendSafeJsonResponse(req: any, res: any, statusCode: number, payload: R
 }
 
 export default async function handler(req: any, res: any) {
-  applyAdminOnlyCors(req, res);
+  applyMainApiCors(req, res);
   if (String(req?.method || '').toUpperCase() === 'OPTIONS') {
     if (typeof res?.status === 'function' && typeof res?.end === 'function') {
       return res.status(200).end();
@@ -5632,7 +5650,7 @@ export default async function handler(req: any, res: any) {
   let action = '';
   let url: URL;
   try {
-    applyAdminOnlyCors(req, res);
+    applyMainApiCors(req, res);
 
     try {
       url = new URL(req?.url || '/api/app', `http://${req?.headers?.host || 'localhost:3000'}`);
@@ -5901,23 +5919,90 @@ export default async function handler(req: any, res: any) {
 
       case 'admingetstats':
       case 'getstats': {
-        const adminAuth = await requireAdmin(req);
-        if (!adminAuth.ok) {
-          return res.status(adminAuth.status).json({
-            ok: false,
-            success: false,
-            error: adminAuth.error,
-            ...(adminAuth.code ? { code: adminAuth.code } : {}),
-            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
-          });
-        }
         if (req.method !== 'GET' && req.method !== 'POST') {
           return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
-        const stats = await computeAdminStatsWithCache();
+        const rawHdrTok = req?.headers?.['x-admin-token'] ?? req?.headers?.['X-Admin-Token'];
+        const hdrTok = Array.isArray(rawHdrTok) ? String(rawHdrTok[0] || '').trim() : String(rawHdrTok || '').trim();
+        const bodyTok = String(parsedBody?.adminToken ?? parsedBody?.admin_token ?? '').trim();
+        const queryTok = String(getQueryParam(req, url, 'adminToken') || '').trim();
+        const providedTok = hdrTok || bodyTok || queryTok;
+        const hasAnyTokenInput =
+          Boolean(providedTok) ||
+          Boolean(
+            req?.headers &&
+              (Object.prototype.hasOwnProperty.call(req.headers, 'x-admin-token') ||
+                Object.prototype.hasOwnProperty.call(req.headers, 'X-Admin-Token'))
+          ) ||
+          parsedBody?.adminToken !== undefined ||
+          parsedBody?.admin_token !== undefined;
+
+        if (hasAnyTokenInput) {
+          const configuredTok = getConfiguredAdminToken();
+          if (!configuredTok) {
+            return res.status(503).json({
+              ok: false,
+              success: false,
+              error: 'ADMIN_TOKEN missing in Vercel Main',
+              code: 'ADMIN_TOKEN_MISSING',
+              missing: ['ADMIN_TOKEN'],
+            });
+          }
+          if (!providedTok || !verifyAdminTokenValue(providedTok)) {
+            return res.status(401).json({
+              ok: false,
+              success: false,
+              error: 'ADMIN_TOKEN_MISMATCH',
+              code: 'ADMIN_TOKEN_MISMATCH',
+            });
+          }
+        } else {
+          const adminAuth = await requireAdmin(req);
+          if (!adminAuth.ok) {
+            return res.status(adminAuth.status).json({
+              ok: false,
+              success: false,
+              error: adminAuth.error,
+              ...(adminAuth.code ? { code: adminAuth.code } : {}),
+              ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+            });
+          }
+        }
+
+        let stats: AdminStatsPayload;
+        try {
+          stats = await computeAdminStatsWithCache();
+        } catch {
+          stats = {
+            totalUsers: 0,
+            activePlans: 0,
+            expiring24h: 0,
+            expiring7d: 0,
+            totalPaidUsers: 0,
+            totalAnalyses: 0,
+            totalPieces: 0,
+            totalRevenue: 0,
+            pendingEnterprise: 0,
+            unreadInbox: 0,
+            last24hAnalyses: 0,
+            last24hPayments: 0,
+            cached: false,
+            generatedAt: new Date().toISOString(),
+          };
+        }
         return res.status(200).json({
           ok: true,
           success: true,
+          stats: {
+            totalUsers: stats.totalUsers,
+            activePlans: stats.activePlans,
+            expiring24h: stats.expiring24h,
+            expiring7d: stats.expiring7d,
+            totalRevenue: stats.totalRevenue,
+            totalPieces: stats.totalPieces,
+            pendingEnterprise: stats.pendingEnterprise,
+            unreadInbox: stats.unreadInbox,
+          },
           ...stats,
         });
       }
@@ -5946,6 +6031,11 @@ export default async function handler(req: any, res: any) {
         )
           .trim()
           .toLowerCase();
+        const pageVal = Math.max(1, Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1);
+        const limitVal = Math.min(
+          100,
+          Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20)
+        );
         const allUsers = await getAllUsersFromAppDb();
         const filtered = queryText
           ? allUsers.filter(
@@ -5955,9 +6045,13 @@ export default async function handler(req: any, res: any) {
                 String(u?.plan || '').toLowerCase().includes(queryText)
             )
           : allUsers;
+        const total = filtered.length;
+        const totalPages = Math.max(1, Math.ceil(total / limitVal));
+        const startIdx = (pageVal - 1) * limitVal;
+        const pageSlice = filtered.slice(startIdx, startIdx + limitVal);
 
         const users = await Promise.all(
-          filtered.map(async (u) => {
+          pageSlice.map(async (u) => {
             const planKey = normalizePlanKey(u.plan);
             const planDef = PLAN_DEFINITIONS[planKey];
             const license = await computeServerLicenseStatus(u);
@@ -5996,7 +6090,11 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({
           ok: true,
           success: true,
-          total: users.length,
+          total,
+          page: pageVal,
+          limit: limitVal,
+          totalPages,
+          hasMore: startIdx + pageSlice.length < total,
           users,
           items: users,
         });
@@ -17060,7 +17158,7 @@ Return JSON with:
         });
     }
   } catch (err: any) {
-    applyAdminOnlyCors(req, res);
+    applyMainApiCors(req, res);
     const missingStorage = getMissingStorageEnvNames();
     if (err instanceof StorageUnavailableError || err?.name === 'StorageUnavailableError') {
       console.error(`/api/app?action=${action} storage unavailable`, missingStorage.length ? { missing: missingStorage } : {});

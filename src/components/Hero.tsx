@@ -64,7 +64,6 @@ export const Hero: React.FC<HeroProps> = ({
           timeZone: tz,
           hour: '2-digit',
           minute: '2-digit',
-          second: '2-digit',
           hour12: false,
         }).format(now);
 
@@ -79,7 +78,7 @@ export const Hero: React.FC<HeroProps> = ({
     };
 
     updateTimes();
-    const interval = setInterval(updateTimes, 1000);
+    const interval = setInterval(updateTimes, 30000);
     return () => clearInterval(interval);
   }, []);
 

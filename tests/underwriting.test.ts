@@ -3125,7 +3125,8 @@ test('Admin & App CORS + Cross-Domain Session: allowlisted origins echo Origin, 
       );
     }
 
-    // Disallowed / arbitrary origins NEVER get * or reflected Access-Control-Allow-Origin
+    // Disallowed / arbitrary origins: /api/admin never returns * or reflected origin;
+    // /api/app returns * (WITHOUT Access-Control-Allow-Credentials) per Admin Link universal CORS fix
     for (const badOrigin of [
       'https://evil.com',
       'https://other-admin.vercel.app',
@@ -3137,9 +3138,19 @@ test('Admin & App CORS + Cross-Domain Session: allowlisted origins echo Origin, 
         headers: { origin: badOrigin },
       });
       assert.equal(optBlocked.statusCode, 200);
-      assert.equal(optBlocked.headers['Access-Control-Allow-Origin'], undefined);
-      assert.equal(optBlocked.headers['Access-Control-Allow-Credentials'], undefined);
-      assert.notEqual(optBlocked.headers['Access-Control-Allow-Origin'], '*');
+      if (fn === invokeAdminApi) {
+        assert.equal(optBlocked.headers['Access-Control-Allow-Origin'], undefined);
+        assert.equal(optBlocked.headers['Access-Control-Allow-Credentials'], undefined);
+        assert.notEqual(optBlocked.headers['Access-Control-Allow-Origin'], '*');
+      } else {
+        assert.equal(optBlocked.headers['Access-Control-Allow-Origin'], '*');
+        assert.equal(optBlocked.headers['Access-Control-Allow-Credentials'], undefined);
+        assert.equal(optBlocked.headers['Access-Control-Allow-Methods'], 'GET, POST, OPTIONS');
+        assert.equal(
+          optBlocked.headers['Access-Control-Allow-Headers'],
+          'Content-Type, Authorization, x-admin-token'
+        );
+      }
     }
   }
 
@@ -8446,9 +8457,9 @@ test('PROMPT 11: Real DCF IRR solver, editable assumptions, and Mobile (<768px) 
 
   assert.ok(navSrc.includes('md:hidden flex flex-col gap-2 w-full min-w-0'));
   assert.ok(navSrc.includes('hidden md:flex flex-col gap-2 w-full min-w-0'));
-  assert.ok(navSrc.includes('<PWAInstallButton variant="navbar-icon" />'));
+  assert.ok(navSrc.includes('<PWAInstallButton />'));
   assert.ok(navSrc.includes('fixed top-0 right-0 bottom-0') && navSrc.includes('border-l border-white/15'));
-  assert.ok(navSrc.includes('truncateEmailMax18') && navSrc.includes('text-[12px]'));
+  assert.ok(navSrc.includes('h-[44px]') && navSrc.includes('handleCopyEmail') && navSrc.includes('text-[12px]'));
   assert.ok(pwaBtnSrc.includes("'navbar-icon'"));
   assert.ok(appSrc.includes('overflow-x-clip'));
   assert.ok(!navSrc.includes('®') && !yieldSimSrc.includes('®'));
@@ -8682,6 +8693,77 @@ test('PROMPT MAIN FIX: Link Admin — CORS preflight/headers, missing ADMIN_TOKE
   });
   assert.equal(benchAiRes.statusCode, 200);
   assert.equal(benchAiRes.data.ok, true);
+
+  // 7. ADMIN_TOKEN_MISMATCH returns 401 with CORS (never empty / Failed to fetch)
+  const mismatchHdr = await invokeApi({
+    action: 'adminGetStats',
+    method: 'GET',
+    headers: { origin: 'https://new-admin-preview.vercel.app', 'x-admin-token': 'wrong-token-xyz' },
+  });
+  assert.equal(mismatchHdr.statusCode, 401);
+  assert.equal(mismatchHdr.headers['Access-Control-Allow-Origin'], '*');
+  assert.equal(mismatchHdr.data.ok, false);
+  assert.equal(mismatchHdr.data.error, 'ADMIN_TOKEN_MISMATCH');
+
+  const mismatchBody = await invokeApi({
+    action: 'adminGetStats',
+    method: 'POST',
+    headers: { origin: 'https://some-random-domain.example' },
+    body: { adminToken: 'wrong-body-token' },
+  });
+  assert.equal(mismatchBody.statusCode, 401);
+  assert.equal(mismatchBody.headers['Access-Control-Allow-Origin'], '*');
+  assert.equal(mismatchBody.data.ok, false);
+  assert.equal(mismatchBody.data.error, 'ADMIN_TOKEN_MISMATCH');
+
+  // 8. body.adminToken succeeds and returns nested { ok: true, stats: { ... } }
+  const bodyAuthStats = await invokeApi({
+    action: 'adminGetStats',
+    method: 'POST',
+    headers: { origin: 'https://some-random-domain.example' },
+    body: { adminToken: token },
+  });
+  assert.equal(bodyAuthStats.statusCode, 200);
+  assert.equal(bodyAuthStats.headers['Access-Control-Allow-Origin'], '*');
+  assert.equal(bodyAuthStats.data.ok, true);
+  assert.ok(bodyAuthStats.data.stats);
+  assert.equal(typeof bodyAuthStats.data.stats.totalUsers, 'number');
+  assert.equal(typeof bodyAuthStats.data.stats.activePlans, 'number');
+  assert.equal(typeof bodyAuthStats.data.stats.expiring24h, 'number');
+  assert.equal(typeof bodyAuthStats.data.stats.expiring7d, 'number');
+  assert.equal(typeof bodyAuthStats.data.stats.totalRevenue, 'number');
+  assert.equal(typeof bodyAuthStats.data.stats.totalPieces, 'number');
+  assert.equal(typeof bodyAuthStats.data.stats.pendingEnterprise, 'number');
+  assert.equal(typeof bodyAuthStats.data.stats.unreadInbox, 'number');
+
+  // 9. adminGetUsers pagination (limit 20 default, page, hasMore)
+  const pagedUsers = await invokeApi({
+    action: 'adminGetUsers',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { query: `${ts}@aqari.test`, page: 1, limit: 2 },
+  });
+  assert.equal(pagedUsers.statusCode, 200);
+  assert.equal(pagedUsers.data.ok, true);
+  assert.equal(pagedUsers.data.limit, 2);
+  assert.equal(pagedUsers.data.total, 3);
+  assert.equal(pagedUsers.data.hasMore, true);
+  assert.equal(pagedUsers.data.users.length, 2);
+
+  // 10. .npmrc + 30s clock + Mobile Clear Top Bar & 2-line Launch Offer + 2-line Benchmark checks
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const npmrc = fs.readFileSync(path.resolve('.npmrc'), 'utf8');
+  assert.ok(npmrc.includes('legacy-peer-deps=true'));
+  const heroSrc = fs.readFileSync(path.resolve('src/components/Hero.tsx'), 'utf8');
+  assert.ok(heroSrc.includes('setInterval(updateTimes, 30000)'));
+  assert.ok(!heroSrc.includes('setInterval(updateTimes, 1000)'));
+  const navSrc = fs.readFileSync(path.resolve('src/components/Navbar.tsx'), 'utf8');
+  assert.ok(navSrc.includes('h-[44px]') && navSrc.includes('break-all') && navSrc.includes('handleCopyEmail'));
+  assert.ok(navSrc.includes('text-[13px] leading-snug font-semibold py-2 px-3 text-center'));
+  const marqueeSrc = fs.readFileSync(path.resolve('src/components/MarqueeTicker.tsx'), 'utf8');
+  assert.ok(marqueeSrc.includes('md:hidden px-3 py-1 text-center'));
+  assert.ok(marqueeSrc.includes('PUBLIC MARKET REPORTS / NUMBEO / GLOBAL PROPERTY GUIDE'));
 });
 
 
