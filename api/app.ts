@@ -6056,6 +6056,7 @@ export default async function handler(req: any, res: any) {
         const demoPrice = Number(parsedBody?.price ?? parsedBody?.priceUSD ?? 500_000);
         const demoArea = Number(parsedBody?.area ?? parsedBody?.areaSqm ?? parsedBody?.areaSqft ?? 120);
         const demoType = String(parsedBody?.type || parsedBody?.propertyType || 'Apartment').trim() || 'Apartment';
+        const demoTitle = String(parsedBody?.title || parsedBody?.propertyTitle || `${demoCityRaw} ${demoType}`).trim();
         if (!Number.isFinite(demoPrice) || demoPrice <= 0) {
           return res.status(400).json({
             ok: false,
@@ -6127,6 +6128,20 @@ export default async function handler(req: any, res: any) {
           crossBorderMatrixEnabled: true,
         };
 
+        const fullResult = {
+          ...uw,
+          title: demoTitle,
+          city: bench?.city || demoCityRaw,
+          price: demoPrice,
+          area: Number.isFinite(demoArea) && demoArea > 0 ? demoArea : null,
+          type: demoType,
+          realIrr,
+          demo: true,
+          watermark,
+          unlockedPackages: ['starter', 'professional', 'sovereign'],
+          unlockedFeatures,
+        };
+
         return res.status(200).json({
           ok: true,
           success: true,
@@ -6138,6 +6153,7 @@ export default async function handler(req: any, res: any) {
           unlockedPackages: ['starter', 'professional', 'sovereign'],
           unlockedFeatures,
           inputs: {
+            title: demoTitle,
             city: bench?.city || demoCityRaw,
             price: demoPrice,
             area: Number.isFinite(demoArea) && demoArea > 0 ? demoArea : null,
@@ -6158,13 +6174,8 @@ export default async function handler(req: any, res: any) {
                 lastUpdated: bench.lastUpdated || BENCHMARK_SOURCE_DATE,
               }
             : null,
-          analysis: {
-            ...uw,
-            realIrr,
-            demo: true,
-            watermark,
-            unlockedFeatures,
-          },
+          result: fullResult,
+          analysis: fullResult,
         });
       }
 

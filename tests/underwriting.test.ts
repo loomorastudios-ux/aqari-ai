@@ -8793,7 +8793,7 @@ test('PROMPT MAIN FIX: Link Admin — CORS preflight/headers, missing ADMIN_TOKE
     action: 'adminDemoAnalyze',
     method: 'POST',
     headers: { origin: 'https://some-random-domain.example', 'x-admin-token': token },
-    body: { city: 'Dubai', price: 650000, area: 140, type: 'Apartment' },
+    body: { city: 'Dubai', price: 650000, area: 140, type: 'Apartment', title: 'Demo Marina Tower' },
   });
   assert.equal(demoOk.statusCode, 200);
   assert.equal(demoOk.headers['Access-Control-Allow-Origin'], '*');
@@ -8808,6 +8808,9 @@ test('PROMPT MAIN FIX: Link Admin — CORS preflight/headers, missing ADMIN_TOKE
   assert.equal(demoOk.data.unlockedFeatures.starter, true);
   assert.equal(demoOk.data.unlockedFeatures.professional, true);
   assert.equal(demoOk.data.unlockedFeatures.sovereign, true);
+  assert.equal(demoOk.data.result.title, 'Demo Marina Tower');
+  assert.equal(demoOk.data.result.demo, true);
+  assert.equal(demoOk.data.result.realIrr.valid, true);
   assert.equal(demoOk.data.analysis.realIrr.valid, true);
 });
 
