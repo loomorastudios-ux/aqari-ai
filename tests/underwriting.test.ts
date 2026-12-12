@@ -8812,6 +8812,99 @@ test('PROMPT MAIN FIX: Link Admin — CORS preflight/headers, missing ADMIN_TOKE
   assert.equal(demoOk.data.result.demo, true);
   assert.equal(demoOk.data.result.realIrr.valid, true);
   assert.equal(demoOk.data.analysis.realIrr.valid, true);
+  assert.ok(typeof demoOk.data.result.capRate === 'number');
+  assert.ok(typeof demoOk.data.result.cashOnCash === 'number');
+  assert.ok(demoOk.data.result.priceEstimate && demoOk.data.result.benchmark);
+  assert.ok(demoOk.data.result.risk && demoOk.data.result.charts);
+
+  // 13. Real Enterprise request -> adminGetEnterpriseRequests -> admin-approve-enterprise -> admin-reject-enterprise
+  const { appendEnterpriseInquiryToDb } = await import('../lib/serverStore');
+  const entReqId = `ent_req_${ts}`;
+  const entEmail = `corp_ent_${ts}@aqari.test`;
+  await appendEnterpriseInquiryToDb({
+    id: entReqId,
+    corporateEmail: entEmail,
+    company: 'Test Institutional Holdings',
+    status: 'pending',
+    createdAt: new Date(ts).toISOString(),
+  });
+
+  const entListRes = await invokeApi({
+    action: 'adminGetEnterpriseRequests',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { page: 1, limit: 20 },
+  });
+  assert.equal(entListRes.statusCode, 200);
+  assert.equal(entListRes.data.ok, true);
+  assert.ok(entListRes.data.requests.some((r: any) => r.id === entReqId));
+
+  const approveRes = await invokeApi({
+    action: 'admin-approve-enterprise',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { requestId: entReqId, email: entEmail, plan: 'Enterprise Custom', pieces: 999, days: 30 },
+  });
+  assert.equal(approveRes.statusCode, 200);
+  assert.equal(approveRes.data.ok, true);
+  assert.equal(approveRes.data.activated, true);
+  assert.equal(approveRes.data.pieces, 999);
+  assert.equal(approveRes.data.request?.status, 'approved');
+  assert.equal(approveRes.data.user?.plan, 'enterprise');
+  await deleteTestUsers(entEmail);
+
+  const rejectReqId = `ent_rej_${ts}`;
+  await appendEnterpriseInquiryToDb({
+    id: rejectReqId,
+    corporateEmail: `rej_${ts}@aqari.test`,
+    company: 'Reject Corp',
+    status: 'pending',
+    createdAt: new Date(ts).toISOString(),
+  });
+  const rejectRes = await invokeApi({
+    action: 'admin-reject-enterprise',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { requestId: rejectReqId, reason: 'Duplicate inquiry' },
+  });
+  assert.equal(rejectRes.statusCode, 200);
+  assert.equal(rejectRes.data.ok, true);
+  assert.equal(rejectRes.data.status, 'rejected');
+
+  // 14. admin-unlock + adminGetInbox + admin-set-maintenance {on} + AdminDashboard no auto-logout
+  const unlockRes = await invokeApi({
+    action: 'admin-unlock',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { email: userExpiring5d, reason: 'Verified active' },
+  });
+  assert.equal(unlockRes.statusCode, 200);
+  assert.equal(unlockRes.data.ok, true);
+  assert.equal(unlockRes.data.locked, false);
+  assert.equal(unlockRes.data.status, 'active');
+
+  const inboxRes = await invokeApi({
+    action: 'adminGetInbox',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { page: 1, limit: 20 },
+  });
+  assert.equal(inboxRes.statusCode, 200);
+  assert.equal(inboxRes.data.ok, true);
+  assert.ok(Array.isArray(inboxRes.data.messages) && inboxRes.data.messages.length >= 1);
+
+  const maintOnRes = await invokeApi({
+    action: 'admin-set-maintenance',
+    method: 'POST',
+    headers: { origin: adminOrigin, 'x-admin-token': token },
+    body: { on: false },
+  });
+  assert.equal(maintOnRes.statusCode, 200);
+  assert.equal(maintOnRes.data.ok, true);
+
+  const adminDashSrc = fs.readFileSync(path.resolve('src/components/AdminDashboard.tsx'), 'utf8');
+  const unauthFnMatch = adminDashSrc.match(/const handleAdminUnauthorized =[\s\S]{0,220};/);
+  assert.ok(unauthFnMatch && !unauthFnMatch[0].includes('setAdminAuthenticated(false)'), 'AdminDashboard must NOT auto-logout on API error');
 });
 
 

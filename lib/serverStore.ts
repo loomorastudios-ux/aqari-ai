@@ -2651,6 +2651,65 @@ export async function getEnterpriseInquiriesFromDb(): Promise<any[]> {
   });
 }
 
+export async function updateEnterpriseInquiryStatusInDb(params: {
+  requestId?: string;
+  email?: string;
+  status: 'approved' | 'rejected' | 'pending' | 'resolved';
+  actor?: string;
+  note?: string;
+  plan?: string;
+  pieces?: number;
+  days?: number;
+}): Promise<{ updated: any | null; list: any[] }> {
+  return withRedis(async (redis) => {
+    const raw = await redis.get<string>(ENTERPRISE_INQUIRIES_KEY);
+    const parsed = safeParseJson<any[]>(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    const reqId = String(params.requestId || '').trim();
+    const targetEmail = normalizeEmail(params.email || '');
+    const nowIso = new Date().toISOString();
+    let updated: any | null = null;
+    const nextList = list.map((item) => {
+      if (!item) return item;
+      const itemId = String(item.id || item.requestId || '').trim();
+      const itemEmail = normalizeEmail(item.corporateEmail || item.email || '');
+      const matches =
+        (reqId && itemId && itemId === reqId) ||
+        (!reqId && targetEmail && itemEmail && itemEmail === targetEmail);
+      if (matches && !updated) {
+        updated = {
+          ...item,
+          status: params.status,
+          updatedAt: nowIso,
+          ...(params.status === 'approved'
+            ? {
+                approvedAt: nowIso,
+                approvedBy: params.actor || 'admin',
+                approvedPlan: params.plan || 'Enterprise Custom',
+                approvedPieces: params.pieces ?? 999,
+                approvedDays: params.days ?? 30,
+              }
+            : {}),
+          ...(params.status === 'rejected'
+            ? {
+                rejectedAt: nowIso,
+                rejectedBy: params.actor || 'admin',
+                rejectReason: params.note || 'Rejected by Admin',
+              }
+            : {}),
+          ...(params.note ? { adminNote: params.note } : {}),
+        };
+        return updated;
+      }
+      return item;
+    });
+    if (updated) {
+      await redis.set(ENTERPRISE_INQUIRIES_KEY, JSON.stringify(nextList));
+    }
+    return { updated, list: nextList };
+  });
+}
+
 export async function saveApiKeyToDb(token: string, rawEmail: string): Promise<void> {
   const cleanToken = String(token || '').trim();
   const email = normalizeEmail(rawEmail);

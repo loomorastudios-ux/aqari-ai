@@ -272,7 +272,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [duplicatePayments, setDuplicatePayments] = useState<any[]>([]);
 
   const handleAdminUnauthorized = (msg?: string) => {
-    setAdminAuthenticated(false);
+    setActionMsg(msg || 'Admin authorization check returned an error. Your session remains open — click Logout to sign out.');
     if (msg) setAdminAuthError(msg);
   };
 

@@ -54,6 +54,7 @@ import {
   getAdminAuditLogsFromDb as getAdminAuditLogsStoreDb,
   appendEnterpriseInquiryToDb as appendEnterpriseInquiryStoreDb,
   getEnterpriseInquiriesFromDb as getEnterpriseInquiriesStoreDb,
+  updateEnterpriseInquiryStatusInDb,
   readEnterpriseOrgFromDb as readEnterpriseOrgStoreDb,
   saveEnterpriseOrgToDb as saveEnterpriseOrgStoreDb,
   addOrgToUserIndexDb as addOrgToUserIndexStoreDb,
@@ -5761,9 +5762,14 @@ export default async function handler(req: any, res: any) {
             'admin-extend',
             'admin-add-credits',
             'admin-lock',
+            'admin-unlock',
             'admin-set-maintenance',
             'admin-activate-plan',
             'admin-add-entitlement',
+            'admin-approve-enterprise',
+            'admin-reject-enterprise',
+            'adminGetEnterpriseRequests',
+            'adminGetInbox',
             'adminGetUsers',
             'adminGetStats',
             'adminDemoAnalyze',
@@ -6128,6 +6134,48 @@ export default async function handler(req: any, res: any) {
           crossBorderMatrixEnabled: true,
         };
 
+        const estimatedPricePerSqm = bench?.pricePerSqmUSD || null;
+        const benchmarkObj = bench
+          ? {
+              city: bench.city,
+              country: bench.country,
+              pricePerSqmUSD: bench.pricePerSqmUSD,
+              avgRentYield: bench.avgRentYield,
+              avgCapRate: bench.avgCapRate,
+              transferTaxPct: irrDefaults.transferTaxPct,
+              capitalGainsTaxPct: irrDefaults.capitalGainsTaxPct,
+              sourceName: bench.sourceName,
+              lastUpdated: bench.lastUpdated || BENCHMARK_SOURCE_DATE,
+            }
+          : null;
+        const priceEstimate = {
+          inputPriceUSD: demoPrice,
+          areaSqm: Number.isFinite(demoArea) && demoArea > 0 ? demoArea : null,
+          pricePerSqmUSD:
+            Number.isFinite(demoArea) && demoArea > 0 ? Math.round(demoPrice / demoArea) : null,
+          benchmarkPricePerSqmUSD: estimatedPricePerSqm,
+          benchmarkEstimatedValueUSD:
+            estimatedPricePerSqm && Number.isFinite(demoArea) && demoArea > 0
+              ? Math.round(estimatedPricePerSqm * demoArea)
+              : null,
+        };
+        const riskObj = {
+          dscr: uw.dscrNumeric ?? null,
+          ltvPct: uw.ltvPct ?? null,
+          label:
+            (uw.dscrNumeric ?? 0) >= 1.4
+              ? 'Low Risk'
+              : (uw.dscrNumeric ?? 0) >= 1.15
+              ? 'Moderate Risk'
+              : 'Elevated Risk',
+        };
+        const chartsObj = {
+          cashFlows: Array.isArray(realIrr.cashFlows)
+            ? realIrr.cashFlows.map((cf: number, yr: number) => ({ year: yr, cashFlowUSD: Math.round(cf) }))
+            : [],
+          projections: Array.isArray(uw.yearByYear) ? uw.yearByYear : [],
+        };
+
         const fullResult = {
           ...uw,
           title: demoTitle,
@@ -6135,6 +6183,13 @@ export default async function handler(req: any, res: any) {
           price: demoPrice,
           area: Number.isFinite(demoArea) && demoArea > 0 ? demoArea : null,
           type: demoType,
+          capRate: uw.capRate ?? null,
+          cashOnCash: uw.cashOnCash ?? null,
+          roi: uw.roiPct ?? null,
+          priceEstimate,
+          benchmark: benchmarkObj,
+          risk: riskObj,
+          charts: chartsObj,
           realIrr,
           demo: true,
           watermark,
@@ -6161,21 +6216,242 @@ export default async function handler(req: any, res: any) {
             annualRentUSD: derivedAnnualRent,
             holdingPeriodYears,
           },
-          benchmark: bench
-            ? {
-                city: bench.city,
-                country: bench.country,
-                pricePerSqmUSD: bench.pricePerSqmUSD,
-                avgRentYield: bench.avgRentYield,
-                avgCapRate: bench.avgCapRate,
-                transferTaxPct: irrDefaults.transferTaxPct,
-                capitalGainsTaxPct: irrDefaults.capitalGainsTaxPct,
-                sourceName: bench.sourceName,
-                lastUpdated: bench.lastUpdated || BENCHMARK_SOURCE_DATE,
-              }
-            : null,
+          benchmark: benchmarkObj,
           result: fullResult,
           analysis: fullResult,
+        });
+      }
+
+      case 'admingetenterpriserequests':
+      case 'admin-get-enterprise-requests': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const pageVal = Math.max(1, Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1);
+        const limitVal = Math.min(
+          100,
+          Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20)
+        );
+        const allReqs = await getEnterpriseInquiriesFromDb();
+        const total = allReqs.length;
+        const startIdx = (pageVal - 1) * limitVal;
+        const slice = allReqs.slice(startIdx, startIdx + limitVal);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          total,
+          page: pageVal,
+          limit: limitVal,
+          hasMore: startIdx + slice.length < total,
+          requests: slice,
+          items: slice,
+        });
+      }
+
+      case 'admin-approve-enterprise':
+      case 'adminapproveenterprise': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const body = parsedBody || {};
+        const requestId = String(body.requestId || body.id || '').trim();
+        let targetEmail = normalizeEmail(body.email || body.corporateEmail || '');
+        const entPieces = Math.max(1, Math.round(Number(body.pieces ?? body.analyses ?? 999)));
+        const entDays = Math.max(1, Math.min(3650, Math.round(Number(body.days ?? 30))));
+        const entPlanLabel = String(body.plan || 'Enterprise Custom').trim() || 'Enterprise Custom';
+
+        if (!targetEmail && requestId) {
+          const allReqs = await getEnterpriseInquiriesFromDb();
+          const match = allReqs.find(
+            (r: any) => String(r?.id || r?.requestId || '').trim() === requestId
+          );
+          if (match) {
+            targetEmail = normalizeEmail(match.corporateEmail || match.email || '');
+          }
+        }
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Valid requestId or email is required to approve Enterprise.',
+          });
+        }
+
+        const existingUser =
+          (await getUserFromDb(targetEmail)) ||
+          (await getOrCreateServerUser(targetEmail));
+        const now = Date.now();
+        const expiryMs = now + entDays * 24 * 60 * 60 * 1000;
+        const expiryIso = new Date(expiryMs).toISOString();
+        const extraCredits = Math.max(0, Number(existingUser.extra_credits || 0));
+
+        const { user: activatedUser } = await updatePlanInStore({
+          emailOrUserId: targetEmail,
+          newPlan: 'enterprise',
+          period: entDays >= 360 ? 'yearly' : 'monthly',
+          reason: String(body.reason || `Approved ${entPlanLabel}`),
+          adminEmail: adminAuth.email,
+          licenseStart: now,
+          licenseEnd: expiryMs,
+          analysesTotal: entPieces + extraCredits,
+          analysesUsed: 0,
+          analysesLeft: entPieces + extraCredits,
+          patch: {
+            billing_period: entDays >= 360 ? 'yearly' : 'monthly',
+            custom_analyses_limit: entPieces,
+            white_label_enabled: true,
+            custom_api_enabled: true,
+            admin_locked: false,
+            admin_lock_reason: null,
+            cancel_status: 'none',
+            status: 'active',
+          },
+          ip: getClientIp(req),
+          actionName: 'admin-approve-enterprise',
+        });
+
+        const { updated: updatedInquiry } = await updateEnterpriseInquiryStatusInDb({
+          requestId,
+          email: targetEmail,
+          status: 'approved',
+          actor: adminAuth.email,
+          note: String(body.reason || `Approved ${entPlanLabel} (${entPieces} pieces, ${entDays}d)`),
+          plan: entPlanLabel,
+          pieces: entPieces,
+          days: entDays,
+        });
+
+        await recordAdminAuditLogEverywhere({
+          action: 'admin-approve-enterprise',
+          adminEmail: adminAuth.email,
+          targetEmail,
+          reason: String(body.reason || `Approved ${entPlanLabel}`),
+          details: { requestId, plan: entPlanLabel, pieces: entPieces, days: entDays, via: adminAuth.via },
+          ip: getClientIp(req),
+        });
+
+        await invalidateAdminStatsCache();
+
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          activated: true,
+          email: targetEmail,
+          plan: entPlanLabel,
+          pieces: entPieces,
+          days: entDays,
+          expiry_date: expiryIso,
+          request: updatedInquiry,
+          user: sanitizeUserForClient(activatedUser as any),
+        });
+      }
+
+      case 'admin-reject-enterprise':
+      case 'adminrejectenterprise': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const body = parsedBody || {};
+        const requestId = String(body.requestId || body.id || '').trim();
+        const targetEmail = normalizeEmail(body.email || body.corporateEmail || '');
+        if (!requestId && !targetEmail) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'requestId or email is required to reject Enterprise request.',
+          });
+        }
+        const { updated } = await updateEnterpriseInquiryStatusInDb({
+          requestId,
+          email: targetEmail,
+          status: 'rejected',
+          actor: adminAuth.email,
+          note: String(body.reason || 'Rejected by Admin'),
+        });
+        await recordAdminAuditLogEverywhere({
+          action: 'admin-reject-enterprise',
+          adminEmail: adminAuth.email,
+          targetEmail: targetEmail || updated?.corporateEmail || `request:${requestId}`,
+          reason: String(body.reason || 'Rejected Enterprise request'),
+          details: { requestId, found: Boolean(updated), via: adminAuth.via },
+          ip: getClientIp(req),
+        });
+        await invalidateAdminStatsCache();
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          status: 'rejected',
+          request: updated,
+        });
+      }
+
+      case 'admingetinbox':
+      case 'admin-get-inbox': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const pageVal = Math.max(1, Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1);
+        const limitVal = Math.min(
+          100,
+          Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20)
+        );
+        const map = await getAnalystThreadsMap();
+        const threads = Object.values(map || {})
+          .filter((t: any) => t && t.email)
+          .sort((a: any, b: any) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
+        const total = threads.length;
+        const startIdx = (pageVal - 1) * limitVal;
+        const slice = threads.slice(startIdx, startIdx + limitVal);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          total,
+          page: pageVal,
+          limit: limitVal,
+          hasMore: startIdx + slice.length < total,
+          messages: slice,
+          threads: slice,
+          items: slice,
         });
       }
 
@@ -12588,7 +12864,7 @@ export default async function handler(req: any, res: any) {
         if (req.method !== 'POST') {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
-        const nextMaint = Boolean(parsedBody?.maintenance ?? parsedBody?.enabled);
+        const nextMaint = Boolean(parsedBody?.on ?? parsedBody?.maintenance ?? parsedBody?.enabled);
         const updated = await saveAppSettingsToDb({
           maintenance: nextMaint,
           updatedBy: adminAuth.email,
@@ -16735,12 +17011,29 @@ Return JSON with:
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const body = parsedBody || {};
-        const targetEmail = normalizeEmail(body.email || body.clientEmail || body.userEmail);
+        let targetEmail = normalizeEmail(body.email || body.clientEmail || body.userEmail);
+        const messageIdLookup = String(body.messageId || body.threadId || '').trim();
+        if ((!targetEmail || !targetEmail.includes('@')) && messageIdLookup) {
+          const allThreads = await getAnalystThreadsMap();
+          for (const th of Object.values(allThreads || {}) as any[]) {
+            if (!th?.email) continue;
+            if (
+              String(th.id || '') === messageIdLookup ||
+              normalizeEmail(th.email) === normalizeEmail(messageIdLookup) ||
+              (Array.isArray(th.messages) &&
+                th.messages.some((m: any) => String(m?.id || '') === messageIdLookup))
+            ) {
+              targetEmail = normalizeEmail(th.email);
+              break;
+            }
+          }
+        }
         const text = String(body.message || body.reply || body.text || '').trim().slice(0, 3000);
         if (!targetEmail || !targetEmail.includes('@') || !text) {
           return res.status(400).json({
+            ok: false,
             success: false,
-            error: 'Valid client email and reply message are required.',
+            error: 'Valid client email (or messageId) and reply message are required.',
           });
         }
 
@@ -17127,6 +17420,8 @@ Return JSON with:
         });
       }
 
+      case 'admin-unlock':
+      case 'adminunlock':
       case 'admin-lock': {
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
@@ -17153,7 +17448,8 @@ Return JSON with:
         const existing =
           (await getUserFromDb(targetEmail)) ||
           (await getOrCreateServerUser(targetEmail));
-        const locked = body.locked !== undefined ? Boolean(body.locked) : true;
+        const isUnlockAction = action === 'admin-unlock' || action === 'adminunlock';
+        const locked = isUnlockAction ? false : body.locked !== undefined ? Boolean(body.locked) : true;
         const reason = String(body.reason || (locked ? 'Locked by Admin' : 'Unlocked by Admin')).trim();
         const now = Date.now();
         const iso = new Date(now).toISOString();
@@ -17178,7 +17474,7 @@ Return JSON with:
         );
 
         await recordAdminAuditLogEverywhere({
-          action: 'admin-lock',
+          action: isUnlockAction ? 'admin-unlock' : 'admin-lock',
           adminEmail: adminAuth.email,
           targetEmail,
           reason,
@@ -17192,6 +17488,7 @@ Return JSON with:
           ok: true,
           success: true,
           locked,
+          status: locked ? 'locked' : 'active',
           credits_balance: Math.max(0, Number(updated.extra_credits || 0)),
           user: sanitizeUserForClient(updated),
           message: locked ? `Account ${targetEmail} locked.` : `Account ${targetEmail} unlocked.`,
@@ -17306,9 +17603,14 @@ Return JSON with:
             'admin-extend',
             'admin-add-credits',
             'admin-lock',
+            'admin-unlock',
             'admin-set-maintenance',
             'admin-activate-plan',
             'admin-add-entitlement',
+            'admin-approve-enterprise',
+            'admin-reject-enterprise',
+            'adminGetEnterpriseRequests',
+            'adminGetInbox',
             'adminGetUsers',
             'adminSearchUsers',
             'adminGetUser',
