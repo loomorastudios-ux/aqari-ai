@@ -3648,3 +3648,52 @@ export async function markAllNotificationsReadInDb(rawEmail: string): Promise<{
     return { ok: true, updatedCount };
   });
 }
+
+export interface StoredPushSubscription {
+  email: string;
+  subscription: any;
+  updated_at: string;
+}
+
+export async function savePushSubscriptionInDb(
+  rawEmail: string,
+  subscription: any
+): Promise<StoredPushSubscription> {
+  const email = normalizeEmail(rawEmail || '');
+  const record: StoredPushSubscription = {
+    email,
+    subscription,
+    updated_at: new Date().toISOString(),
+  };
+  await withRedis(async (redis) => {
+    const key = `aqari:push_subs:v1:${email}`;
+    const raw = await redis.get<string>(key);
+    const parsed = safeParseJson<StoredPushSubscription[]>(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    const endpoint = String(subscription?.endpoint || '');
+    const filtered = endpoint
+      ? list.filter((s) => String(s?.subscription?.endpoint || '') !== endpoint)
+      : list;
+    await redis.set(key, JSON.stringify([record, ...filtered].slice(0, 10)), {
+      ex: 180 * 24 * 60 * 60,
+    });
+  });
+  return record;
+}
+
+export async function getPushSubscriptionsFromDb(
+  rawEmail: string
+): Promise<StoredPushSubscription[]> {
+  const email = normalizeEmail(rawEmail || '');
+  if (!email) return [];
+  try {
+    return await withRedis(async (redis) => {
+      const raw = await redis.get<string>(`aqari:push_subs:v1:${email}`);
+      const parsed = safeParseJson<StoredPushSubscription[]>(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    });
+  } catch {
+    return [];
+  }
+}
+

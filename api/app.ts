@@ -85,6 +85,7 @@ import {
   getNotificationsFromDb,
   markNotificationReadInDb,
   markAllNotificationsReadInDb,
+  savePushSubscriptionInDb,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -5791,6 +5792,7 @@ export default async function handler(req: any, res: any) {
             'notifyGet',
             'notifyMarkRead',
             'notifyMarkAllRead',
+            'notifySubscribe',
             'refreshBenchmarksAI',
           ],
         });
@@ -6033,6 +6035,31 @@ export default async function handler(req: any, res: any) {
             unreadInbox: stats.unreadInbox,
           },
           ...stats,
+        });
+      }
+
+      case 'notifysubscribe':
+      case 'notify-subscribe': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const subEmail = normalizeEmail(
+          String(parsedBody?.email || parsedBody?.user_email || '').trim()
+        );
+        const subscription = parsedBody?.subscription;
+        if (!subEmail || !subscription) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'email and subscription are required',
+          });
+        }
+        const saved = await savePushSubscriptionInDb(subEmail, subscription);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          subscribed: true,
+          email: saved.email,
         });
       }
 
@@ -17819,6 +17846,7 @@ Return JSON with:
             'notifyGet',
             'notifyMarkRead',
             'notifyMarkAllRead',
+            'notifySubscribe',
           ],
         });
     }
