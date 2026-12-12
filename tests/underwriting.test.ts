@@ -8764,6 +8764,51 @@ test('PROMPT MAIN FIX: Link Admin — CORS preflight/headers, missing ADMIN_TOKE
   const marqueeSrc = fs.readFileSync(path.resolve('src/components/MarqueeTicker.tsx'), 'utf8');
   assert.ok(marqueeSrc.includes('md:hidden px-3 py-1 text-center'));
   assert.ok(marqueeSrc.includes('PUBLIC MARKET REPORTS / NUMBEO / GLOBAL PROPERTY GUIDE'));
+
+  // 11. vercel.json /api/(.*) CORS headers & Access-Control-Max-Age: 86400
+  const vercelJson = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
+  const apiCorsRule = vercelJson.headers?.find((h: any) => h.source === '/api/(.*)');
+  assert.ok(apiCorsRule, 'vercel.json must define /api/(.*) CORS headers');
+  assert.ok(apiCorsRule.headers.some((h: any) => h.key === 'Access-Control-Allow-Origin' && h.value === '*'));
+  assert.ok(apiCorsRule.headers.some((h: any) => h.key === 'Access-Control-Allow-Methods' && h.value === 'GET, POST, OPTIONS'));
+  assert.ok(
+    apiCorsRule.headers.some(
+      (h: any) => h.key === 'Access-Control-Allow-Headers' && h.value.includes('x-admin-token')
+    )
+  );
+  assert.equal(mismatchBody.headers['Access-Control-Max-Age'], '86400');
+
+  // 12. adminDemoAnalyze: wrong token -> 401 w/ CORS; valid token -> demo:true, watermark, all packages unlocked, 0 pieces deducted
+  const demoBad = await invokeApi({
+    action: 'adminDemoAnalyze',
+    method: 'POST',
+    headers: { origin: 'https://some-random-domain.example', 'x-admin-token': 'wrong-tok' },
+    body: { city: 'Dubai', price: 650000, area: 140, type: 'Apartment' },
+  });
+  assert.equal(demoBad.statusCode, 401);
+  assert.equal(demoBad.headers['Access-Control-Allow-Origin'], '*');
+  assert.equal(demoBad.data.error, 'ADMIN_TOKEN_MISMATCH');
+
+  const demoOk = await invokeApi({
+    action: 'adminDemoAnalyze',
+    method: 'POST',
+    headers: { origin: 'https://some-random-domain.example', 'x-admin-token': token },
+    body: { city: 'Dubai', price: 650000, area: 140, type: 'Apartment' },
+  });
+  assert.equal(demoOk.statusCode, 200);
+  assert.equal(demoOk.headers['Access-Control-Allow-Origin'], '*');
+  assert.equal(demoOk.headers['Access-Control-Max-Age'], '86400');
+  assert.equal(demoOk.data.ok, true);
+  assert.equal(demoOk.data.demo, true);
+  assert.equal(demoOk.data.watermark, 'نسخة تجريبية - للعرض فقط');
+  assert.equal(demoOk.data.piecesDeducted, 0);
+  assert.equal(demoOk.data.expiryChecked, false);
+  assert.equal(demoOk.data.paddleRequired, false);
+  assert.deepEqual(demoOk.data.unlockedPackages, ['starter', 'professional', 'sovereign']);
+  assert.equal(demoOk.data.unlockedFeatures.starter, true);
+  assert.equal(demoOk.data.unlockedFeatures.professional, true);
+  assert.equal(demoOk.data.unlockedFeatures.sovereign, true);
+  assert.equal(demoOk.data.analysis.realIrr.valid, true);
 });
 
 

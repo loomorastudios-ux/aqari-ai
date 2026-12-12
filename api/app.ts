@@ -93,6 +93,7 @@ import {
   compareWithMarketBenchmark,
   findCityBenchmark,
   compareWithCityBenchmark,
+  getCityBenchmarkIrrDefaults,
   type BenchmarkConfidence,
   type MarketBenchmarkRecord,
   type BenchmarkComparisonResult,
@@ -128,6 +129,7 @@ import {
 import { dispatchEmail, buildEmailLoginLinkEmail } from '../lib/mailer.js';
 import {
   calculateUnderwriting,
+  calculateRealPropertyIrr,
   calculateMonthlyMortgage,
   normalizeUnderwritingInputs,
   runMonteCarloSimulation,
@@ -5611,6 +5613,7 @@ function applyMainApiCors(req: any, res: any): void {
       'Access-Control-Allow-Headers',
       'Content-Type, Authorization, x-admin-token'
     );
+    res?.setHeader?.('Access-Control-Max-Age', '86400');
   } catch {
     // Never allow header setting to throw inside serverless entrypoints
   }
@@ -5632,8 +5635,18 @@ function sendSafeJsonResponse(req: any, res: any, statusCode: number, payload: R
 }
 
 export default async function handler(req: any, res: any) {
-  applyMainApiCors(req, res);
+  // FIRST LINE: ALWAYS set CORS headers BEFORE any logic, auth, or storage calls
+  try {
+    res?.setHeader?.('Access-Control-Allow-Origin', '*');
+    res?.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res?.setHeader?.(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, x-admin-token'
+    );
+    res?.setHeader?.('Access-Control-Max-Age', '86400');
+  } catch {}
   if (String(req?.method || '').toUpperCase() === 'OPTIONS') {
+    applyMainApiCors(req, res);
     if (typeof res?.status === 'function' && typeof res?.end === 'function') {
       return res.status(200).end();
     }
@@ -5646,6 +5659,7 @@ export default async function handler(req: any, res: any) {
     }
     return;
   }
+  applyMainApiCors(req, res);
 
   let action = '';
   let url: URL;
@@ -5752,6 +5766,7 @@ export default async function handler(req: any, res: any) {
             'admin-add-entitlement',
             'adminGetUsers',
             'adminGetStats',
+            'adminDemoAnalyze',
             'adminSearchUsers',
             'adminGetUser',
             'adminActivatePlan',
@@ -6004,6 +6019,152 @@ export default async function handler(req: any, res: any) {
             unreadInbox: stats.unreadInbox,
           },
           ...stats,
+        });
+      }
+
+      case 'admindemoanalyze':
+      case 'admin-demo-analyze': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const rawDemoHdrTok = req?.headers?.['x-admin-token'] ?? req?.headers?.['X-Admin-Token'];
+        const demoHdrTok = Array.isArray(rawDemoHdrTok)
+          ? String(rawDemoHdrTok[0] || '').trim()
+          : String(rawDemoHdrTok || '').trim();
+        const demoBodyTok = String(parsedBody?.adminToken ?? parsedBody?.admin_token ?? '').trim();
+        const providedDemoTok = demoHdrTok || demoBodyTok;
+        const configuredTok = getConfiguredAdminToken();
+        if (!configuredTok) {
+          return res.status(503).json({
+            ok: false,
+            success: false,
+            error: 'ADMIN_TOKEN missing in Vercel Main',
+            code: 'ADMIN_TOKEN_MISSING',
+            missing: ['ADMIN_TOKEN'],
+          });
+        }
+        if (!providedDemoTok || !verifyAdminTokenValue(providedDemoTok)) {
+          return res.status(401).json({
+            ok: false,
+            success: false,
+            error: 'ADMIN_TOKEN_MISMATCH',
+            code: 'ADMIN_TOKEN_MISMATCH',
+          });
+        }
+
+        const demoCityRaw = String(parsedBody?.city || 'Dubai').trim() || 'Dubai';
+        const demoPrice = Number(parsedBody?.price ?? parsedBody?.priceUSD ?? 500_000);
+        const demoArea = Number(parsedBody?.area ?? parsedBody?.areaSqm ?? parsedBody?.areaSqft ?? 120);
+        const demoType = String(parsedBody?.type || parsedBody?.propertyType || 'Apartment').trim() || 'Apartment';
+        if (!Number.isFinite(demoPrice) || demoPrice <= 0) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Valid positive price is required.',
+          });
+        }
+
+        const bench = findCityBenchmark(demoCityRaw);
+        const irrDefaults = bench
+          ? getCityBenchmarkIrrDefaults(bench)
+          : {
+              transferTaxPct: 2,
+              capitalGainsTaxPct: 0,
+              rentGrowthPct: 2.5,
+              annualAppreciationPct: 3,
+              source: 'Default assumption (no city benchmark)',
+            };
+        const monthlyRentInput = Number(parsedBody?.rent ?? parsedBody?.monthlyRent ?? 0);
+        const annualRentInput = Number(parsedBody?.annualRent ?? 0);
+        const derivedAnnualRent =
+          annualRentInput > 0
+            ? annualRentInput
+            : monthlyRentInput > 0
+            ? monthlyRentInput * 12
+            : bench
+            ? Math.round(demoPrice * (bench.avgRentYield / 100))
+            : Math.round(demoPrice * 0.065);
+        const holdingPeriodYears = Number(parsedBody?.holdingPeriodYears ?? 5) || 5;
+
+        const uw = calculateUnderwriting({
+          priceUSD: demoPrice,
+          rentUSD: derivedAnnualRent / 12,
+          vacancyRatePct: 5,
+          operatingExpensePct: 15,
+          downPaymentPct: Number(parsedBody?.downPaymentPct ?? 25),
+          interestRatePct: Number(parsedBody?.interestRatePct ?? 5.5),
+          loanTermYears: Number(parsedBody?.loanTermYears ?? 25),
+          appreciationPct: irrDefaults.annualAppreciationPct,
+        });
+
+        const realIrr = calculateRealPropertyIrr({
+          purchasePriceUSD: demoPrice,
+          annualRentUSD: derivedAnnualRent,
+          vacancyPct: 5,
+          transferTaxPct: irrDefaults.transferTaxPct,
+          capitalGainsTaxPct: irrDefaults.capitalGainsTaxPct,
+          annualRentGrowthPct: irrDefaults.rentGrowthPct,
+          annualAppreciationPct: irrDefaults.annualAppreciationPct,
+          holdingPeriodYears,
+        });
+
+        const watermark = 'نسخة تجريبية - للعرض فقط';
+        const unlockedFeatures = {
+          starter: true,
+          professional: true,
+          sovereign: true,
+          fullMetrics: true,
+          sensitivityMatrix: true,
+          monteCarlo: true,
+          excelExportEnabled: true,
+          pdfFullReportEnabled: true,
+          whiteLabelEnabled: true,
+          customApiEnabled: true,
+          scenarioCompareEnabled: true,
+          dueDiligenceEnabled: true,
+          dealFinderEnabled: true,
+          portfolioIntelligenceEnabled: true,
+          crossBorderMatrixEnabled: true,
+        };
+
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          demo: true,
+          watermark,
+          piecesDeducted: 0,
+          expiryChecked: false,
+          paddleRequired: false,
+          unlockedPackages: ['starter', 'professional', 'sovereign'],
+          unlockedFeatures,
+          inputs: {
+            city: bench?.city || demoCityRaw,
+            price: demoPrice,
+            area: Number.isFinite(demoArea) && demoArea > 0 ? demoArea : null,
+            type: demoType,
+            annualRentUSD: derivedAnnualRent,
+            holdingPeriodYears,
+          },
+          benchmark: bench
+            ? {
+                city: bench.city,
+                country: bench.country,
+                pricePerSqmUSD: bench.pricePerSqmUSD,
+                avgRentYield: bench.avgRentYield,
+                avgCapRate: bench.avgCapRate,
+                transferTaxPct: irrDefaults.transferTaxPct,
+                capitalGainsTaxPct: irrDefaults.capitalGainsTaxPct,
+                sourceName: bench.sourceName,
+                lastUpdated: bench.lastUpdated || BENCHMARK_SOURCE_DATE,
+              }
+            : null,
+          analysis: {
+            ...uw,
+            realIrr,
+            demo: true,
+            watermark,
+            unlockedFeatures,
+          },
         });
       }
 
@@ -17143,6 +17304,7 @@ Return JSON with:
             'adminActivatePlan',
             'adminDeactivatePlan',
             'adminGetStats',
+            'adminDemoAnalyze',
             'adminGetAuditLog',
             'submitFeedback',
             'adminGetFeedback',
