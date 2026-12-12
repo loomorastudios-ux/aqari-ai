@@ -9,6 +9,7 @@ import {
 } from '../../lib/plans';
 import { getPaddleEnvironment } from '../utils/paddleClient';
 import { PWAInstallButton } from './PWAInstallButton';
+import { NotificationBell } from './NotificationBell';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -711,6 +712,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
                   )}
 
+                  {user?.email && <NotificationBell userEmail={user.email} isMobile />}
+
                   <button
                     type="button"
                     onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
@@ -947,6 +950,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </TooltipContent>
                   </Tooltip>
                 ) : null}
+
+                {user?.email && <NotificationBell userEmail={user.email} />}
 
                 {onToggleLang && (
                   <button

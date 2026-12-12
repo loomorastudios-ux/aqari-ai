@@ -15,6 +15,7 @@ import { calculateUnderwriting, computePortfolioAggregation } from '../../lib/un
 import { parseEnglishNumber, sanitizeEnglishDecimal } from '../utils/formatters';
 import { getGoogleClientId, isValidGoogleClientId, verifyGoogleAccessToken } from '../utils/oauthConfig';
 import { getPaddleClientToken, classifyPaddleClientTokenPrefix } from '../utils/paddleClient';
+import { AdminDemoAnalyze } from './AdminDemoAnalyze';
 import {
   ShieldCheck,
   Search,
@@ -91,7 +92,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onRedirectHome,
   onPricingUpdated,
 }) => {
-  const [adminTab, setAdminTab] = useState<'users' | 'pricing' | 'benchmarks' | 'analyst' | 'whiteglove' | 'issues' | 'logs' | 'auditlog'>('users');
+  const [adminTab, setAdminTab] = useState<'users' | 'pricing' | 'benchmarks' | 'analyst' | 'whiteglove' | 'issues' | 'logs' | 'auditlog' | 'demo'>('users');
   const [users, setUsers] = useState<any[]>([]);
   const [usersTotal, setUsersTotal] = useState(0);
   const [usersPage, setUsersPage] = useState(1);
@@ -1629,6 +1630,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setAdminTab('demo')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold flex items-center gap-2 cursor-pointer border transition min-h-[44px] ${
+                adminTab === 'demo'
+                  ? 'bg-[#D4AF37] text-black border-[#D4AF37]'
+                  : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/10'
+              }`}
+            >
+              <span>Demo Analyze</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setAdminTab('issues');
                 loadIssuesAndCancellations();
@@ -2081,6 +2093,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
         )}
+
+        {adminTab === 'demo' && <AdminDemoAnalyze />}
 
         {adminTab === 'users' && (
           <>

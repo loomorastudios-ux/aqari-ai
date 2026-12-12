@@ -81,6 +81,10 @@ import {
   getLiveCityBenchmarksFromDb,
   getAiResearchQueueFromDb,
   getAiResearchMetaFromDb,
+  createNotificationInDb,
+  getNotificationsFromDb,
+  markNotificationReadInDb,
+  markAllNotificationsReadInDb,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -5783,6 +5787,10 @@ export default async function handler(req: any, res: any) {
             'adminGetGrowth',
             'getMarketBenchmarks',
             'adminUpdateBenchmark',
+            'notifyCreate',
+            'notifyGet',
+            'notifyMarkRead',
+            'notifyMarkAllRead',
             'refreshBenchmarksAI',
           ],
         });
@@ -6025,6 +6033,144 @@ export default async function handler(req: any, res: any) {
             unreadInbox: stats.unreadInbox,
           },
           ...stats,
+        });
+      }
+
+      case 'notifycreate':
+      case 'notify-create': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const nUserEmail = String(parsedBody?.user_email ?? parsedBody?.email ?? '').trim();
+        const nTitle = String(parsedBody?.title || '').trim();
+        if (!nUserEmail || !nTitle) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'user_email and title are required',
+          });
+        }
+        const notification = await createNotificationInDb({
+          user_email: nUserEmail,
+          type: String(parsedBody?.type || 'info'),
+          title: nTitle,
+          body: String(parsedBody?.body || parsedBody?.message || ''),
+          link: String(parsedBody?.link || '/'),
+        });
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          notification,
+        });
+      }
+
+      case 'notifyget':
+      case 'notify-get': {
+        const nEmail = normalizeEmail(
+          String(
+            getQueryParam(req, url, 'email') ||
+              parsedBody?.email ||
+              parsedBody?.user_email ||
+              ''
+          ).trim()
+        );
+        const nPage = Math.max(Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1, 1);
+        const nLimit = Math.min(
+          Math.max(Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20, 1),
+          100
+        );
+        if (!nEmail) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'email is required',
+          });
+        }
+        // Trigger 24h plan expiry notification once per expiry timestamp if applicable
+        try {
+          const u = await getUserCoreFromStore(nEmail);
+          const expMs = u?.expiry_date ? new Date(u.expiry_date).getTime() : 0;
+          const nowMs = Date.now();
+          if (
+            u &&
+            normalizePlanKey(u.plan) !== 'free' &&
+            Number.isFinite(expMs) &&
+            expMs > nowMs &&
+            expMs - nowMs <= 24 * 60 * 60 * 1000
+          ) {
+            const redis = await getRedisClient();
+            const dedupeKey = `aqari:notify_exp24:${nEmail}:${expMs}`;
+            const already = redis ? await redis.get<string>(dedupeKey) : null;
+            if (!already) {
+              await createNotificationInDb({
+                user_email: nEmail,
+                type: 'expiry_24h',
+                title: 'باقتك تنتهي خلال 24 ساعة',
+                body: `باقتك (${u.plan}) ستنتهي خلال أقل من 24 ساعة. جدد الآن للحفاظ على وصولك.`,
+                link: '/#pricing',
+              });
+              if (redis) {
+                await redis.set(dedupeKey, '1', { ex: 48 * 60 * 60 });
+              }
+            }
+          }
+        } catch {
+          // Never block notifyGet on expiry check errors
+        }
+        const nRes = await getNotificationsFromDb({
+          email: nEmail,
+          page: nPage,
+          limit: nLimit,
+        });
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          ...nRes,
+        });
+      }
+
+      case 'notifymarkread':
+      case 'notify-mark-read': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const nId = String(parsedBody?.id || getQueryParam(req, url, 'id') || '').trim();
+        const nEmail = normalizeEmail(String(parsedBody?.email || parsedBody?.user_email || '').trim());
+        if (!nId) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Notification id is required',
+          });
+        }
+        const markRes = await markNotificationReadInDb({ id: nId, email: nEmail });
+        return res.status(200).json({
+          ok: markRes.ok,
+          success: markRes.ok,
+          notification: markRes.notification,
+        });
+      }
+
+      case 'notifymarkallread':
+      case 'notify-mark-all-read': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const nEmail = normalizeEmail(
+          String(parsedBody?.email || parsedBody?.user_email || getQueryParam(req, url, 'email') || '').trim()
+        );
+        if (!nEmail) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'email is required',
+          });
+        }
+        const markAllRes = await markAllNotificationsReadInDb(nEmail);
+        return res.status(200).json({
+          ok: markAllRes.ok,
+          success: markAllRes.ok,
+          updatedCount: markAllRes.updatedCount,
         });
       }
 
@@ -12881,6 +13027,15 @@ export default async function handler(req: any, res: any) {
           details: { maintenance: nextMaint, via: adminAuth.via },
           ip: getClientIp(req),
         });
+        await createNotificationInDb({
+          user_email: 'all',
+          type: 'maintenance_update',
+          title: 'تحديث جديد في التطبيق',
+          body: nextMaint
+            ? String(parsedBody?.reason || 'التطبيق في وضع الصيانة مؤقتاً لإجراء تحديثات.')
+            : String(parsedBody?.reason || 'تم تحديث التطبيق وعاد للعمل بشكل كامل.'),
+          link: '/',
+        }).catch(() => {});
         return res.status(200).json({
           ok: true,
           success: true,
@@ -14029,6 +14184,13 @@ export default async function handler(req: any, res: any) {
                     amount: amountUSD > 0 ? amountUSD : periodTerms.price,
                   },
                   ip: getClientIp(req),
+                }).catch(() => {});
+                await createNotificationInDb({
+                  user_email: 'loomorastudios@gmail.com',
+                  type: 'purchase',
+                  title: `شراء باقة جديدة: ${PLAN_DEFINITIONS[resolvedPlan].displayName} من ${targetEmail}`,
+                  body: `تم إتمام الدفع عبر Paddle بقيمة $${amountUSD > 0 ? amountUSD : periodTerms.price} (${resolvedPeriod}).`,
+                  link: '/admin',
                 }).catch(() => {});
               }
             }
@@ -16860,6 +17022,14 @@ Return JSON with:
 
         await appendEnterpriseInquiryStoreDb(inquiry);
 
+        await createNotificationInDb({
+          user_email: 'loomorastudios@gmail.com',
+          type: 'enterprise_request',
+          title: `طلب مؤسسة جديد من ${contactEmail}`,
+          body: `${companyName} — مقاعد: ${seats}، عقارات: ${assetsCount}`,
+          link: '/admin',
+        }).catch(() => {});
+
         await dispatchEmailAlert({
           to: 'loomorastudios@gmail.com',
           subject: `AQARI ENTERPRISE Contract Inquiry (${inquiry.id}) - ${companyName}`,
@@ -17072,6 +17242,14 @@ Return JSON with:
           ip: getClientIp(req),
         });
 
+        await createNotificationInDb({
+          user_email: targetEmail,
+          type: 'admin_reply',
+          title: `رسالة جديدة من الإدارة: ${text.slice(0, 60)}${text.length > 60 ? '...' : ''}`,
+          body: text.slice(0, 300),
+          link: '/app',
+        }).catch(() => {});
+
         await invalidateAdminStatsCache();
 
         return res.status(200).json({
@@ -17196,6 +17374,14 @@ Return JSON with:
           details: { order_id: orderId, applied: appliedLabel, via: adminAuth.via },
           ip: getClientIp(req),
         });
+
+        await createNotificationInDb({
+          user_email: 'loomorastudios@gmail.com',
+          type: 'purchase',
+          title: `شراء باقة جديدة: ${appliedLabel} من ${targetEmail}`,
+          body: `تفعيل يدوي للطلب رقم ${orderId}.`,
+          link: '/admin',
+        }).catch(() => {});
 
         await invalidateAdminStatsCache();
 
@@ -17629,6 +17815,10 @@ Return JSON with:
             'adminEditLiveBenchmark',
             'adminReviewAiBenchmark',
             'searchCityBenchmark',
+            'notifyCreate',
+            'notifyGet',
+            'notifyMarkRead',
+            'notifyMarkAllRead',
           ],
         });
     }

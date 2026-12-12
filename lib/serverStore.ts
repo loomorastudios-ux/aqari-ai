@@ -3427,3 +3427,224 @@ export async function saveSearchedCityEstimateInDb(
   return estimate;
 }
 
+export interface AppNotificationRecord {
+  id: string;
+  user_email: string;
+  type: string;
+  title: string;
+  body: string;
+  link: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+const NOTIFY_MAX_PER_BUCKET = 200;
+
+function getNotifyBucketKey(rawEmail: string): string {
+  const norm = normalizeEmail(rawEmail);
+  if (!norm || norm === 'all' || norm === '*') {
+    return 'aqari:notifications:v1:all';
+  }
+  return `aqari:notifications:v1:user:${norm}`;
+}
+
+export async function createNotificationInDb(input: {
+  user_email: string;
+  type?: string;
+  title: string;
+  body?: string;
+  link?: string;
+}): Promise<AppNotificationRecord> {
+  const rawTarget = String(input.user_email || '').trim().toLowerCase();
+  const targetEmail =
+    !rawTarget || rawTarget === 'all' || rawTarget === '*'
+      ? 'all'
+      : normalizeEmail(rawTarget);
+  const record: AppNotificationRecord = {
+    id: `ntf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+    user_email: targetEmail,
+    type: String(input.type || 'info').trim() || 'info',
+    title: String(input.title || '').trim(),
+    body: String(input.body || '').trim(),
+    link: String(input.link || '/').trim() || '/',
+    is_read: false,
+    created_at: new Date().toISOString(),
+  };
+
+  await withRedis(async (redis) => {
+    const bucketKey = getNotifyBucketKey(targetEmail);
+    const raw = await redis.get<string>(bucketKey);
+    const existing = safeParseJson<AppNotificationRecord[]>(raw);
+    const list = Array.isArray(existing) ? existing : [];
+    const next = [record, ...list].slice(0, NOTIFY_MAX_PER_BUCKET);
+    await redis.set(bucketKey, JSON.stringify(next));
+    await redis.set(`aqari:notifications:v1:id:${record.id}`, targetEmail, {
+      ex: 90 * 24 * 60 * 60,
+    });
+  });
+
+  return record;
+}
+
+export async function getNotificationsFromDb(params: {
+  email: string;
+  page?: number;
+  limit?: number;
+}): Promise<{
+  notifications: AppNotificationRecord[];
+  unreadCount: number;
+  total: number;
+  page: number;
+  limit: number;
+  hasMore: boolean;
+}> {
+  const normEmail = normalizeEmail(params.email || '');
+  const limit = Math.min(Math.max(Number(params.limit) || 20, 1), 100);
+  const page = Math.max(Number(params.page) || 1, 1);
+
+  return withRedis(async (redis) => {
+    const [rawUser, rawAll, rawReadAll] = await Promise.all([
+      normEmail ? redis.get<string>(getNotifyBucketKey(normEmail)) : Promise.resolve(null),
+      redis.get<string>(getNotifyBucketKey('all')),
+      normEmail ? redis.get<string>(`aqari:notifications:v1:read_all:${normEmail}`) : Promise.resolve(null),
+    ]);
+
+    const userList = safeParseJson<AppNotificationRecord[]>(rawUser);
+    const allList = safeParseJson<AppNotificationRecord[]>(rawAll);
+    const readAllIds = new Set<string>(
+      Array.isArray(safeParseJson<string[]>(rawReadAll))
+        ? (safeParseJson<string[]>(rawReadAll) as string[])
+        : []
+    );
+
+    const combined: AppNotificationRecord[] = [
+      ...(Array.isArray(userList) ? userList : []),
+      ...(Array.isArray(allList)
+        ? allList.map((item) => ({
+            ...item,
+            is_read: Boolean(item.is_read || readAllIds.has(item.id)),
+          }))
+        : []),
+    ];
+
+    combined.sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+
+    const total = combined.length;
+    const unreadCount = combined.filter((n) => !n.is_read).length;
+    const start = (page - 1) * limit;
+    const slice = combined.slice(start, start + limit);
+
+    return {
+      notifications: slice,
+      unreadCount,
+      total,
+      page,
+      limit,
+      hasMore: start + slice.length < total,
+    };
+  });
+}
+
+export async function markNotificationReadInDb(params: {
+  id: string;
+  email?: string;
+}): Promise<{ ok: boolean; notification: AppNotificationRecord | null }> {
+  const id = String(params.id || '').trim();
+  if (!id) return { ok: false, notification: null };
+
+  return withRedis(async (redis) => {
+    const ownerRaw = await redis.get<string>(`aqari:notifications:v1:id:${id}`);
+    const owner = String(ownerRaw || params.email || '').trim().toLowerCase();
+
+    // Check broadcast bucket first if owner is 'all'
+    if (owner === 'all') {
+      const userEmail = normalizeEmail(params.email || '');
+      if (userEmail) {
+        const readAllKey = `aqari:notifications:v1:read_all:${userEmail}`;
+        const rawReadAll = await redis.get<string>(readAllKey);
+        const ids = Array.isArray(safeParseJson<string[]>(rawReadAll))
+          ? (safeParseJson<string[]>(rawReadAll) as string[])
+          : [];
+        if (!ids.includes(id)) {
+          await redis.set(readAllKey, JSON.stringify([id, ...ids].slice(0, 500)));
+        }
+      }
+      const rawAll = await redis.get<string>(getNotifyBucketKey('all'));
+      const allList = Array.isArray(safeParseJson<AppNotificationRecord[]>(rawAll))
+        ? (safeParseJson<AppNotificationRecord[]>(rawAll) as AppNotificationRecord[])
+        : [];
+      const found = allList.find((n) => n.id === id) || null;
+      return { ok: Boolean(found), notification: found ? { ...found, is_read: true } : null };
+    }
+
+    const candidates = [owner, normalizeEmail(params.email || '')].filter(Boolean);
+    for (const bucketEmail of Array.from(new Set(candidates))) {
+      const bucketKey = getNotifyBucketKey(bucketEmail);
+      const raw = await redis.get<string>(bucketKey);
+      const list = safeParseJson<AppNotificationRecord[]>(raw);
+      if (!Array.isArray(list)) continue;
+      let updatedItem: AppNotificationRecord | null = null;
+      const next = list.map((item) => {
+        if (item.id === id) {
+          updatedItem = { ...item, is_read: true };
+          return updatedItem;
+        }
+        return item;
+      });
+      if (updatedItem) {
+        await redis.set(bucketKey, JSON.stringify(next));
+        return { ok: true, notification: updatedItem };
+      }
+    }
+
+    return { ok: false, notification: null };
+  });
+}
+
+export async function markAllNotificationsReadInDb(rawEmail: string): Promise<{
+  ok: boolean;
+  updatedCount: number;
+}> {
+  const normEmail = normalizeEmail(rawEmail || '');
+  if (!normEmail) return { ok: false, updatedCount: 0 };
+
+  return withRedis(async (redis) => {
+    let updatedCount = 0;
+
+    // 1. Mark user bucket
+    const userKey = getNotifyBucketKey(normEmail);
+    const rawUser = await redis.get<string>(userKey);
+    const userList = safeParseJson<AppNotificationRecord[]>(rawUser);
+    if (Array.isArray(userList) && userList.length > 0) {
+      const next = userList.map((n) => {
+        if (!n.is_read) updatedCount += 1;
+        return { ...n, is_read: true };
+      });
+      await redis.set(userKey, JSON.stringify(next));
+    }
+
+    // 2. Mark broadcast IDs read for this user
+    const rawAll = await redis.get<string>(getNotifyBucketKey('all'));
+    const allList = safeParseJson<AppNotificationRecord[]>(rawAll);
+    if (Array.isArray(allList) && allList.length > 0) {
+      const readAllKey = `aqari:notifications:v1:read_all:${normEmail}`;
+      const rawReadAll = await redis.get<string>(readAllKey);
+      const existingIds = new Set<string>(
+        Array.isArray(safeParseJson<string[]>(rawReadAll))
+          ? (safeParseJson<string[]>(rawReadAll) as string[])
+          : []
+      );
+      for (const item of allList) {
+        if (!existingIds.has(item.id)) {
+          existingIds.add(item.id);
+          updatedCount += 1;
+        }
+      }
+      await redis.set(readAllKey, JSON.stringify(Array.from(existingIds).slice(0, 500)));
+    }
+
+    return { ok: true, updatedCount };
+  });
+}
