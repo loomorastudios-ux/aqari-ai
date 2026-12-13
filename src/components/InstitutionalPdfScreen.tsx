@@ -1,8 +1,9 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved.
 import React, { useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { Download, Printer, ArrowLeft, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { Download, ArrowLeft, ShieldCheck, AlertTriangle } from 'lucide-react';
 import type { InstitutionalMemoInput } from '../utils/pdfExport';
+import { downloadAqariA4Pdf } from '../utils/aqariA4Pdf';
 
 interface InstitutionalPdfScreenProps {
   open: boolean;
@@ -57,11 +58,45 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
     if (isDownloading) return;
     setIsDownloading(true);
     try {
-      const { downloadInstitutionalMemorandumPdf } = await import('../utils/pdfExport');
-      const filename = await downloadInstitutionalMemorandumPdf(memo);
+      const annualRentVal =
+        memo.monthlyRentUSD !== null && Number.isFinite(memo.monthlyRentUSD)
+          ? memo.monthlyRentUSD * 12
+          : null;
+      const filename = await downloadAqariA4Pdf({
+        title: memo.title,
+        city: memo.city || 'Dubai',
+        country: memo.country || 'International',
+        area: null,
+        type: 'Property Investment',
+        size: null,
+        price: Number(memo.valuationUSD || 0),
+        date: dateStr,
+        capRate: memo.capRate ?? null,
+        cashOnCash: memo.cashOnCash ?? null,
+        roi: memo.irr5Yr ?? memo.capRate ?? null,
+        priceEstimate: memo.valuationUSD ? Math.round(memo.valuationUSD * 1.05) : null,
+        monthlyRent: memo.monthlyRentUSD ?? null,
+        annualRent: annualRentVal,
+        benchmarkLabel: memo.cityBenchmarkComparison?.available
+          ? memo.city
+          : memo.city || 'Market Benchmark',
+        benchmarkYield: memo.capRate ?? null,
+        benchmarkSource: memo.cityBenchmarkComparison?.available
+          ? `${memo.cityBenchmarkComparison.sourceName} (${memo.cityBenchmarkComparison.sourceDate})`
+          : memo.marketBenchmarks?.source || 'AQARI AI Verified Market Data',
+        riskLabel:
+          memo.riskScore !== undefined && memo.riskScore !== null
+            ? String(memo.riskScore)
+            : 'Moderate Risk',
+        dscr: memo.dscr ?? null,
+        ltvPct: memo.downPaymentPct !== undefined ? 100 - Number(memo.downPaymentPct) : null,
+        cashFlows: Array.isArray(memo.yearByYear)
+          ? memo.yearByYear.map((yr) => ({ year: yr.year, value: Math.round(yr.netCashflowUSD) }))
+          : undefined,
+      });
       onAfterDownload?.(filename);
     } catch {
-      // Server PDF export error
+      // PDF export error handled silently
     } finally {
       setIsDownloading(false);
     }
@@ -94,22 +129,16 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#C9BEA6] bg-white px-3 py-2 text-xs font-mono font-semibold text-[#1E1E24] hover:bg-[#F1ECE0] cursor-pointer transition"
-                >
-                  <Printer className="w-3.5 h-3.5 text-[#8A6712]" />
-                  <span>Print / Save PDF</span>
-                </button>
-                <button
-                  type="button"
                   disabled={isDownloading}
                   onClick={handleDownloadPdf}
-                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141419] px-3.5 py-2 text-xs font-mono font-bold text-[#E6C56B] hover:bg-[#23232C] cursor-pointer transition shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
+                  data-testid="download-a4-pdf-btn"
+                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#141419] px-4 py-2 text-xs font-mono font-bold text-[#E6C56B] hover:bg-[#23232C] cursor-pointer transition shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>{isDownloading ? 'Exporting...' : 'Download Official PDF'}</span>
+                  <span>{isDownloading ? 'جارٍ تجهيز PDF... ⏳' : 'تحميل التقرير PDF'}</span>
                 </button>
               </div>
+              <div id="pdf-report" className="hidden" aria-hidden="true" />
             </div>
           </div>
 

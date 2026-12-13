@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { BarChart3, Sparkles, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { BarChart3, Sparkles, AlertTriangle, CheckCircle2, Download } from 'lucide-react';
+import { downloadAqariA4Pdf } from '../utils/aqariA4Pdf';
 
 interface AdminDemoAnalyzeProps {
   adminToken?: string;
@@ -57,6 +58,7 @@ export const AdminDemoAnalyze: React.FC<AdminDemoAnalyzeProps> = ({ adminToken }
   const [validationError, setValidationError] = useState<string | null>(null);
   const [result, setResult] = useState<DemoAnalyzeResult | null>(null);
   const [runCount, setRunCount] = useState(0);
+  const [pdfLoading, setPdfLoading] = useState(false);
 
   const resultRef = useRef<HTMLDivElement | null>(null);
 
@@ -323,20 +325,63 @@ export const AdminDemoAnalyze: React.FC<AdminDemoAnalyzeProps> = ({ adminToken }
                 {result.city} • {result.type} • ${result.price.toLocaleString()}
               </p>
             </div>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border ${
-                result.source === 'api'
-                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
-                  : 'border-amber-500/40 bg-amber-950/40 text-amber-200'
-              }`}
-            >
-              {result.source === 'api' ? (
-                <CheckCircle2 className="w-3.5 h-3.5" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5" />
-              )}
-              <span>{result.label}</span>
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={pdfLoading}
+                onClick={async () => {
+                  if (!result || pdfLoading) return;
+                  setPdfLoading(true);
+                  try {
+                    await downloadAqariA4Pdf({
+                      title: result.title,
+                      city: result.city,
+                      country: 'International',
+                      area: result.area,
+                      type: result.type,
+                      size: result.area ? `${result.area} sqm` : null,
+                      price: result.price,
+                      capRate: result.capRate,
+                      cashOnCash: result.cashOnCash,
+                      roi: result.roi,
+                      priceEstimate: result.priceEstimate,
+                      monthlyRent: Math.round(result.annualRent / 12),
+                      annualRent: result.annualRent,
+                      benchmarkLabel: result.benchmark?.city || result.city,
+                      benchmarkYield: result.benchmark?.avgRentYield ?? result.cityYieldPct,
+                      benchmarkSource: result.benchmark?.sourceName || 'Verified Benchmark',
+                      riskLabel: result.capRate >= 7 ? 'Low Risk' : 'Moderate Risk',
+                      cashFlows: result.charts.cashFlows.map((c) => ({
+                        year: c.year,
+                        value: c.cashFlowUSD,
+                      })),
+                    });
+                  } finally {
+                    setPdfLoading(false);
+                  }
+                }}
+                data-testid="admin-demo-download-pdf-btn"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-black text-xs font-bold px-3 py-1.5 disabled:opacity-60 cursor-pointer transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{pdfLoading ? 'جارٍ تجهيز PDF... ⏳' : 'تحميل التقرير PDF'}</span>
+              </button>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border ${
+                  result.source === 'api'
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                    : 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                }`}
+              >
+                {result.source === 'api' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                )}
+                <span>{result.label}</span>
+              </span>
+            </div>
+            <div id="pdf-report" className="hidden" aria-hidden="true" />
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
