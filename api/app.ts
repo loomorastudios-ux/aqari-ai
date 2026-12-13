@@ -1306,13 +1306,18 @@ async function verifyGoogleAccessTokenServer(accessToken: string): Promise<{
   };
 }
 
+const EPHEMERAL_DEV_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getSessionSecret(): string {
-  return (
+  const configured =
     cleanEnvValue(getEnv('SESSION_SECRET')) ||
     cleanEnvValue(getEnv('NEXTAUTH_SECRET')) ||
-    cleanEnvValue(getEnv('GOOGLE_CLIENT_SECRET')) ||
-    'aqari-terminal-sovereign-hmac-2026'
-  );
+    cleanEnvValue(getEnv('GOOGLE_CLIENT_SECRET'));
+  if (configured && configured.length >= 16) return configured;
+  if (getEnv('VERCEL_ENV') === 'production' || getEnv('NODE_ENV') === 'production') {
+    throw new Error('SESSION_SECRET is missing or too short in production');
+  }
+  return EPHEMERAL_DEV_SESSION_SECRET;
 }
 
 interface SignedEntitlementPayload {
