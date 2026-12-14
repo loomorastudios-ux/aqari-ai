@@ -53,7 +53,6 @@ import { CrossBorderMatrix } from './components/CrossBorderMatrix';
 import { PortfolioSummary } from './components/PortfolioSummary';
 import { PricingSection } from './components/PricingSection';
 import { HomepageFeedbackSection } from './components/HomepageFeedbackSection';
-import { PropertySearchOsmTool } from './components/PropertySearchOsmTool';
 import { AuthModal } from './components/AuthModal';
 import { LimitModal } from './components/LimitModal';
 import { AnalysisModal } from './components/AnalysisModal';
@@ -3961,18 +3960,7 @@ function AppContent() {
             lang={lang}
           />
 
-          <PropertySearchOsmTool
-            availablePieces={Number(user?.analysesLeft ?? 0)}
-            isUnlimited={Boolean(
-              (user?.plan === 'enterprise' || user?.plan === 'institutional') &&
-                !Number.isFinite(Number(user?.analysesLeft))
-            )}
-            onGoToPricing={() => {
-              document.querySelector('#pricing')?.scrollIntoView({ behavior: 'smooth' });
-            }}
-          />
-
-          <HomepageFeedbackSection userEmail={user?.email} />
+          <HomepageFeedbackSection userEmail={user?.email} lang={lang} />
 
           {/* 6-Question FAQ */}
           <section id="faq" className="px-4 lg:px-8 max-w-4xl mx-auto relative z-10 py-6">

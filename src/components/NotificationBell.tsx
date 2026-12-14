@@ -57,6 +57,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [filterTab, setFilterTab] = useState<'all' | 'unread' | 'read'>('all');
 
   // Full-screen permission popup right after login
   const [showPermissionPopup, setShowPermissionPopup] = useState(false);
@@ -407,7 +408,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               <div className="flex items-center gap-2">
                 <MessageSquare className="w-4 h-4 text-[#25D366]" />
                 <span className="text-sm font-bold">
-                  الإشعارات {unreadCount > 0 ? `(${unreadCount})` : ''}
+                  Notifications {unreadCount > 0 ? `(${unreadCount})` : ''}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -418,18 +419,36 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                     className="inline-flex items-center gap-1 text-[11px] font-semibold bg-white/15 hover:bg-white/25 px-2.5 py-1 rounded-full transition cursor-pointer"
                   >
                     <CheckCheck className="w-3.5 h-3.5" />
-                    <span>تحديد الكل كمقروء</span>
+                    <span>Mark All As Read</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
                   className="text-white/80 hover:text-white cursor-pointer"
-                  aria-label="إغلاق"
+                  aria-label="Close"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
+            </div>
+
+            {/* Filter Tabs: [All] [Unread] [Read] */}
+            <div className="flex items-center gap-1 px-3 py-2 bg-zinc-50 border-b border-zinc-200 text-xs font-semibold">
+              {(['all', 'unread', 'read'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setFilterTab(tab)}
+                  className={`flex-1 py-1.5 rounded-lg capitalize transition cursor-pointer ${
+                    filterTab === tab
+                      ? 'bg-[#075E54] text-white shadow-sm'
+                      : 'text-zinc-600 hover:bg-zinc-200/70'
+                  }`}
+                >
+                  {tab === 'all' ? 'All' : tab === 'unread' ? `Unread (${unreadCount})` : 'Read'}
+                </button>
+              ))}
             </div>
 
             {/* Denied permission help inside dropdown */}
@@ -453,14 +472,20 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               </div>
             )}
 
-            {/* WhatsApp Chat-style list */}
-            <div className="max-h-[360px] overflow-y-auto divide-y divide-zinc-100">
-              {items.length === 0 ? (
-                <div className="px-4 py-10 text-center text-xs text-zinc-500">
-                  لا توجد إشعارات حالياً
-                </div>
-              ) : (
-                items.map((n) => (
+            {/* WhatsApp Chat-style list (keeps READ items visible!) */}
+            <div className="max-h-[340px] overflow-y-auto divide-y divide-zinc-100">
+              {(() => {
+                const visibleItems = items.filter((n) =>
+                  filterTab === 'unread' ? !n.is_read : filterTab === 'read' ? n.is_read : true
+                );
+                if (visibleItems.length === 0) {
+                  return (
+                    <div className="px-4 py-10 text-center text-xs text-zinc-500">
+                      No notifications in this view.
+                    </div>
+                  );
+                }
+                return visibleItems.map((n) => (
                   <div
                     key={n.id}
                     onClick={() => handleNotificationClick(n)}
@@ -512,8 +537,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                       )}
                     </div>
                   </div>
-                ))
-              )}
+                ));
+              })()}
             </div>
 
             {hasMore && (

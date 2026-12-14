@@ -305,13 +305,13 @@ export function buildUnifiedPdfPagesHtml(data: UnifiedPdfData): {
         </div>
       </div>
 
-      <!-- Required Sources & Methodology Section -->
-      <div style="border:1px solid #D4AF37;background:#FFFDF7;padding:14px 16px;direction:rtl;text-align:right;line-height:1.7;margin-bottom:10px;">
-        <div style="font-size:12.5px;font-weight:800;color:#111111;margin-bottom:4px;">مصادر البيانات والمنهجية</div>
-        <div style="font-size:11px;color:#222222;">مصادر عامة: تقارير السوق العامة / Numbeo / Global Property Guide</div>
-        <div style="font-size:11px;color:#222222;">تاريخ تحديث البيانات: ${today}</div>
-        <div style="font-size:11px;color:#222222;">مستوى الثقة: ${confidence}</div>
-        <div style="font-size:11px;color:#444444;font-weight:700;">تنويه: تحليل استرشادي وليس تقييماً رسمياً</div>
+      <!-- Required Sources & Methodology Section (EN default) -->
+      <div style="border:1px solid #D4AF37;background:#FFFDF7;padding:14px 16px;text-align:left;line-height:1.65;margin-bottom:10px;">
+        <div style="font-size:12px;font-weight:800;color:#111111;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.6px;">Data Sources &amp; Methodology</div>
+        <div style="font-size:11px;color:#222222;">General market reports / Numbeo / Global Property Guide</div>
+        <div style="font-size:11px;color:#222222;">Updated: ${today}</div>
+        <div style="font-size:11px;color:#222222;">Confidence: ${confidence}</div>
+        <div style="font-size:11px;color:#444444;font-weight:700;">Indicative analysis, not financial advice</div>
       </div>
 
       ${extraNoticeHtml}

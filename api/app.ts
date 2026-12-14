@@ -5798,6 +5798,14 @@ export default async function handler(req: any, res: any) {
             'notifyMarkRead',
             'notifyMarkAllRead',
             'notifySubscribe',
+            'sendMessage',
+            'getMessages',
+            'getOverviewStats',
+            'getPlanDistribution',
+            'getUsersFull',
+            'getUserDetail',
+            'getFeatureUsage',
+            'getHealthCheck',
             'refreshBenchmarksAI',
           ],
         });
@@ -6040,6 +6048,362 @@ export default async function handler(req: any, res: any) {
             unreadInbox: stats.unreadInbox,
           },
           ...stats,
+        });
+      }
+
+      case 'sendmessage':
+      case 'send-message': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const adminTarget = 'loomorastudios@gmail.com';
+        const requestedTo = normalizeEmail(String(parsedBody?.to || adminTarget).trim());
+        if (requestedTo !== adminTarget) {
+          return res.status(403).json({
+            ok: false,
+            success: false,
+            error: 'Forbidden: Clients may only message Admin (loomorastudios@gmail.com).',
+          });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        const senderEmail = normalizeEmail(
+          String(sessionEmail || parsedBody?.email || parsedBody?.from || '').trim()
+        );
+        const msgText = String(parsedBody?.message || parsedBody?.text || '').trim().slice(0, 3000);
+        if (!senderEmail || !senderEmail.includes('@') || !msgText) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Valid sender email and message text are required.',
+          });
+        }
+
+        const thread = await getAnalystThreadFromDb(senderEmail);
+        const now = Date.now();
+        const msg = {
+          id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          sender: 'client',
+          senderEmail,
+          to: adminTarget,
+          text: msgText,
+          timestamp: new Date(now).toISOString(),
+          is_read: false,
+        };
+        thread.status = 'Open';
+        thread.updatedAt = now;
+        thread.unreadForAdmin = Number(thread.unreadForAdmin || 0) + 1;
+        thread.messages = [...(thread.messages || []), msg].slice(-200);
+        await saveAnalystThreadToDb(thread);
+
+        await createNotificationInDb({
+          user_email: adminTarget,
+          type: 'client_message',
+          title: `New message from ${senderEmail}`,
+          body: msgText.slice(0, 120),
+          link: '/admin',
+        }).catch(() => {});
+
+        await recordAdminAuditLogEverywhere({
+          action: 'sendMessage',
+          adminEmail: senderEmail,
+          targetEmail: adminTarget,
+          reason: 'Client sent message to Admin',
+          details: { messageId: msg.id },
+          ip: getClientIp(req),
+        }).catch(() => {});
+
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          message: msg,
+          thread,
+        });
+      }
+
+      case 'getmessages':
+      case 'get-messages': {
+        const sessionEmail = await getSessionEmailFromReq(req);
+        const ownEmail = normalizeEmail(
+          String(
+            sessionEmail ||
+              getQueryParam(req, url, 'email') ||
+              parsedBody?.email ||
+              ''
+          ).trim()
+        );
+        if (!ownEmail || !ownEmail.includes('@')) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Valid user email is required.',
+          });
+        }
+        const thread = await getAnalystThreadFromDb(ownEmail);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          email: ownEmail,
+          adminEmail: 'loomorastudios@gmail.com',
+          unreadCount: Number(thread?.unreadForClient || 0),
+          messages: Array.isArray(thread?.messages) ? thread.messages : [],
+        });
+      }
+
+      case 'getoverviewstats':
+      case 'get-overview-stats': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        const [allUsers, payments, threadsMap, entRequests] = await Promise.all([
+          getAllUsersFromAppDb(),
+          getAllPaymentsFromDb(),
+          getAnalystThreadsMap(),
+          getEnterpriseInquiriesFromDb(),
+        ]);
+        const now = Date.now();
+        const onlineThreshold = 5 * 60 * 1000;
+        let activePlans = 0;
+        let onlineUsers = 0;
+        let totalPiecesLeft = 0;
+        for (const u of allUsers) {
+          const pk = normalizePlanKey(u.plan);
+          if (pk !== 'free') activePlans += 1;
+          const lastAct = Number(u.updated_at || (u as any).created_at || 0);
+          if (lastAct > 0 && now - lastAct < onlineThreshold) onlineUsers += 1;
+          totalPiecesLeft += Math.max(0, Number(u.analyses_left ?? 0));
+        }
+        const totalRevenue = (Array.isArray(payments) ? payments : []).reduce(
+          (sum: number, p: any) => sum + (Number(p?.amount || 0) || 0),
+          0
+        );
+        const unreadInbox = Object.values(threadsMap || {}).reduce(
+          (sum: number, t: any) => sum + Number(t?.unreadForAdmin || 0),
+          0
+        );
+        const pendingEnterprise = (Array.isArray(entRequests) ? entRequests : []).filter(
+          (r: any) => !r?.status || String(r.status).toLowerCase() === 'pending'
+        ).length;
+
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          stats: {
+            totalUsers: allUsers.length,
+            activePlans,
+            onlineUsers,
+            totalRevenue: Math.round(totalRevenue * 100) / 100,
+            totalPiecesLeft,
+            pendingEnterprise,
+            unreadInbox,
+          },
+        });
+      }
+
+      case 'getplandistribution':
+      case 'get-plan-distribution': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        const allUsers = await getAllUsersFromAppDb();
+        const dist: Record<string, number> = {
+          Free: 0,
+          Starter: 0,
+          Professional: 0,
+          Sovereign: 0,
+          'Enterprise Custom': 0,
+        };
+        for (const u of allUsers) {
+          const pk = normalizePlanKey(u.plan);
+          if (pk === 'starter') dist.Starter += 1;
+          else if (pk === 'pro') dist.Professional += 1;
+          else if (pk === 'enterprise') dist.Sovereign += 1;
+          else if (pk === 'institutional') dist['Enterprise Custom'] += 1;
+          else dist.Free += 1;
+        }
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          distribution: dist,
+          totalUsers: allUsers.length,
+        });
+      }
+
+      case 'getusersfull':
+      case 'get-users-full': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        const allUsers = await getAllUsersFromAppDb();
+        const now = Date.now();
+        const page = Math.max(Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1, 1);
+        const limit = Math.min(Math.max(Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20, 1), 100);
+
+        const formatTruthUser = (u: any) => {
+          const pk = normalizePlanKey(u.plan);
+          const planName =
+            pk === 'starter'
+              ? 'Starter'
+              : pk === 'pro'
+              ? 'Professional'
+              : pk === 'enterprise'
+              ? 'Sovereign'
+              : pk === 'institutional'
+              ? 'Enterprise Custom'
+              : 'Free';
+          const lastMs = Number(u.updated_at || u.created_at || 0);
+          const isOnline = lastMs > 0 && now - lastMs < 5 * 60 * 1000;
+          const totalUsed = Math.max(0, Number(u.analyses_used || 0));
+          const left = Math.max(0, Number(u.analyses_left ?? 0));
+          const totalPieces = Number(u.analyses_total || totalUsed + left);
+          const durationDays =
+            pk === 'free'
+              ? 0
+              : String(u.billing_period || '').toLowerCase() === 'yearly'
+              ? 360
+              : 30;
+          return {
+            email: u.email,
+            plan_id: planName,
+            plan_name: planName,
+            duration_days: durationDays,
+            pieces_total: totalPieces,
+            pieces_used: totalUsed,
+            pieces_left: left,
+            expiry_date: u.license_end ? new Date(u.license_end).toISOString() : null,
+            last_activity_at: lastMs > 0 ? new Date(lastMs).toISOString() : null,
+            status: isOnline ? 'online' : 'offline',
+            is_locked: Boolean(u.is_locked || u.status === 'locked'),
+            feature_usage_today: Number(u.feature_usage_today || 0),
+            feature_usage_total: Number(u.feature_usage_total || totalUsed),
+            created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
+          };
+        };
+
+        const formatted = allUsers.map(formatTruthUser);
+        const start = (page - 1) * limit;
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          users: formatted.slice(start, start + limit),
+          total: formatted.length,
+          page,
+          limit,
+          hasMore: start + limit < formatted.length,
+        });
+      }
+
+      case 'getuserdetail':
+      case 'get-user-detail': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        const qEmail = normalizeEmail(
+          String(getQueryParam(req, url, 'email') || parsedBody?.email || '').trim()
+        );
+        if (!qEmail) {
+          return res.status(400).json({ ok: false, success: false, error: 'email is required' });
+        }
+        const u = await getUserCoreFromStore(qEmail);
+        if (!u) {
+          return res.status(404).json({ ok: false, success: false, error: 'User not found' });
+        }
+        const now = Date.now();
+        const pk = normalizePlanKey(u.plan);
+        const planName =
+          pk === 'starter'
+            ? 'Starter'
+            : pk === 'pro'
+            ? 'Professional'
+            : pk === 'enterprise'
+            ? 'Sovereign'
+            : pk === 'institutional'
+            ? 'Enterprise Custom'
+            : 'Free';
+        const lastMs = Number(u.updated_at || u.created_at || 0);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          user: {
+            email: u.email,
+            plan_id: planName,
+            plan_name: planName,
+            duration_days:
+              pk === 'free'
+                ? 0
+                : String(u.billing_period || '').toLowerCase() === 'yearly'
+                ? 360
+                : 30,
+            pieces_total: Number(u.analyses_total || 0),
+            pieces_used: Number(u.analyses_used || 0),
+            pieces_left: Number(u.analyses_left ?? 0),
+            expiry_date: u.license_end ? new Date(u.license_end).toISOString() : null,
+            last_activity_at: lastMs > 0 ? new Date(lastMs).toISOString() : null,
+            status: lastMs > 0 && now - lastMs < 5 * 60 * 1000 ? 'online' : 'offline',
+            is_locked: Boolean((u as any).is_locked || u.status === 'locked'),
+            feature_usage_today: Number((u as any).feature_usage_today || 0),
+            feature_usage_total: Number((u as any).feature_usage_total || u.analyses_used || 0),
+            created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
+          },
+        });
+      }
+
+      case 'getfeatureusage':
+      case 'get-feature-usage': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        const allUsers = await getAllUsersFromAppDb();
+        let totalAnalyses = 0;
+        let totalPdfDownloads = 0;
+        for (const u of allUsers) {
+          totalAnalyses += Number(u.analyses_used || 0);
+          totalPdfDownloads += Array.isArray(u.pdf_downloads) ? u.pdf_downloads.length : 0;
+        }
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          usage: {
+            totalAnalyses,
+            totalPdfDownloads,
+            activeUsersCount: allUsers.length,
+          },
+        });
+      }
+
+      case 'gethealthcheck':
+      case 'get-health-check': {
+        const redisOk = await healthCheckStorage().then(() => true).catch(() => false);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          time: new Date().toISOString(),
+          storage: redisOk ? 'connected' : 'unavailable',
+          version: '2026-12-14',
         });
       }
 
@@ -17871,6 +18235,14 @@ Return JSON with:
             'notifyMarkRead',
             'notifyMarkAllRead',
             'notifySubscribe',
+            'sendMessage',
+            'getMessages',
+            'getOverviewStats',
+            'getPlanDistribution',
+            'getUsersFull',
+            'getUserDetail',
+            'getFeatureUsage',
+            'getHealthCheck',
           ],
         });
     }
