@@ -7066,19 +7066,26 @@ export default async function handler(req: any, res: any) {
         if (req.method !== 'POST') {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
+        const isHomepageFeedback = String(parsedBody?.source || '') === 'homepage_feedback';
         const sessionEmail = await getSessionEmailFromReq(req);
-        if (!sessionEmail || !sessionEmail.includes('@')) {
+        if (!sessionEmail && !isHomepageFeedback) {
           return res.status(401).json({
             success: false,
             error: 'Authentication required',
           });
         }
-        const normEmail = normalizeEmail(sessionEmail);
-        const rl = await checkRateLimit(`feedback:${normEmail}`, 5, 24 * 60 * 60 * 1000);
+        const rawGuestEmail = String(parsedBody?.user_email || '').trim();
+        const normEmail = sessionEmail
+          ? normalizeEmail(sessionEmail)
+          : rawGuestEmail && rawGuestEmail.includes('@')
+          ? normalizeEmail(rawGuestEmail)
+          : `guest_${getClientIp(req).replace(/[^a-z0-9]/gi, '_')}@aqari-ai.local`;
+        const rlKey = sessionEmail ? `feedback:${normEmail}` : `feedback_ip:${getClientIp(req)}`;
+        const rl = await checkRateLimit(rlKey, 10, 24 * 60 * 60 * 1000);
         if (!rl.allowed) {
           return res.status(429).json({
             success: false,
-            error: 'Rate limit exceeded: maximum 5 feedback submissions per day.',
+            error: 'Rate limit exceeded: maximum 10 feedback submissions per day.',
             retryAfterSec: rl.retryAfterSec,
           });
         }
@@ -7086,11 +7093,15 @@ export default async function handler(req: any, res: any) {
         const rawType = String(parsedBody?.type || '').trim();
         const typeLookup: Record<string, FeedbackType> = {
           bug: 'Bug',
+          'مشكلة': 'Bug',
           'feature request': 'Feature Request',
+          'اقتراح': 'Feature Request',
           'wrong calculation': 'Wrong Calculation',
           other: 'Other',
+          'مدح': 'Other',
+          'سؤال': 'Other',
         };
-        const validType = typeLookup[rawType.toLowerCase()];
+        const validType = typeLookup[rawType.toLowerCase()] || (isHomepageFeedback ? 'Other' : undefined);
         if (!validType) {
           return res.status(400).json({
             success: false,
@@ -7142,6 +7153,14 @@ export default async function handler(req: any, res: any) {
           message: sanitizedMessage,
           analysisId: cleanAnalysisId,
         });
+
+        await createNotificationInDb({
+          user_email: 'loomorastudios@gmail.com',
+          type: 'feedback',
+          title: `ملاحظة جديدة (${rawType || validType}) من ${normEmail}`,
+          body: sanitizedMessage.slice(0, 120),
+          link: '/admin',
+        }).catch(() => {});
 
         await logAdminAction({
           adminEmail: normEmail,
