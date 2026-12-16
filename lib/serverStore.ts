@@ -435,13 +435,25 @@ export interface SavePaymentResult {
   error?: 'duplicate';
 }
 
-export type FeedbackType = 'Bug' | 'Feature Request' | 'Wrong Calculation' | 'Other';
+export type FeedbackType =
+  | 'Suggestion'
+  | 'Issue'
+  | 'Praise'
+  | 'Question'
+  | 'Bug'
+  | 'Feature Request'
+  | 'Wrong Calculation'
+  | 'Other';
 
 export interface FeedbackRecord {
   id: string;
+  name?: string;
+  email?: string;
   timestamp: string;
+  created_at?: string;
   userEmail: string;
   type: FeedbackType;
+  rating: number;
   message: string;
   analysisId: string | null;
 }
@@ -2777,17 +2789,33 @@ export async function getAdminAuditLogsFromDb(limit = 200): Promise<any[]> {
 }
 
 export async function appendFeedbackToDb(entry: {
+  name?: string;
   userEmail: string;
   type: FeedbackType;
+  rating?: number;
   message: string;
   analysisId?: string | null;
 }): Promise<FeedbackRecord> {
   const email = normalizeEmail(entry.userEmail);
+  const nowIso = new Date().toISOString();
+  const parsedRating = Number(entry.rating);
+  const rating =
+    Number.isFinite(parsedRating) && parsedRating >= 1 && parsedRating <= 5
+      ? Math.round(parsedRating)
+      : 5;
+  const cleanName = String(entry.name || '')
+    .replace(/<[^>]*>/g, '')
+    .trim()
+    .slice(0, 100);
   const record: FeedbackRecord = {
     id: `fb_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
-    timestamp: new Date().toISOString(),
+    name: cleanName || 'Guest',
+    email,
+    timestamp: nowIso,
+    created_at: nowIso,
     userEmail: email,
     type: entry.type,
+    rating,
     message: String(entry.message || '').slice(0, 500),
     analysisId: entry.analysisId ? String(entry.analysisId).trim().slice(0, 80) : null,
   };

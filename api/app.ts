@@ -7570,26 +7570,47 @@ export default async function handler(req: any, res: any) {
 
         const rawType = String(parsedBody?.type || '').trim();
         const typeLookup: Record<string, FeedbackType> = {
+          suggestion: 'Suggestion',
+          'اقتراح': 'Suggestion',
+          issue: 'Issue',
+          'مشكلة': 'Issue',
+          praise: 'Praise',
+          'مدح': 'Praise',
+          question: 'Question',
+          'سؤال': 'Question',
           bug: 'Bug',
-          'مشكلة': 'Bug',
           'feature request': 'Feature Request',
-          'اقتراح': 'Feature Request',
           'wrong calculation': 'Wrong Calculation',
           other: 'Other',
-          'مدح': 'Other',
-          'سؤال': 'Other',
         };
-        const validType = typeLookup[rawType.toLowerCase()] || (isHomepageFeedback ? 'Other' : undefined);
+        const validType = typeLookup[rawType.toLowerCase()] || (isHomepageFeedback ? 'Suggestion' : undefined);
         if (!validType) {
           return res.status(400).json({
+            ok: false,
             success: false,
-            error: 'Valid feedback type is required (Bug, Feature Request, Wrong Calculation, or Other).',
+            error: 'Valid feedback type is required (Suggestion, Issue, Praise, or Question).',
           });
         }
+
+        const rawRating = parsedBody?.rating;
+        const parsedRating =
+          rawRating === undefined || rawRating === null || rawRating === ''
+            ? 5
+            : Number(rawRating);
+        const numericRating =
+          Number.isFinite(parsedRating) && parsedRating >= 1 && parsedRating <= 5
+            ? Math.round(parsedRating)
+            : 5;
+
+        const cleanName = String(parsedBody?.name || '')
+          .replace(/<[^>]*>/g, '')
+          .trim()
+          .slice(0, 100);
 
         const rawMessage = typeof parsedBody?.message === 'string' ? parsedBody.message : '';
         if (rawMessage.trim().length > 500) {
           return res.status(400).json({
+            ok: false,
             success: false,
             error: 'Feedback message must be 500 characters or fewer.',
           });
@@ -7604,6 +7625,7 @@ export default async function handler(req: any, res: any) {
 
         if (!sanitizedMessage) {
           return res.status(400).json({
+            ok: false,
             success: false,
             error: 'Please enter a valid feedback message (script tags are not allowed).',
           });
@@ -7617,6 +7639,7 @@ export default async function handler(req: any, res: any) {
           if (candidate) {
             if (!/^[a-zA-Z0-9_-]{1,80}$/.test(candidate)) {
               return res.status(400).json({
+                ok: false,
                 success: false,
                 error: 'Invalid analysisId format.',
               });
@@ -7625,42 +7648,30 @@ export default async function handler(req: any, res: any) {
           }
         }
 
+        // Save ONE record ONLY in the feedback table (no Message, no separate Ratings, no duplicate)
         const saved = await appendFeedbackToDb({
+          name: cleanName || undefined,
           userEmail: normEmail,
           type: validType,
+          rating: numericRating,
           message: sanitizedMessage,
           analysisId: cleanAnalysisId,
         });
 
-        await createNotificationInDb({
-          user_email: 'loomorastudios@gmail.com',
-          type: 'feedback',
-          title: `ملاحظة جديدة (${rawType || validType}) من ${normEmail}`,
-          body: sanitizedMessage.slice(0, 120),
-          link: '/admin',
-        }).catch(() => {});
-
-        await logAdminAction({
-          adminEmail: normEmail,
-          targetEmail: cleanAnalysisId || 'feedback',
-          action: 'submitFeedback',
-          details: {
-            feedbackId: saved.id,
-            type: validType,
-            hasAnalysisId: Boolean(cleanAnalysisId),
-          },
-          ip: getClientIp(req),
-        }).catch(() => {});
-
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
+          ok: true,
           success: true,
           id: saved.id,
           feedback: {
             id: saved.id,
-            timestamp: saved.timestamp,
+            name: saved.name,
+            email: saved.email || saved.userEmail,
             type: saved.type,
+            rating: saved.rating,
             message: saved.message,
+            created_at: saved.created_at || saved.timestamp,
+            timestamp: saved.timestamp,
             analysisId: saved.analysisId,
           },
         });
