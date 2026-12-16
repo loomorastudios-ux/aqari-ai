@@ -40,7 +40,6 @@ import {
   Globe,
   Copy,
   Check,
-  MessageSquare,
 } from 'lucide-react';
 
 export const HOMEPAGE_NAV_LINKS = [
@@ -94,7 +93,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [activeSectionId, setActiveSectionId] = useState<string>('properties');
   const [emailCopied, setEmailCopied] = useState(false);
   const [messagesOpen, setMessagesOpen] = useState(false);
-  const [messagesUnread, setMessagesUnread] = useState(0);
 
   useEffect(() => {
     const onOpenMessages = () => setMessagesOpen(true);
@@ -722,23 +720,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </button>
                   )}
 
-                  {user?.email && (
-                    <button
-                      type="button"
-                      onClick={() => setMessagesOpen(true)}
-                      aria-label={isAr ? 'الرسائل' : 'Messages'}
-                      title={isAr ? 'الرسائل مع الإدارة' : 'Messages with Admin'}
-                      className="relative p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 hover:text-[#D4AF37] min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer transition shrink-0"
-                    >
-                      <MessageSquare className="w-4 h-4 text-[#D4AF37]" />
-                      {messagesUnread > 0 && (
-                        <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center leading-none border border-black">
-                          {messagesUnread > 9 ? '9+' : messagesUnread}
-                        </span>
-                      )}
-                    </button>
-                  )}
-
                   {user?.email && <NotificationBell userEmail={user.email} isMobile />}
 
                   <button
@@ -978,24 +959,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </Tooltip>
                 ) : null}
 
-                {user?.email && (
-                  <button
-                    type="button"
-                    onClick={() => setMessagesOpen(true)}
-                    aria-label={isAr ? 'الرسائل' : 'Messages'}
-                    title={isAr ? 'الرسائل مع الإدارة' : 'Messages with Admin'}
-                    className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 hover:border-[#D4AF37]/50 text-xs font-medium text-zinc-200 hover:text-[#D4AF37] transition cursor-pointer min-h-[38px] shrink-0"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                    <span className="hidden lg:inline">{isAr ? 'الرسائل' : 'Messages'}</span>
-                    {messagesUnread > 0 && (
-                      <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center leading-none">
-                        {messagesUnread > 9 ? '9+' : messagesUnread}
-                      </span>
-                    )}
-                  </button>
-                )}
-
                 {user?.email && <NotificationBell userEmail={user.email} />}
 
                 {onToggleLang && (
@@ -1190,7 +1153,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           onClose={() => setMessagesOpen(false)}
           userEmail={user.email}
           lang={isAr ? 'ar' : 'en'}
-          onUnreadChange={setMessagesUnread}
         />
       )}
     </TooltipProvider>
