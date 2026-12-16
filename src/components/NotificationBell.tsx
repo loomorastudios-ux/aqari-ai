@@ -57,7 +57,6 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [filterTab, setFilterTab] = useState<'all' | 'unread' | 'read'>('all');
 
   // Full-screen permission popup right after login
   const [showPermissionPopup, setShowPermissionPopup] = useState(false);
@@ -168,13 +167,14 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         for (const n of list) seenIdsRef.current.add(n.id);
         initialLoadedRef.current = true;
 
+        const unreadOnly = list.filter((n) => !n.is_read);
         if (append) {
           setItems((prev) => {
             const existing = new Set(prev.map((x) => x.id));
-            return [...prev, ...list.filter((x) => !existing.has(x.id))];
+            return [...prev, ...unreadOnly.filter((x) => !existing.has(x.id))];
           });
         } else {
-          setItems(list);
+          setItems(unreadOnly);
         }
       } catch {
         // Silent retry on next 30s poll
@@ -300,35 +300,41 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   };
 
   const handleMarkRead = (item: AppNotificationItem) => {
+    // Bell is ONLY an alert: remove from Bell list immediately, NEVER delete message from DB/Messages
+    setItems((prev) => prev.filter((x) => x.id !== item.id));
     if (!item.is_read) {
-      setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, is_read: true } : x)));
       setUnreadCount((c) => Math.max(0, c - 1));
-      fetch('/api/app?action=notifyMarkRead', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: item.id, email }),
-      }).catch(() => {});
     }
+    fetch('/api/app?action=notifyMarkRead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: item.id, email }),
+    }).catch(() => {});
   };
 
   const handleNotificationClick = (item: AppNotificationItem) => {
     handleMarkRead(item);
     dismissCard(item.id);
     setOpen(false);
+    // Open Messages page so the message stays visible there as Read
+    try {
+      window.dispatchEvent(new CustomEvent('aqari:open-messages', { detail: { notificationId: item.id } }));
+    } catch {
+      // Ignore event dispatch errors
+    }
     if (item.link) {
       if (onNavigate) {
         onNavigate(item.link);
       } else if (item.link.startsWith('#')) {
         const el = document.querySelector(item.link);
         if (el) el.scrollIntoView({ behavior: 'smooth' });
-      } else if (item.link.startsWith('/')) {
-        window.location.href = item.link;
       }
     }
   };
 
   const handleMarkAllRead = () => {
-    setItems((prev) => prev.map((x) => ({ ...x, is_read: true })));
+    // Clear all alerts from the Bell list immediately; messages stay visible in Messages page as Read
+    setItems([]);
     setUnreadCount(0);
     fetch('/api/app?action=notifyMarkAllRead', {
       method: 'POST',
@@ -433,22 +439,23 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               </div>
             </div>
 
-            {/* Filter Tabs: [All] [Unread] [Read] */}
-            <div className="flex items-center gap-1 px-3 py-2 bg-zinc-50 border-b border-zinc-200 text-xs font-semibold">
-              {(['all', 'unread', 'read'] as const).map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setFilterTab(tab)}
-                  className={`flex-1 py-1.5 rounded-lg capitalize transition cursor-pointer ${
-                    filterTab === tab
-                      ? 'bg-[#075E54] text-white shadow-sm'
-                      : 'text-zinc-600 hover:bg-zinc-200/70'
-                  }`}
-                >
-                  {tab === 'all' ? 'All' : tab === 'unread' ? `Unread (${unreadCount})` : 'Read'}
-                </button>
-              ))}
+            {/* Bell rule banner: unread alerts only; read messages stay in Messages */}
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-zinc-50 border-b border-zinc-200 text-[11px] text-zinc-600">
+              <span>Unread alerts only • Read items stay in Messages</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  try {
+                    window.dispatchEvent(new CustomEvent('aqari:open-messages'));
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                className="font-bold text-[#075E54] hover:underline shrink-0 cursor-pointer"
+              >
+                Messages
+              </button>
             </div>
 
             {/* Denied permission help inside dropdown */}
@@ -472,16 +479,31 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               </div>
             )}
 
-            {/* WhatsApp Chat-style list (keeps READ items visible!) */}
+            {/* Alert list (unread alerts only; read items disappear from bell and stay in Messages) */}
             <div className="max-h-[340px] overflow-y-auto divide-y divide-zinc-100">
               {(() => {
-                const visibleItems = items.filter((n) =>
-                  filterTab === 'unread' ? !n.is_read : filterTab === 'read' ? n.is_read : true
-                );
+                const visibleItems = items.filter((n) => !n.is_read);
                 if (visibleItems.length === 0) {
                   return (
-                    <div className="px-4 py-10 text-center text-xs text-zinc-500">
-                      No notifications in this view.
+                    <div className="px-4 py-8 text-center space-y-2.5">
+                      <p className="text-xs text-zinc-500">
+                        No unread alerts. Read messages stay in Messages.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpen(false);
+                          try {
+                            window.dispatchEvent(new CustomEvent('aqari:open-messages'));
+                          } catch {
+                            // Ignore
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#075E54] text-white text-xs font-semibold hover:bg-[#064e46] cursor-pointer transition"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Open Messages</span>
+                      </button>
                     </div>
                   );
                 }

@@ -5807,6 +5807,7 @@ export default async function handler(req: any, res: any) {
             'getFeatureUsage',
             'getHealthCheck',
             'refreshBenchmarksAI',
+            'createCustomEnterprisePayment',
           ],
         });
       }
@@ -6954,6 +6955,119 @@ export default async function handler(req: any, res: any) {
           success: true,
           status: 'rejected',
           request: updated,
+        });
+      }
+
+      case 'createcustomenterprisepayment':
+      case 'create-custom-enterprise-payment': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        const body = parsedBody || {};
+        const targetEmail = String(body.email || body.customerEmail || body.user_email || '').trim().toLowerCase();
+        const rawAmount = Number(body.amount ?? body.price ?? body.total ?? 0);
+        const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) / 100 : 0;
+        const currency = String(body.currency || 'USD').trim().toUpperCase().slice(0, 6);
+        const plan = String(body.plan || body.planName || 'Enterprise Custom').trim();
+        const pieces = Math.max(1, Number(body.pieces ?? body.analyses ?? 100) || 100);
+        const days = Math.max(1, Number(body.days ?? body.durationDays ?? 365) || 365);
+        const note = String(body.note || body.description || `Custom Enterprise Package: ${plan}`).trim();
+        const requestId = String(body.requestId || body.id || '').trim();
+
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Valid customer email is required.',
+          });
+        }
+
+        const paymentId = `ent_pay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const origin = getEnv('APP_URL') || 'https://aqari-ai-rho.vercel.app';
+        let checkoutUrl = `${origin}/?enterprise_payment=${encodeURIComponent(paymentId)}&email=${encodeURIComponent(targetEmail)}&amount=${encodeURIComponent(String(amount))}&currency=${encodeURIComponent(currency)}`;
+
+        // If a Paddle API key and custom priceId are provided, attempt real Paddle transaction creation
+        const customPriceId = String(body.priceId || body.paddlePriceId || '').trim();
+        const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
+        if (customPriceId && paddleKey) {
+          try {
+            const paddleEnvInfo = resolvePaddleEnv();
+            const pRes = await fetch(`${paddleEnvInfo.baseUrl}/transactions`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${paddleKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                items: [{ price_id: customPriceId, quantity: 1 }],
+                custom_data: {
+                  type: 'custom_enterprise_payment',
+                  paymentId,
+                  email: targetEmail,
+                  plan,
+                  pieces,
+                  days,
+                  requestId,
+                },
+              }),
+            });
+            if (pRes.ok) {
+              const pData: any = await pRes.json();
+              const txnUrl = pData?.data?.checkout?.url;
+              if (typeof txnUrl === 'string' && txnUrl.startsWith('http')) {
+                checkoutUrl = txnUrl;
+              }
+            }
+          } catch {
+            // Fall back cleanly to the signed enterprise payment link
+          }
+        }
+
+        await recordAdminAuditLogEverywhere({
+          action: 'createCustomEnterprisePayment',
+          adminEmail: adminAuth.email,
+          targetEmail,
+          reason: note,
+          details: {
+            paymentId,
+            requestId: requestId || undefined,
+            plan,
+            pieces,
+            days,
+            amount,
+            currency,
+            checkoutUrl,
+            via: adminAuth.via,
+          },
+          ip: getClientIp(req),
+        });
+
+        await invalidateAdminStatsCache();
+
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          paymentId,
+          id: paymentId,
+          email: targetEmail,
+          plan,
+          pieces,
+          days,
+          amount,
+          currency,
+          note,
+          status: 'pending',
+          checkoutUrl,
+          paymentUrl: checkoutUrl,
+          link: checkoutUrl,
+          created_at: new Date().toISOString(),
         });
       }
 
@@ -18223,6 +18337,7 @@ Return JSON with:
             'submitFeedback',
             'adminGetFeedback',
             'adminGetGrowth',
+            'createCustomEnterprisePayment',
             'getMarketBenchmarks',
             'adminUpdateBenchmark',
             'refreshBenchmarksAI',

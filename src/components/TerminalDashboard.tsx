@@ -120,6 +120,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { PWAInstallButton } from './PWAInstallButton';
+import { MessagesPanel } from './MessagesPanel';
 import { Button } from './ui/button';
 import { Card, CardHeader, CardTitle, CardContent } from './ui/card';
 import {
@@ -305,6 +306,7 @@ interface TerminalDashboardProps {
   onOpenAuth?: () => void;
   onOpenLegal?: (slug: 'terms' | 'privacy' | 'refund' | 'disclaimer') => void;
   initialToast?: string | null;
+  lang?: 'en' | 'ar';
 }
 
 const EN_INPUT_STYLE: React.CSSProperties = {
@@ -327,7 +329,26 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   onOpenAuth,
   onOpenLegal,
   initialToast,
+  lang: langProp,
 }) => {
+  const [storedLang, setStoredLang] = useState<'en' | 'ar'>(() =>
+    typeof window !== 'undefined' && localStorage.getItem('aqari_lang') === 'ar' ? 'ar' : 'en'
+  );
+  const lang: 'en' | 'ar' = langProp ?? storedLang;
+  const isAr = lang === 'ar';
+
+  useEffect(() => {
+    const syncLang = () => {
+      try {
+        setStoredLang(localStorage.getItem('aqari_lang') === 'ar' ? 'ar' : 'en');
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    window.addEventListener('storage', syncLang);
+    return () => window.removeEventListener('storage', syncLang);
+  }, []);
+
   // Navigation active tab
   const [activeTab, setActiveTab] = useState<
     | 'dashboard'
@@ -344,10 +365,45 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     | 'saved'
     | 'portfolio'
     | 'radar'
+    | 'messages'
     | 'settings'
   >(
     initialToast?.startsWith('Welcome to AQARI') ? 'dashboard' : 'analyze'
   );
+  const [messagesUnread, setMessagesUnread] = useState(0);
+
+  useEffect(() => {
+    const onOpenMessages = () => {
+      setActiveTab('messages');
+      setMobileSidebarOpen(false);
+    };
+    window.addEventListener('aqari:open-messages', onOpenMessages);
+    return () => window.removeEventListener('aqari:open-messages', onOpenMessages);
+  }, []);
+
+  useEffect(() => {
+    const email = user?.email?.trim().toLowerCase();
+    if (!email) return;
+    let cancelled = false;
+    const pollUnread = async () => {
+      try {
+        const res = await fetch(`/api/app?action=getMessages&email=${encodeURIComponent(email)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data?.ok) {
+          setMessagesUnread(Number(data.unreadCount || 0));
+        }
+      } catch {
+        // Silent retry
+      }
+    };
+    pollUnread();
+    const timer = window.setInterval(pollUnread, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [user?.email]);
 
   // Mobile sidebar drawer state
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -4876,7 +4932,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <BarChart3 className="w-4 h-4" />
-                    <span>My Dashboard</span>
+                    <span>{isAr ? 'لوحة التحكم' : 'My Dashboard'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -4888,7 +4944,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Calculator className="w-4 h-4" />
-                    <span>Analyze New Property</span>
+                    <span>{isAr ? 'تحليل عقار جديد' : 'Analyze New Property'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -4900,7 +4956,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <FileUp className="w-4 h-4" />
-                    <span>Analyze Image / PDF</span>
+                    <span>{isAr ? 'تحليل صورة / PDF' : 'Analyze Image / PDF'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -4912,7 +4968,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Sparkles className="w-4 h-4" />
-                    <span>AI Property Studio</span>
+                    <span>{isAr ? 'استوديو العقار الذكي' : 'AI Property Studio'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -4924,7 +4980,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Radar className="w-4 h-4" />
-                    <span>AI Deal Finder</span>
+                    <span>{isAr ? 'مكتشف الصفقات الذكي' : 'AI Deal Finder'}</span>
                   </span>
                   {!canDealFinder && (
                     <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'dealfinder' ? 'text-black' : 'text-[#D4AF37]'}`} />
@@ -4939,7 +4995,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <TrendingUp className="w-4 h-4" />
-                    <span>AI Market Forecast</span>
+                    <span>{isAr ? 'توقعات السوق الذكية' : 'AI Market Forecast'}</span>
                   </span>
                   {!canMarketForecast && (
                     <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'forecast' ? 'text-black' : 'text-[#D4AF37]'}`} />
@@ -4954,7 +5010,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <ShieldCheck className="w-4 h-4" />
-                    <span>AI Due Diligence</span>
+                    <span>{isAr ? 'العناية الواجبة الذكية' : 'AI Due Diligence'}</span>
                   </span>
                   {!canDueDiligence && (
                     <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'duediligence' ? 'text-black' : 'text-[#D4AF37]'}`} />
@@ -4969,7 +5025,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <PieChart className="w-4 h-4" />
-                    <span>Global Portfolio Optimizer</span>
+                    <span>{isAr ? 'محسّن المحفظة العالمية' : 'Global Portfolio Optimizer'}</span>
                   </span>
                   {!canPortfolioOptimizer && (
                     <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'optimizer' ? 'text-black' : 'text-[#D4AF37]'}`} />
@@ -4984,7 +5040,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Bot className="w-4 h-4" />
-                    <span>Institutional AI Advisor</span>
+                    <span>{isAr ? 'المستشار المؤسسي الذكي' : 'Institutional AI Advisor'}</span>
                   </span>
                   {!canInstitutionalAdvisor && (
                     <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'advisor' ? 'text-black' : 'text-[#D4AF37]'}`} />
@@ -4999,7 +5055,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Scale className="w-4 h-4" />
-                    <span>Scenario Comparator</span>
+                    <span>{isAr ? 'مقارن السيناريوهات' : 'Scenario Comparator'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -5011,7 +5067,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Users className="w-4 h-4" />
-                    <span>Enterprise Workspace</span>
+                    <span>{isAr ? 'مساحة عمل المؤسسات' : 'Enterprise Workspace'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -5023,7 +5079,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <BookmarkCheck className="w-4 h-4" />
-                    <span>Saved Analyses</span>
+                    <span>{isAr ? 'التحليلات المحفوظة' : 'Saved Analyses'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -5035,7 +5091,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Briefcase className="w-4 h-4" />
-                    <span>Portfolio</span>
+                    <span>{isAr ? 'المحفظة' : 'Portfolio'}</span>
                   </span>
                   {!canPortfolioAgg && (
                     <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'portfolio' ? 'text-black' : 'text-[#D4AF37]'}`} />
@@ -5050,8 +5106,25 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Globe className="w-4 h-4" />
-                    <span>Market Radar</span>
+                    <span>{isAr ? 'رادار السوق' : 'Market Radar'}</span>
                   </span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  isActive={activeTab === 'messages'}
+                  onClick={() => { setActiveTab('messages'); setMobileSidebarOpen(false); }}
+                >
+                  <span className="flex items-center gap-3">
+                    <MessageSquare className="w-4 h-4" />
+                    <span>{isAr ? 'الرسائل' : 'Messages'}</span>
+                  </span>
+                  {messagesUnread > 0 && (
+                    <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-bold flex items-center justify-center leading-none shrink-0">
+                      {messagesUnread > 99 ? '99+' : messagesUnread}
+                    </span>
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
@@ -5062,7 +5135,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 >
                   <span className="flex items-center gap-3">
                     <Settings className="w-4 h-4" />
-                    <span>Settings</span>
+                    <span>{isAr ? 'الإعدادات' : 'Settings'}</span>
                   </span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -5077,9 +5150,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   onSignOut(false);
                 }}
                 className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 active:bg-rose-500/30 border border-rose-500/30 hover:border-rose-500/60 text-rose-300 hover:text-rose-200 transition cursor-pointer min-h-[44px] font-mono text-xs font-bold"
-                aria-label="Sign Out"
+                aria-label={isAr ? 'تسجيل الخروج' : 'Sign Out'}
               >
-                <span className="font-semibold tracking-wide">Sign Out</span>
+                <span className="font-semibold tracking-wide">{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
                 <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
               </button>
 
@@ -5090,9 +5163,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   onSignOut(true);
                 }}
                 className="w-full text-center py-1 text-[10px] font-mono text-zinc-500 hover:text-rose-400 hover:underline transition cursor-pointer"
-                title="Sign out and remove from remembered accounts on this device"
+                title={isAr ? 'تسجيل الخروج ونسيان هذا الجهاز' : 'Sign out and remove from remembered accounts on this device'}
               >
-                Sign out and forget this device
+                {isAr ? 'تسجيل الخروج ونسيان هذا الجهاز' : 'Sign out and forget this device'}
               </button>
             </div>
           </SidebarContent>
@@ -5105,10 +5178,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               className="w-full py-3 px-3 uppercase tracking-wider shadow-[0_0_20px_rgba(212,175,55,0.35)] min-h-[44px]"
             >
               <Zap className="w-4 h-4 fill-black" />
-              <span>Upgrade / Renew Plan</span>
+              <span>{isAr ? 'ترقية / تجديد الباقة' : 'Upgrade / Renew Plan'}</span>
             </Button>
             <div className="text-[11px] text-center text-zinc-500 font-mono">
-              {license.daysTotal}-day one-time payment, no renewal • Secure Paddle Checkout
+              {isAr
+                ? `دفع لمرة واحدة لمدة ${license.daysTotal} يوماً بدون تجديد تلقائي • دفع آمن عبر Paddle`
+                : `${license.daysTotal}-day one-time payment, no renewal • Secure Paddle Checkout`}
             </div>
           </SidebarFooter>
         </Sidebar>
@@ -5124,10 +5199,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <div>
                   <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/20 text-xs font-mono text-[#D4AF37] mb-2">
                     <Calculator className="w-3.5 h-3.5" />
-                    <span>INSTITUTIONAL UNDERWRITING MODULE</span>
+                    <span>{isAr ? 'وحدة التقييم والتحليل المؤسسي' : 'INSTITUTIONAL UNDERWRITING MODULE'}</span>
                   </div>
                   <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-                    Underwrite New Property
+                    {isAr ? 'تحليل عقار جديد' : 'Underwrite New Property'}
                   </h2>
                 </div>
 
@@ -5141,7 +5216,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     className="text-xs font-mono font-bold px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 transition cursor-pointer flex items-center gap-1.5"
                   >
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    <span>Report Tool Issue</span>
+                    <span>{isAr ? 'الإبلاغ عن مشكلة' : 'Report Tool Issue'}</span>
                   </button>
                   <span className="text-xs font-mono font-bold px-3 py-1.5 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#D4AF37]">
                     {license.displayName}
@@ -5150,7 +5225,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     {analysesLeftStr}
                   </span>
                   <span className="text-xs font-mono text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-xl border border-emerald-500/20 tabular-nums">
-                    {isFreePlan ? 'No Expiry' : isExpired ? 'Expired' : `${daysLeft} days left`}
+                    {isFreePlan
+                      ? isAr ? 'بلا انتهاء' : 'No Expiry'
+                      : isExpired
+                      ? isAr ? 'منتهية' : 'Expired'
+                      : isAr ? `متبقي ${daysLeft} يوم` : `${daysLeft} days left`}
                   </span>
                 </div>
               </div>
@@ -5158,10 +5237,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               {isCreditsOnlyMode && (
                 <div className="p-3.5 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono tabular-nums">
                   <span>
-                    Your {planDisplayName} plan expired. You still have <strong className="text-white">{creditsBalance} Credits</strong>. Buy a plan to unlock full features, or continue with credits.
+                    {isAr
+                      ? `انتهت صلاحية باقة ${planDisplayName}. لا يزال لديك ${creditsBalance} رصيد إضافي.`
+                      : `Your ${planDisplayName} plan expired. You still have `}
+                    {!isAr && <strong className="text-white">{creditsBalance} Credits</strong>}
+                    {!isAr && '. Buy a plan to unlock full features, or continue with credits.'}
                   </span>
                   <Button variant="solidGold" size="sm" onClick={onOpenRenewal} className="shrink-0">
-                    Buy a Plan
+                    {isAr ? 'عرض الباقات' : 'Buy a Plan'}
                   </Button>
                 </div>
               )}
@@ -5169,8 +5252,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               {/* Presets & Add Your City */}
               <div className="glass-panel p-5 sm:p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm font-mono text-zinc-300">
-                  <span>Quick Load Sovereign Reference Listing:</span>
-                  <span className="text-[#D4AF37] font-bold">6 Prime Global Assets</span>
+                  <span>{isAr ? 'تحميل سريع لأصل مرجعي:' : 'Quick Load Sovereign Reference Listing:'}</span>
+                  <span className="text-[#D4AF37] font-bold">{isAr ? '6 أصول عالمية رئيسية' : '6 Prime Global Assets'}</span>
                 </div>
 
                 {/* Searchable City Shortcut Button */}
@@ -5185,7 +5268,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     className="w-full sm:w-auto px-5 py-2.5 rounded-xl border border-[#D4AF37] text-[#D4AF37] hover:bg-[#D4AF37] hover:text-black font-mono text-sm font-bold transition cursor-pointer flex items-center justify-center gap-2 min-h-[44px]"
                   >
                     <Plus className="w-4 h-4 shrink-0" />
-                    <span>+ Select From {CITIES.length.toLocaleString('en-US')}+ Global Cities</span>
+                    <span>
+                      {isAr
+                        ? `+ اختر من بين ${CITIES.length.toLocaleString('en-US')}+ مدينة عالمية`
+                        : `+ Select From ${CITIES.length.toLocaleString('en-US')}+ Global Cities`}
+                    </span>
                   </button>
                 </div>
 
@@ -5343,14 +5430,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <div className="lg:col-span-7 glass-panel p-6 space-y-5">
                   <h3 className="text-sm font-mono font-bold uppercase tracking-wider text-white border-b border-white/[0.06] pb-3 flex items-center gap-2">
                     <Sliders className="w-4 h-4 text-[#D4AF37]" />
-                    <span>Acquisition &amp; Financing Inputs</span>
+                    <span>{isAr ? 'بيانات الشراء والتمويل' : 'Acquisition & Financing Inputs'}</span>
                   </h3>
 
                   {/* Property Name, Country & Searchable City Combobox */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label htmlFor="td-asset-title" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
-                        Asset Title
+                        {isAr ? 'اسم العقار' : 'Asset Title'}
                       </label>
                       <input
                         id="td-asset-title"
@@ -5366,7 +5453,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </div>
                     <div>
                       <label htmlFor="td-target-country" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
-                        Country
+                        {isAr ? 'الدولة' : 'Country'}
                       </label>
                       <select
                         id="td-target-country"
@@ -5389,7 +5476,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         }}
                         className="w-full px-3 py-2.5 rounded-xl bg-zinc-900 border border-white/15 focus:border-[#D4AF37] text-white text-sm font-mono outline-none"
                       >
-                        <option value="All">All Countries ({CITIES.length})</option>
+                        <option value="All">{isAr ? `جميع الدول (${CITIES.length})` : `All Countries (${CITIES.length})`}</option>
                         {countryOptions.map((countryName) => (
                           <option key={countryName} value={countryName}>
                             {countryName}
@@ -5399,7 +5486,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </div>
                     <div className="relative">
                       <label htmlFor="td-target-city" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
-                        City ({CITIES.length.toLocaleString('en-US')}+ Markets)
+                        {isAr
+                          ? `المدينة (${CITIES.length.toLocaleString('en-US')}+ سوق)`
+                          : `City (${CITIES.length.toLocaleString('en-US')}+ Markets)`}
                       </label>
                       <div className="relative">
                         <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -11098,6 +11187,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </div>
                 </TabsContent>
               </Tabs>
+            </div>
+          )}
+
+          {/* TAB: MESSAGES (Admin Only) */}
+          {activeTab === 'messages' && (
+            <div className="space-y-4 max-w-5xl mx-auto">
+              <MessagesPanel
+                open
+                embedded
+                userEmail={user?.email}
+                lang={lang}
+                onUnreadChange={setMessagesUnread}
+              />
             </div>
           )}
 

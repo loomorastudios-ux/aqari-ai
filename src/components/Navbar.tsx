@@ -96,6 +96,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [messagesOpen, setMessagesOpen] = useState(false);
   const [messagesUnread, setMessagesUnread] = useState(0);
 
+  useEffect(() => {
+    const onOpenMessages = () => setMessagesOpen(true);
+    window.addEventListener('aqari:open-messages', onOpenMessages);
+    return () => window.removeEventListener('aqari:open-messages', onOpenMessages);
+  }, []);
+
   const handleCopyEmail = async (email: string) => {
     try {
       await navigator.clipboard.writeText(email);

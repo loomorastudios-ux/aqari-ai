@@ -3171,6 +3171,7 @@ function AppContent() {
                         onOpenAuth={() => setIsAuthOpen(true)}
                         onOpenLegal={navigateLegal}
                         initialToast={terminalToast}
+                        lang={lang}
                       />
                     </Suspense>
                   )}
