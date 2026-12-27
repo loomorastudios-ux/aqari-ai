@@ -45,6 +45,7 @@ import { getPaddleClient, getPaddleClientToken, getPaddleEnvironment, openPaddle
 import { exportAnalysisPdfFromServer } from './utils/pdfExport';
 import { AmbientBackground } from './components/AmbientBackground';
 import { CustomCursor } from './components/CustomCursor';
+import { CinematicSplashScreen } from './components/CinematicSplashScreen';
 import { Navbar } from './components/Navbar';
 import { MarqueeTicker } from './components/MarqueeTicker';
 import { Hero } from './components/Hero';
@@ -2649,6 +2650,7 @@ function AppContent() {
 
   return (
     <>
+      <CinematicSplashScreen />
       {renderPwaSplash()}
 
       {terminalToast && (

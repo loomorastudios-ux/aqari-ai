@@ -5746,6 +5746,7 @@ export default async function handler(req: any, res: any) {
             'sovereign-request',
             'checkout',
             'paddle-webhook',
+            'webhook',
             'copy-api-key',
             'regenerate-api-key',
             'session',
@@ -14094,10 +14095,14 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'webhook': {
+        return res.status(200).json({ ok: true, ignored: true });
+      }
+
       case 'paddlewebhook':
       case 'paddle-webhook': {
         if (req.method !== 'POST') {
-          return res.status(405).json({ success: false, error: 'Method not allowed' });
+          return res.status(200).json({ ok: true, ignored: true });
         }
         const sigHeader = String(
           req?.headers?.['paddle-signature'] || req?.headers?.['Paddle-Signature'] || ''
@@ -18373,6 +18378,7 @@ Return JSON with:
             'sovereign-request',
             'checkout',
             'paddle-webhook',
+            'webhook',
             'copy-api-key',
             'regenerate-api-key',
             'session',

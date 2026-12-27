@@ -543,6 +543,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [isRefreshingWebhookLogs, setIsRefreshingWebhookLogs] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [isAnalyzingApi, setIsAnalyzingApi] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [copiedAnalysisError, setCopiedAnalysisError] = useState(false);
   const [backupOrderId, setBackupOrderId] = useState('');
   const [backupTargetEmail, setBackupTargetEmail] = useState('');
   const [backupVerifyMsg, setBackupVerifyMsg] = useState<string | null>(null);
@@ -776,6 +778,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const canSaveProperty = !isAccountLocked && maxSaved > 0;
 
   const loadWebhookLogs = async () => {
+    if (!isOwnerAdmin) return;
     setIsRefreshingWebhookLogs(true);
     try {
       const res = await fetch(`/api/app?action=webhook-logs&t=${Date.now()}`, {
@@ -833,12 +836,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
   };
 
-  // Load webhook & email audit logs when Settings tab opens
-  useEffect(() => {
-    if (activeTab === 'settings') {
-      loadWebhookLogs();
-    }
-  }, [activeTab]);
+  // Webhook audit logs are loaded manually by owner admin only to prevent 403 console errors.
 
   // Verify portfolio endpoint when opening Portfolio tab if entitled
   useEffect(() => {
@@ -3680,12 +3678,102 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       return;
     }
 
+    setAnalysisError(null);
+    setCopiedAnalysisError(false);
     setIsAnalyzingApi(true);
+
+    const buildLocalFallback = (reason: string) => {
+      const cityKey = cleanCityName.trim().toUpperCase();
+      const cityYields: Record<string, number> = {
+        DUBAI: 8.8,
+        MUSCAT: 8.4,
+        RIYADH: 8.8,
+        LONDON: 4.8,
+        'NEW YORK': 4.6,
+      };
+      const y = cityYields[cityKey] ?? 6;
+      const fallbackCapRate = Number(y.toFixed(2));
+      const fallbackCashOnCash = Number((y - 2.5).toFixed(2));
+      const fallbackRoi = Number((y * 1.2).toFixed(2));
+      const priceEstimate = Math.round(priceUSD * 1.05);
+      const uw = previewUw;
+      const analyzedAtStr = new Date().toISOString();
+
+      setRunResult({
+        analysisId: `local-${Date.now()}`,
+        analyzedAt: analyzedAtStr,
+        inputs: {
+          propertyTitle: propertyName.trim() || 'Institutional Asset',
+          city: cleanCityName,
+          ...(propertyArea.trim() ? { area: propertyArea.trim() } : {}),
+          ...(propertyType.trim() ? { type: propertyType.trim() } : {}),
+          ...(areaSqm > 0 ? { areaSqm } : {}),
+          priceUSD,
+          rentUSD,
+          downPaymentPct,
+          interestRatePct,
+          operatingExpensePct,
+          loanTermYears,
+          amortizationYears,
+          vacancyRatePct,
+          managementPct,
+          propertyTaxUSD,
+          insuranceUSD,
+          maintenanceReserveUSD,
+          hoaUSD,
+          closingCostsPct,
+          rentGrowthPct,
+          expenseGrowthPct,
+          appreciationPct,
+          exitCapRatePct,
+          sellingCostsPct,
+          noExitValue,
+        },
+        ...uw,
+        capRate: fallbackCapRate,
+        cashOnCash: fallbackCashOnCash,
+        roiPct: fallbackRoi,
+        exitGrossValueUSD: priceEstimate,
+        sensitivity: null,
+        monteCarlo: null,
+        aiAnalysis: {
+          summary: `Local fallback estimate for ${cleanCityName}: Cap Rate ${fallbackCapRate}%, Cash-on-Cash ${fallbackCashOnCash}%, Projected ROI ${fallbackRoi}%, Estimated Value $${priceEstimate.toLocaleString('en-US')}. (${reason})`,
+          strengths: [`Baseline city yield benchmark applied (${fallbackCapRate}%).`],
+          risks: ['Live server underwriting API unavailable — verify assumptions before committing capital.'],
+          recommendation: 'Indicative Fallback — Re-run when server connection resumes.',
+          confidence: 'Low (Local Fallback)',
+          warnings: [reason],
+        },
+        aiError: reason,
+        disclaimer: {
+          en: 'Indicative local fallback estimate — server API unavailable. Not financial advice.',
+        },
+      });
+      setAnalysisCreatedAt(analyzedAtStr);
+      setHasRunAnalysis(true);
+      setAnalysisError(`${reason} — Local fallback estimate displayed.`);
+      showToast(`Analysis completed using local fallback (${fallbackCapRate}% cap rate).`);
+    };
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
     try {
+      const storedToken =
+        (typeof window !== 'undefined' &&
+          (window.localStorage.getItem('aqari_session_token') ||
+            window.localStorage.getItem('aqari_token') ||
+            window.localStorage.getItem('token'))) ||
+        '';
+      const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (storedToken) {
+        reqHeaders.Authorization = `Bearer ${storedToken}`;
+      }
+
       const res = await fetch('/api/app?action=run-analysis', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: reqHeaders,
         credentials: 'include',
+        signal: controller.signal,
         body: JSON.stringify({
           email: user.email,
           login_email: user.email,
@@ -3724,17 +3812,35 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
       const data = await res.json().catch(() => ({}));
       if (res.status === 429) {
-        showToast(data?.error || 'Rate limit exceeded. Please wait.');
+        const msg = data?.error || 'Rate limit exceeded. Please wait before retrying.';
+        setAnalysisError(`HTTP 429: ${msg}`);
+        showToast(msg);
         return;
       }
       if (res.status === 400) {
-        showToast(data?.error || 'Invalid inputs. Check acquisition and expense values.');
+        const msg = data?.error || 'Invalid inputs. Check acquisition and expense values.';
+        setAnalysisError(`HTTP 400: ${msg}`);
+        showToast(msg);
         return;
       }
-      if (res.status === 403 || !res.ok || data?.success === false) {
+      if (res.status === 403 && data?.locked) {
         applyServerLockFromResponse(data);
-        showToast(data?.error || 'No analyses left. Renew / Upgrade.');
+        const msg = data?.error || 'No analyses left. Renew / Upgrade.';
+        setAnalysisError(`HTTP 403: ${msg}`);
+        showToast(msg);
         onOpenRenewal();
+        return;
+      }
+      if (!res.ok || data?.success === false) {
+        const msg = data?.error || `Server error (HTTP ${res.status})`;
+        if (res.status === 403) {
+          applyServerLockFromResponse(data);
+          setAnalysisError(`HTTP 403: ${msg}`);
+          showToast(msg);
+          onOpenRenewal();
+          return;
+        }
+        buildLocalFallback(`API ${res.status}: ${msg}`);
         return;
       }
 
@@ -3831,9 +3937,16 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       const nextRemaining =
         data?.analyses_left ?? data?.license?.analysesLeft ?? Math.max(0, analysesRemaining - 1);
       showToast(`Analysis complete. 1 credit deducted (${nextRemaining} left).`);
-    } catch {
-      showToast('Network error while running underwriting analysis. Please try again.');
+    } catch (err: unknown) {
+      const errMsg =
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Request timed out after 15s'
+          : err instanceof Error
+          ? err.message
+          : 'Network error while running analysis';
+      buildLocalFallback(errMsg);
     } finally {
+      window.clearTimeout(timeoutId);
       setIsAnalyzingApi(false);
     }
   };
@@ -4719,18 +4832,21 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         </div>
       )}
 
+      {/* Fixed Mobile Sidebar Toggle (<1024px) — always visible above header & content */}
+      <button
+        type="button"
+        onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+        className="lg:hidden fixed top-3 left-3 z-50 p-2 rounded-xl bg-black/90 hover:bg-zinc-900 border border-[#D4AF37]/40 text-white min-h-[40px] min-w-[40px] flex items-center justify-center cursor-pointer shadow-[0_4px_20px_rgba(0,0,0,0.8)] transition"
+        aria-label="Toggle terminal menu"
+      >
+        {mobileSidebarOpen ? <X className="w-5 h-5 text-[#D4AF37]" /> : <Menu className="w-5 h-5 text-[#D4AF37]" />}
+      </button>
+
       {/* Top Header */}
-      <header className="h-16 border-b border-white/[0.08] bg-black/80 backdrop-blur-2xl px-4 lg:px-6 flex items-center justify-between shrink-0 sticky top-0 z-40 overflow-x-clip">
+      <header className="h-16 border-b border-white/[0.08] bg-black/80 backdrop-blur-2xl px-4 lg:px-6 flex items-center justify-between shrink-0 sticky top-0 z-30 overflow-x-clip">
         
-        {/* Brand / Logo + Mobile Menu Toggle */}
-        <div className="flex items-center gap-2 sm:gap-3">
-          <button
-            onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
-            className="lg:hidden p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer transition"
-            aria-label="Toggle terminal menu"
-          >
-            {mobileSidebarOpen ? <X className="w-5 h-5 text-[#D4AF37]" /> : <Menu className="w-5 h-5 text-white" />}
-          </button>
+        {/* Brand / Logo */}
+        <div className="flex items-center gap-2 sm:gap-3 pl-12 lg:pl-0">
 
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#D4AF37] via-[#B8860B] to-[#996515] p-0.5 flex items-center justify-center shadow-[0_0_15px_rgba(212,175,55,0.4)] shrink-0">
             <div className="w-full h-full bg-black rounded-[10px] flex items-center justify-center">
@@ -4810,7 +4926,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         {mobileSidebarOpen && (
           <div
             onClick={() => setMobileSidebarOpen(false)}
-            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-30 lg:hidden animate-in fade-in duration-200"
+            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-40 lg:hidden animate-in fade-in duration-200"
           />
         )}
 
@@ -6250,6 +6366,22 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         </span>
                       </button>
                     </div>
+                    {analysisError && (
+                      <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-100 text-xs font-mono flex flex-wrap items-center justify-between gap-2">
+                        <span className="break-all leading-relaxed">{analysisError}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(analysisError).catch(() => {});
+                            setCopiedAnalysisError(true);
+                            window.setTimeout(() => setCopiedAnalysisError(false), 2000);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-bold text-[11px] shrink-0 cursor-pointer transition"
+                        >
+                          {copiedAnalysisError ? 'Copied!' : 'Copy Error'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -11752,7 +11884,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 </div>
               )}
 
-              {/* Webhook & Day-29 Email Audit Logs (Shows Event, Signature, Error for Debugging) */}
+              {/* Webhook & Day-29 Email Audit Logs (Owner Admin Only) */}
+              {isOwnerAdmin && (
               <div className="glass-panel p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h3 className="text-sm font-mono font-bold uppercase text-white">
@@ -12023,6 +12156,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </form>
                 )}
               </div>
+              )}
 
             </div>
           )}

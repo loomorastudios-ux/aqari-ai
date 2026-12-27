@@ -8,7 +8,7 @@ const Sidebar = React.forwardRef<
   <aside
     ref={ref}
     className={cn(
-      'fixed lg:static top-16 bottom-0 left-0 z-40 w-64 border-r border-white/[0.08] bg-black/95 lg:bg-black/60 backdrop-blur-2xl lg:backdrop-blur-xl p-4 flex flex-col justify-between shrink-0 transition-transform duration-300 ease-in-out',
+      'fixed inset-y-0 lg:static lg:inset-y-auto left-0 z-[45] w-64 border-r border-white/[0.08] bg-black/95 lg:bg-black/60 backdrop-blur-2xl lg:backdrop-blur-xl px-4 pb-4 pt-16 lg:pt-4 flex flex-col justify-between shrink-0 transition-transform duration-300 ease-in-out shadow-2xl lg:shadow-none',
       open ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
       className
     )}

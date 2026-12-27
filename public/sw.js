@@ -1,5 +1,5 @@
 // Minimal robust Service Worker for caching static app shell (never intercepts /api/ or cross-origin)
-const CACHE_NAME = 'aqari-cache-v2';
+const CACHE_NAME = 'aqari-cache-v3';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -7,36 +7,40 @@ const ASSETS_TO_CACHE = [
   '/icon.svg',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
-  '/apple-touch-icon.png'
+  '/apple-touch-icon.png',
+  '/logo-main.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(ASSETS_TO_CACHE);
-    }).catch(() => undefined)
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(ASSETS_TO_CACHE))
+      .catch(() => undefined)
   );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames.map((name) => {
-          if (name !== CACHE_NAME) {
-            return caches.delete(name);
-          }
-          return undefined;
-        })
-      );
-    })
+    caches
+      .keys()
+      .then((cacheNames) =>
+        Promise.all(
+          cacheNames.map((name) => {
+            if (name !== CACHE_NAME) {
+              return caches.delete(name);
+            }
+            return undefined;
+          })
+        )
+      )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
-  // Let browser handle non-GET, API routes, and cross-origin requests (Paddle, Google) directly
+  // Never intercept non-GET requests
   if (event.request.method !== 'GET') return;
 
   let url;
@@ -46,22 +50,47 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+  // Never intercept cross-origin or /api/* or ?action=* requests
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/') ||
+    url.searchParams.has('action')
+  ) {
     return;
   }
 
-  // Network-first for HTML navigations, always resolving to a valid Response
-  if (event.request.mode === 'navigate') {
+  // Network-first for HTML navigations; fallback to cached app shell
+  if (
+    event.request.mode === 'navigate' ||
+    (event.request.headers.get('accept') || '').includes('text/html')
+  ) {
     event.respondWith(
-      fetch(event.request).catch(async () => {
-        const cachedHtml = (await caches.match('/index.html')) || (await caches.match('/'));
-        return cachedHtml || new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } });
-      })
+      fetch(event.request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const responseToCache = networkResponse.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put('/index.html', responseToCache))
+              .catch(() => {});
+          }
+          return networkResponse;
+        })
+        .catch(async () => {
+          const cachedHtml = (await caches.match('/index.html')) || (await caches.match('/'));
+          return (
+            cachedHtml ||
+            new Response('<!doctype html><html><body style="background:#000;color:#D4AF37;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh">AQARI Offline Shell</body></html>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            })
+          );
+        })
     );
     return;
   }
 
-  // Cache-first for static same-origin assets only, always resolving to a valid Response
+  // Cache-first for static same-origin assets only (never returns 504 Offline)
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) return cachedResponse;
@@ -69,13 +98,17 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200 && url.origin === self.location.origin) {
             const responseToCache = networkResponse.clone();
-            caches.open(CACHE_NAME)
+            caches
+              .open(CACHE_NAME)
               .then((cache) => cache.put(event.request, responseToCache))
               .catch(() => {});
           }
           return networkResponse;
         })
-        .catch(() => new Response('', { status: 504, statusText: 'Offline' }));
+        .catch(async () => {
+          const fallback = await caches.match(event.request);
+          return fallback || new Response('', { status: 204 });
+        });
     })
   );
 });
@@ -127,4 +160,3 @@ self.addEventListener('notificationclick', (event) => {
     })
   );
 });
-
