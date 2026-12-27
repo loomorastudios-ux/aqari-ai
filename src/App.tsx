@@ -335,7 +335,7 @@ const getLandingFaqItems = (pricingData?: PricingPublicPayload | null) =>
     {
       question: 'One-time or subscription?',
       answer:
-        'One-time payment, no renewal — Paddle checkout is locked to Quantity = 1 with zero recurring subscription or auto-renewal. Monthly passes grant 30 days of access and Yearly passes grant 360 days (saving 2 months), expiring automatically unless you purchase again. Enterprise contracts are arranged via WhatsApp or Admin only.',
+        'One-time payment, no renewal — Paddle checkout is locked to Quantity = 1 with zero recurring subscription or auto-renewal. Monthly passes grant 30 days of access and Yearly passes grant 360 days (saving 2 months), expiring automatically unless you purchase again. Enterprise contracts are arranged via email (loomorastudios@gmail.com) or Admin Messages.',
     },
     {
       question: 'Can I refund?',
@@ -2142,12 +2142,10 @@ function AppContent() {
           </p>
           <div className="pt-2">
             <a
-              href="https://wa.me/96878900731"
-              target="_blank"
-              rel="noopener noreferrer"
+              href="mailto:loomorastudios@gmail.com"
               className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#D4AF37] hover:bg-[#F3E5AB] text-black font-bold text-xs font-mono uppercase tracking-wider transition"
             >
-              <span>WhatsApp Contact • +968 78900731</span>
+              <span>Email • loomorastudios@gmail.com</span>
             </a>
           </div>
         </div>

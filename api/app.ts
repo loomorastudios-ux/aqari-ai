@@ -12098,7 +12098,7 @@ export default async function handler(req: any, res: any) {
           await dispatchEmailAlert({
             to: 'loomorastudios@gmail.com',
             subject: `AQARI Analyst Desk: New question from ${email}`,
-            text: `Client: ${email} (${thread.plan})\nDirect Desk Email: loomorastudios@gmail.com\nDirect Phone / WhatsApp: +968 78900731\n${
+            text: `Client: ${email} (${thread.plan})\nDirect Desk Email: loomorastudios@gmail.com\n${
               msg.replyByDate ? `Need Reply By: ${msg.replyByDate}\n` : ''
             }${msg.attachedAnalysisTitle ? `Attached Property: ${msg.attachedAnalysisTitle}\n` : ''}\nMessage:\n${text}`,
             eventType: 'analyst_question',
@@ -16897,7 +16897,7 @@ STRICT GUARDRAILS:
           rentYieldBasisNote,
           contactName: String(body.contactName || userRecord.name || 'Sponsor Desk'),
           contactEmail: String(body.contactEmail || userRecord.email || 'loomorastudios@gmail.com'),
-          contactPhone: String(body.contactPhone || '+968 78900731'),
+          contactPhone: String(body.contactPhone || ''),
           contactFirm: String(body.contactFirm || ''),
           aiEnhanced: body.useAiEnhance !== false,
           generatedAt: new Date().toISOString(),

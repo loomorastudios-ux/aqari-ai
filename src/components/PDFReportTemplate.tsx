@@ -72,7 +72,7 @@ function escapeHtml(raw: string): string {
 function buildFooterHtml(pageNum: number, totalPages: number): string {
   return `
     <div style="margin-top:auto;padding-top:10px;border-top:1.5px solid #D4AF37;font-size:9px;color:#333333;text-align:center;font-family:Arial,Helvetica,sans-serif;line-height:1.5;">
-      <div style="font-weight:700;color:#111111;">AQARI AI | loomorastudios@gmail.com | +968 78900731 | Page ${pageNum} of ${totalPages}</div>
+      <div style="font-weight:700;color:#111111;">AQARI AI | loomorastudios@gmail.com | Page ${pageNum} of ${totalPages}</div>
       <div style="color:#555555;margin-top:2px;">indicative analysis, not financial advice</div>
     </div>
   `;

@@ -592,7 +592,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       analysesLimitText: 'Custom limits per contract',
       icon: <Briefcase className="w-5 h-5 text-sky-400" />,
       features: institutional.features,
-      ctaLabel: 'Contact via WhatsApp / Admin',
+      ctaLabel: 'Contact via Email / Messages',
       disabled: false,
     },
   ];
@@ -949,7 +949,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 )}
                 {tier.contractOnly && (
                   <p className="text-[9px] font-mono text-sky-300/80 text-center leading-snug">
-                    Contact via WhatsApp / Admin • Dedicated SLA &amp; Onboarding
+                    Contact via Email / Messages • Dedicated SLA &amp; Onboarding
                   </p>
                 )}
               </div>
@@ -1139,7 +1139,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
               <Briefcase className="w-4 h-4" />
               <span>AQARI ENTERPRISE CONTRACT DESK</span>
             </div>
-            <h3 className="text-xl font-bold text-white">Contact via WhatsApp / Admin</h3>
+            <h3 className="text-xl font-bold text-white">Contact via Email / Messages</h3>
             <p className="text-xs text-zinc-400 mt-1">
               Enterprise access has no online self-serve checkout or public fee. Final pricing, analysis quotas, team seats, portfolio caps, API limits &amp; SLA are configured per written contract directly with our Admin desk.
             </p>
@@ -1232,7 +1232,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 [CONTACT AQARI ENTERPRISE DESK]
               </div>
               <p className="text-xs text-zinc-300">
-                Contact via WhatsApp / Admin to finalize custom Enterprise terms.
+                Contact via Email / Messages to finalize custom Enterprise terms.
               </p>
               <div className="space-y-2 text-xs font-mono">
                 <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/10">
@@ -1257,24 +1257,20 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/10">
-                  <a
-                    href="tel:+96878900731"
-                    dir="ltr"
-                    className="flex items-center gap-2 text-white hover:text-emerald-400 transition"
-                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                  >
-                    <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>+968 78900731</span>
-                  </a>
-                  <a
-                    href="https://wa.me/96878900731"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold flex items-center gap-1"
+                  <span className="text-xs text-zinc-300 font-mono">
+                    Need help? Contact Admin directly in-app.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEnterpriseModal(false);
+                      window.dispatchEvent(new Event('aqari:open-messages'));
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] text-[10px] font-bold flex items-center gap-1 cursor-pointer"
                   >
                     <MessageSquare className="w-3 h-3" />
-                    <span>WhatsApp</span>
-                  </a>
+                    <span>Messages</span>
+                  </button>
                 </div>
               </div>
             </div>

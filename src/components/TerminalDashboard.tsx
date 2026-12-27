@@ -406,8 +406,42 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     };
   }, [user?.email]);
 
-  // Mobile sidebar drawer state
+  // Mobile sidebar drawer state (supports swipe left to hide & swipe right from left edge to show)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let startX = 0;
+    let startY = 0;
+    let tracking = false;
+    const onTouchStart = (e: TouchEvent) => {
+      if (window.innerWidth >= 1024) return;
+      const t = e.touches[0];
+      if (!t) return;
+      startX = t.clientX;
+      startY = t.clientY;
+      tracking = true;
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!tracking || window.innerWidth >= 1024) return;
+      tracking = false;
+      const t = e.changedTouches[0];
+      if (!t) return;
+      const dx = t.clientX - startX;
+      const dy = Math.abs(t.clientY - startY);
+      if (dy > 60) return;
+      if (startX <= 32 && dx >= 56 && !mobileSidebarOpen) {
+        setMobileSidebarOpen(true);
+      } else if (dx <= -56 && mobileSidebarOpen) {
+        setMobileSidebarOpen(false);
+      }
+    };
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [mobileSidebarOpen]);
   const [pdfScreenMemo, setPdfScreenMemo] = useState<InstitutionalMemoInput | null>(null);
   const [exportingPdfKey, setExportingPdfKey] = useState<string | null>(null);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
@@ -4928,7 +4962,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         {mobileSidebarOpen && (
           <div
             onClick={() => setMobileSidebarOpen(false)}
-            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-40 lg:hidden animate-in fade-in duration-200"
+            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[38] lg:hidden animate-in fade-in duration-200"
           />
         )}
 
@@ -4936,6 +4970,17 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         <Sidebar open={mobileSidebarOpen}>
           <SidebarContent>
             <SidebarHeader>
+              <div className="lg:hidden flex items-center justify-between pb-1">
+                <span className="text-xs font-mono font-bold text-[#D4AF37]">AQARI AI™</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(false)}
+                  aria-label="Hide navigation sidebar"
+                  className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[#D4AF37] font-mono text-sm font-bold cursor-pointer"
+                >
+                  ‹
+                </button>
+              </div>
               {/* Top Navigation: Back to Homepage */}
               <Button
                 type="button"
@@ -7752,21 +7797,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                             </button>
                           </span>
                           <span className="inline-flex items-center gap-2 text-zinc-200">
-                            <a
-                              href="tel:+96878900731"
-                              dir="ltr"
-                              className="hover:text-emerald-300 font-bold"
+                            <button
+                              type="button"
+                              onClick={() => window.dispatchEvent(new Event('aqari:open-messages'))}
+                              className="px-2.5 py-0.5 rounded bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-black text-[10px] font-bold transition cursor-pointer"
                             >
-                              +968 78900731
-                            </a>
-                            <a
-                              href="https://wa.me/96878900731"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500 hover:text-black text-[10px] font-bold transition"
-                            >
-                              WhatsApp
-                            </a>
+                              In-App Messages
+                            </button>
                           </span>
                         </div>
                         <span className="text-[10px] text-zinc-400">

@@ -126,9 +126,9 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
     persistedDraft?.contactEmail || userEmail || 'loomorastudios@gmail.com'
   );
   const [contactPhone, setContactPhone] = useState(
-    persistedDraft?.contactPhone === '+968 9000 0000' || !persistedDraft?.contactPhone
-      ? '+968 78900731'
-      : persistedDraft.contactPhone
+    persistedDraft?.contactPhone && persistedDraft.contactPhone !== '+968 9000 0000'
+      ? ''
+      : ''
   );
   const [contactFirm, setContactFirm] = useState(persistedDraft?.contactFirm || 'AQARI Capital Sponsor');
 
@@ -630,7 +630,7 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
                 style={{ fontVariantNumeric: 'tabular-nums' }}
                 value={contactPhone}
                 onChange={(e) => setContactPhone(e.target.value)}
-                placeholder="+968 78900731"
+                placeholder="Optional phone"
                 className="px-2.5 py-2 rounded-xl bg-black/50 border border-white/15 text-white text-xs"
               />
             </div>
@@ -804,14 +804,13 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
             >
               {contactEmail || 'loomorastudios@gmail.com'}
             </a>
-            <a
-              href={`tel:${(contactPhone || '+968 78900731').replace(/[^+\d]/g, '')}`}
-              dir="ltr"
-              style={{ fontVariantNumeric: 'tabular-nums' }}
-              className="block text-[10px] text-emerald-300 hover:text-emerald-200 truncate transition mt-0.5"
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new Event('aqari:open-messages'))}
+              className="block text-[10px] text-[#D4AF37] hover:text-[#F3E5AB] truncate transition mt-0.5 cursor-pointer"
             >
-              {contactPhone || '+968 78900731'}
-            </a>
+              In-App Messages
+            </button>
           </div>
         </div>
 
@@ -827,22 +826,13 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
               >
                 <Mail className="w-3.5 h-3.5 text-[#D4AF37]" /> {contactEmail || 'loomorastudios@gmail.com'}
               </a>
-              <a
-                href={`tel:${(contactPhone || '+968 78900731').replace(/[^+\d]/g, '')}`}
-                dir="ltr"
-                style={{ fontVariantNumeric: 'tabular-nums' }}
-                className="flex items-center gap-1.5 hover:text-emerald-300 transition"
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new Event('aqari:open-messages'))}
+                className="text-[#D4AF37] underline hover:text-[#F3E5AB] cursor-pointer"
               >
-                <Phone className="w-3.5 h-3.5 text-[#D4AF37]" /> {contactPhone || '+968 78900731'}
-              </a>
-              <a
-                href="https://wa.me/96878900731"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-emerald-300 underline hover:text-emerald-200"
-              >
-                WhatsApp Direct
-              </a>
+                In-App Messages
+              </button>
             </div>
           </div>
 

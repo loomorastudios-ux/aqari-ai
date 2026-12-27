@@ -89,7 +89,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
               className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 text-xs font-mono text-zinc-400"
               style={{ fontVariantNumeric: 'tabular-nums' }}
             >
-              Custom limits, ERP/CRM integrations, White Label platform, and dedicated SLA configured per contract. No public fee or online checkout — Contact via WhatsApp / Admin.
+              Custom limits, ERP/CRM integrations, White Label platform, and dedicated SLA configured per contract. No public fee or online checkout — Contact via Email / Admin Messages.
             </div>
 
             <div className="pt-2 flex flex-col sm:flex-row gap-3 justify-center">
@@ -106,7 +106,7 @@ export const LimitModal: React.FC<LimitModalProps> = ({
                 }}
                 className="px-6 py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] hover:brightness-110 text-black font-bold text-xs font-mono uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer shadow-lg"
               >
-                <span>Contact via WhatsApp / Admin</span>
+                <span>Contact via Email / Messages</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               <button

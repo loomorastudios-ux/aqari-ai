@@ -26,6 +26,7 @@ import {
 } from './ui/tooltip';
 import {
   ChevronDown,
+  ChevronLeft,
   Sparkles,
   LogOut,
   Flame,
@@ -86,13 +87,47 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleLang,
 }) => {
   const isAr = lang === 'ar';
-  // Mobile starts as collapsible left sidebar with explicit show/hide toggle; Desktop transitions on scroll
+  // Session-only manual hide/show preferences so we never fight the user on scroll
+  const MOBILE_SB_HIDDEN_KEY = 'aqari_mobile_sb_hidden';
+  const [mobileManualHidden, setMobileManualHidden] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.sessionStorage.getItem(MOBILE_SB_HIDDEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileManualOpen, setMobileManualOpen] = useState(false);
+  const [isScrolledMobile, setIsScrolledMobile] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [desktopSidebarVisible, setDesktopSidebarVisible] = useState(true);
   const [isScrolledDesktop, setIsScrolledDesktop] = useState(false);
   const [activeSectionId, setActiveSectionId] = useState<string>('properties');
   const [emailCopied, setEmailCopied] = useState(false);
   const [messagesOpen, setMessagesOpen] = useState(false);
+  const touchStartRef = React.useRef<{ x: number; y: number } | null>(null);
+
+  const hideMobileSidebar = () => {
+    setMobileSidebarOpen(false);
+    setMobileManualOpen(false);
+    setMobileManualHidden(true);
+    try {
+      window.sessionStorage.setItem(MOBILE_SB_HIDDEN_KEY, '1');
+    } catch {
+      // ignore
+    }
+  };
+
+  const showMobileSidebar = () => {
+    setMobileManualHidden(false);
+    setMobileManualOpen(true);
+    setMobileSidebarOpen(true);
+    try {
+      window.sessionStorage.removeItem(MOBILE_SB_HIDDEN_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     const onOpenMessages = () => setMessagesOpen(true);
@@ -113,7 +148,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   useEffect(() => {
     const handleScroll = () => {
       if (typeof window === 'undefined') return;
-      setIsScrolledDesktop(window.scrollY > 140);
+      const y = window.scrollY;
+      setIsScrolledDesktop(y > 140);
+      setIsScrolledMobile(y >= 600);
 
       let currentActive = 'properties';
       const viewportOffset = 180;
@@ -133,13 +170,50 @@ export const Navbar: React.FC<NavbarProps> = ({
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  // Lock background scroll while mobile drawer is open
+  // Auto show/hide on mobile (<1024px) based on scrollY >= 600 without fighting manual user preference
   useEffect(() => {
-    if (!mobileSidebarOpen || typeof document === 'undefined') return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (typeof window === 'undefined' || window.innerWidth >= 1024) return;
+    if (isScrolledMobile) {
+      if (!mobileManualHidden) {
+        setMobileSidebarOpen(true);
+      }
+    } else if (!mobileManualOpen) {
+      setMobileSidebarOpen(false);
+    }
+  }, [isScrolledMobile, mobileManualHidden, mobileManualOpen]);
+
+  // Swipe right from left edge opens mobile sidebar; swipe left closes it
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onTouchStart = (e: TouchEvent) => {
+      if (window.innerWidth >= 1024) return;
+      const t = e.touches[0];
+      if (!t) return;
+      touchStartRef.current = { x: t.clientX, y: t.clientY };
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (window.innerWidth >= 1024) return;
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      const t = e.changedTouches[0];
+      if (!start || !t) return;
+      const dx = t.clientX - start.x;
+      const dy = Math.abs(t.clientY - start.y);
+      if (dy > 60) return;
+      // Swipe right from left edge -> show
+      if (start.x <= 32 && dx >= 56 && !mobileSidebarOpen) {
+        showMobileSidebar();
+      }
+      // Swipe left while open -> hide
+      if (dx <= -56 && mobileSidebarOpen) {
+        hideMobileSidebar();
+      }
+    };
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
     return () => {
-      document.body.style.overflow = prev;
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchend', onTouchEnd);
     };
   }, [mobileSidebarOpen]);
 
@@ -246,7 +320,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={() => setDesktopSidebarVisible(true)}
-              className="hidden xl:flex fixed left-4 top-4 z-50 items-center gap-2 px-3 py-2.5 rounded-xl bg-black/90 border border-[#D4AF37]/50 text-[#D4AF37] text-xs font-mono font-bold shadow-xl hover:bg-zinc-900 cursor-pointer transition"
+              className="hidden lg:flex fixed left-4 top-4 z-50 items-center gap-2 px-3 py-2.5 rounded-xl bg-black/90 border border-[#D4AF37]/50 text-[#D4AF37] text-xs font-mono font-bold shadow-xl hover:bg-zinc-900 cursor-pointer transition"
               aria-label="Show navigation sidebar"
             >
               <PanelLeftOpen className="w-4 h-4" />
@@ -255,7 +329,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           ) : (
             <aside
               aria-label="Docked Section Navigation Sidebar"
-              className="hidden xl:flex fixed left-3 top-3 bottom-3 w-60 z-50 flex-col justify-between rounded-2xl bg-black/95 border border-white/15 backdrop-blur-2xl p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)]"
+              className="hidden lg:flex fixed left-3 top-3 bottom-3 w-60 z-40 flex-col justify-between rounded-2xl bg-black/95 border border-white/15 backdrop-blur-2xl p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)]"
             >
               <div className="space-y-4 overflow-y-auto pr-1">
                 <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
@@ -401,169 +475,175 @@ export const Navbar: React.FC<NavbarProps> = ({
         </>
       )}
 
-      {/* Mobile / Tablet Hamburger Menu Drawer from RIGHT (zero horizontal overflow) */}
-      <div className="xl:hidden">
+      {/* Mobile (<1024px) Scroll-Triggered Left Sidebar (260px max 80vw, overlay z-40, toggle z-50) */}
+      <div className="lg:hidden">
+        {/* Small floating [☰] toggle on left edge when hidden */}
         {!mobileSidebarOpen && (
           <button
             type="button"
-            onClick={() => setMobileSidebarOpen(true)}
-            className="hidden md:inline-flex fixed right-4 bottom-4 z-50 items-center gap-2 px-3.5 py-2.5 rounded-xl bg-black/90 border border-[#D4AF37]/60 text-[#D4AF37] text-xs font-mono font-bold shadow-2xl backdrop-blur-xl cursor-pointer min-h-[44px]"
+            onClick={showMobileSidebar}
+            className="fixed left-0 top-1/2 -translate-y-1/2 z-50 flex items-center justify-center w-9 h-12 rounded-r-xl bg-black/90 border border-l-0 border-[#D4AF37]/60 text-[#D4AF37] shadow-[0_4px_20px_rgba(0,0,0,0.8)] backdrop-blur-xl cursor-pointer transition hover:bg-zinc-900"
             aria-label="Show navigation sidebar"
           >
             <Menu className="w-4 h-4" />
-            <span>{isAr ? 'الأقسام' : 'Sections'}</span>
           </button>
         )}
 
-        {mobileSidebarOpen && (
-          <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm overflow-y-auto overflow-x-hidden"
-            onClick={() => setMobileSidebarOpen(false)}
-          >
-            <aside
-              aria-label="Mobile Navigation Sidebar"
-              className="fixed top-0 right-0 bottom-0 w-72 max-w-[85vw] bg-[#0A0A0A] border-l border-white/15 p-4 flex flex-col justify-between shadow-2xl overflow-y-auto overflow-x-hidden"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="space-y-4 overflow-y-auto overflow-x-hidden">
-                <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-                  <span className="font-mono font-bold text-sm text-[#D4AF37]">
-                    {isAr ? (
-                      <>
-                        أقسام AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
-                      </>
-                    ) : (
-                      <>
-                        AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup> SECTIONS
-                      </>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setMobileSidebarOpen(false)}
-                    className="p-2 rounded-lg bg-white/5 text-zinc-300 hover:text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer"
-                    aria-label="Hide navigation sidebar"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+        {/* Sliding left overlay sidebar */}
+        <aside
+          aria-label="Mobile Navigation Sidebar"
+          className={`fixed top-0 left-0 bottom-0 z-40 w-[260px] max-w-[80vw] bg-black/95 backdrop-blur-2xl border-r border-white/15 p-4 flex flex-col justify-between shadow-[12px_0_48px_rgba(0,0,0,0.85)] overflow-y-auto overflow-x-hidden transition-transform duration-300 ease-out ${
+            mobileSidebarOpen ? 'translate-x-0 pointer-events-auto' : '-translate-x-full pointer-events-none'
+          }`}
+        >
+          <div className="space-y-4 overflow-y-auto overflow-x-hidden">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-3">
+              <a
+                href="#/landing"
+                onClick={(e) => {
+                  hideMobileSidebar();
+                  if (onGoToHome) {
+                    e.preventDefault();
+                    onGoToHome();
+                  }
+                }}
+                className="flex items-center gap-2 min-w-0"
+              >
+                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#D4AF37] to-[#996515] p-0.5 shrink-0">
+                  <div className="w-full h-full bg-black rounded-[6px] flex items-center justify-center">
+                    <span className="font-mono font-black text-xs text-[#D4AF37]">AQ</span>
+                  </div>
                 </div>
+                <span className="font-bold text-white text-sm tracking-tight truncate">
+                  AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                </span>
+              </a>
+              <button
+                type="button"
+                onClick={hideMobileSidebar}
+                className="p-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[#D4AF37] min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Hide navigation sidebar"
+                title="Hide sidebar"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            </div>
 
-                {user && license && (
-                  <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] text-xs font-mono space-y-1.5">
-                    <div className="text-[11px] text-zinc-400 truncate" title={user.email}>
-                      {user.email}
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#D4AF37] font-bold">{license.displayName}</span>
-                      <span
-                        dir="ltr"
-                        style={{ fontVariantNumeric: 'tabular-nums' }}
-                        className="text-zinc-400"
-                      >
-                        {daysLeftDisplay}
-                      </span>
-                    </div>
-                    <div
-                      dir="ltr"
-                      style={{ fontVariantNumeric: 'tabular-nums' }}
-                      className="font-bold text-white"
-                    >
-                      {piecesLeftDisplay}
-                    </div>
-                    {extraPieces > 0 && (
-                      <div
-                        dir="ltr"
-                        style={{ fontVariantNumeric: 'tabular-nums' }}
-                        className="text-emerald-300"
-                      >
-                        +{extraPieces} Extra Pieces (No expiry)
-                      </div>
-                    )}
+            {user && license && (
+              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] text-[11px] font-mono space-y-1.5">
+                <div className="text-[11px] text-zinc-400 truncate" title={user.email}>
+                  {user.email}
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#D4AF37] font-bold uppercase">{license.displayName}</span>
+                  <span
+                    dir="ltr"
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                    className={isExpired ? 'text-rose-400' : 'text-zinc-400'}
+                  >
+                    {daysLeftDisplay}
+                  </span>
+                </div>
+                <div
+                  dir="ltr"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                  className="font-bold text-white"
+                >
+                  {piecesLeftDisplay}
+                </div>
+                {extraPieces > 0 && (
+                  <div
+                    dir="ltr"
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                    className="text-emerald-300"
+                  >
+                    +{extraPieces} Extra Pieces (No expiry)
                   </div>
                 )}
-
-                <nav className="space-y-1.5">
-                  {HOMEPAGE_NAV_LINKS.map((item) => {
-                    const active = activeSectionId === item.id;
-                    return (
-                      <a
-                        key={item.id}
-                        href={item.href}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          scrollToSection(item.id);
-                        }}
-                        className={`px-3.5 py-2.5 min-h-[44px] rounded-xl text-sm transition flex items-center justify-between ${
-                          active
-                            ? 'bg-[#D4AF37]/15 border border-[#D4AF37]/50 text-[#D4AF37] font-bold'
-                            : 'text-zinc-300 hover:text-white hover:bg-white/[0.06] border border-transparent'
-                        }`}
-                      >
-                        <span>{isAr ? item.labelAr : item.label}</span>
-                        <span className="text-[10px] font-mono text-zinc-500">{item.tag}</span>
-                      </a>
-                    );
-                  })}
-                </nav>
               </div>
+            )}
 
-              <div className="pt-3 border-t border-white/[0.08] space-y-2">
-                <div className="md:hidden">
-                  <PWAInstallButton />
-                </div>
-                {onToggleLang && (
-                  <button
-                    type="button"
-                    onClick={onToggleLang}
-                    aria-label="Toggle language"
-                    className="w-full py-2.5 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 hover:text-[#D4AF37] font-mono text-xs font-bold flex items-center justify-center gap-2 cursor-pointer min-h-[44px] transition"
-                  >
-                    <Globe className="w-4 h-4 text-[#D4AF37]" />
-                    <span>{isAr ? 'English (EN)' : 'العربية (AR)'}</span>
-                  </button>
-                )}
-                {!user ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileSidebarOpen(false);
-                      onOpenAuth();
+            <nav className="space-y-1">
+              {HOMEPAGE_NAV_LINKS.map((item) => {
+                const active = activeSectionId === item.id;
+                return (
+                  <a
+                    key={item.id}
+                    href={item.href}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      scrollToSection(item.id);
+                      hideMobileSidebar();
                     }}
-                    className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#C5A028] text-black font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 cursor-pointer shadow-md min-h-[44px]"
+                    className={`px-3 py-2.5 min-h-[42px] rounded-xl text-xs font-medium transition flex items-center justify-between ${
+                      active
+                        ? 'bg-[#D4AF37]/15 border border-[#D4AF37]/50 text-[#D4AF37] font-bold'
+                        : 'text-zinc-300 hover:text-white hover:bg-white/[0.06] border border-transparent'
+                    }`}
                   >
-                    <Sparkles className="w-4 h-4 text-black shrink-0" />
-                    <span>{isAr ? 'تسجيل الدخول للمحطة' : 'Sign In to Terminal'}</span>
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileSidebarOpen(false);
-                        onGoToTerminal();
-                      }}
-                      className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF37] text-black font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
-                    >
-                      <Sparkles className="w-4 h-4 shrink-0" />
-                      <span>{isAr ? 'دخول المحطة' : 'Enter Terminal'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileSidebarOpen(false);
-                        onSignOut(false);
-                      }}
-                      className="w-full py-2.5 px-4 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-2 cursor-pointer min-h-[44px]"
-                    >
-                      <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
-                      <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </aside>
+                    <span>{isAr ? item.labelAr : item.label}</span>
+                    <span className="text-[9px] font-mono text-zinc-500">{item.tag}</span>
+                  </a>
+                );
+              })}
+            </nav>
           </div>
-        )}
+
+          <div className="pt-3 border-t border-white/[0.08] space-y-2">
+            <div className="md:hidden">
+              <PWAInstallButton />
+            </div>
+            {onToggleLang && (
+              <button
+                type="button"
+                onClick={onToggleLang}
+                aria-label="Toggle language"
+                className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 hover:text-[#D4AF37] font-mono text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer min-h-[40px] transition"
+              >
+                <Globe className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span>{isAr ? 'English (EN)' : 'العربية (AR)'}</span>
+              </button>
+            )}
+            {!user ? (
+              <button
+                type="button"
+                onClick={() => {
+                  hideMobileSidebar();
+                  onOpenAuth();
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#C5A028] text-black font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-1.5 cursor-pointer shadow-md min-h-[40px]"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-black shrink-0" />
+                <span>{isAr ? 'تسجيل الدخول' : 'Sign In to Terminal'}</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    hideMobileSidebar();
+                    onGoToTerminal();
+                  }}
+                  className="w-full py-2.5 px-3 rounded-xl bg-[#D4AF37] text-black font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-1.5 cursor-pointer min-h-[40px]"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isAr ? 'دخول المحطة' : 'Enter Terminal'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    hideMobileSidebar();
+                    onSignOut(false);
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold text-xs uppercase tracking-wider font-mono flex items-center justify-center gap-1.5 cursor-pointer min-h-[40px]"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span>{isAr ? 'تسجيل الخروج' : 'Sign Out'}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </aside>
       </div>
 
       {/* Top Two-Row Header (Always visible at top on initial desktop load; never cut off at 1280/1440/1920) */}
@@ -676,7 +756,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <nav
           aria-label="Primary Navigation"
           className={`bg-black/85 backdrop-blur-2xl border-b border-white/[0.08] px-3 sm:px-5 lg:px-8 py-2.5 transition-all ${
-            isScrolledDesktop ? 'xl:hidden' : ''
+            isScrolledDesktop ? 'lg:hidden' : ''
           }`}
         >
           <div className="max-w-7xl mx-auto w-full min-w-0">
@@ -724,7 +804,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+                    onClick={() => (mobileSidebarOpen ? hideMobileSidebar() : showMobileSidebar())}
                     className="p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[36px] min-w-[36px] flex items-center justify-center cursor-pointer transition shrink-0"
                     aria-label="Toggle mobile navigation sidebar"
                   >
@@ -832,8 +912,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
-                  className="xl:hidden p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer transition shrink-0"
+                  onClick={() => (mobileSidebarOpen ? hideMobileSidebar() : showMobileSidebar())}
+                  className="lg:hidden p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer transition shrink-0"
                   aria-label="Toggle mobile navigation sidebar"
                 >
                   {mobileSidebarOpen ? (

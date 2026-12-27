@@ -810,7 +810,7 @@ export const AnalysisPowerSuite: React.FC<AnalysisPowerSuiteProps> = ({
                 </div>
               </div>
               <div className="text-[10px] text-zinc-500 pt-2 border-t border-zinc-200">
-                AQARI AI | loomorastudios@gmail.com | +968 78900731 | Indicative analysis, not financial advice.
+                AQARI AI | loomorastudios@gmail.com | Indicative analysis, not financial advice.
               </div>
             </div>
             <div className="flex justify-end gap-2 relative pt-1">
