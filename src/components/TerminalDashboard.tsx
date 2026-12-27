@@ -4884,11 +4884,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         {/* Brand / Logo */}
         <div className="flex items-center gap-2 sm:gap-3 pl-12 lg:pl-0">
 
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#D4AF37] via-[#B8860B] to-[#996515] p-0.5 flex items-center justify-center shadow-[0_0_15px_rgba(212,175,55,0.4)] shrink-0">
-            <div className="w-full h-full bg-black rounded-[10px] flex items-center justify-center">
-              <span className="font-mono font-black text-xs text-[#D4AF37]">AQ</span>
-            </div>
-          </div>
+          <img
+            src="/logo-main.png"
+            alt="AQARI AI"
+            className="w-8 h-8 rounded-xl object-contain bg-black border border-[#D4AF37]/50 p-0.5 shadow-[0_0_15px_rgba(212,175,55,0.4)] shrink-0"
+          />
           <div className="flex items-center gap-2">
             <span className="font-bold text-white tracking-tight text-sm sm:text-base whitespace-nowrap">
               <span className="sm:hidden">

@@ -1,12 +1,14 @@
 // Minimal robust Service Worker for caching static app shell (never intercepts /api/ or cross-origin)
-const CACHE_NAME = 'aqari-cache-v4';
+const CACHE_NAME = 'aqari-cache-v5';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
-  '/manifest.json',
-  '/icon.svg',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
+  '/manifest.json?v=2',
+  '/favicon.ico',
+  '/favicon-32.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-512.png',
   '/apple-touch-icon.png',
   '/logo-main.png',
 ];
@@ -123,13 +125,13 @@ self.addEventListener('push', (event) => {
   const title = payload.title || 'AQARI AI - رسالة جديدة';
   const body = String(payload.body || payload.message || '').slice(0, 100);
   const link = payload.link || '/app';
-  const icon = payload.icon || '/pwa-192x192.png';
+  const icon = payload.icon || '/icon-192.png?v=2';
 
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
       icon,
-      badge: '/pwa-192x192.png',
+      badge: '/icon-192.png?v=2',
       vibrate: [100, 50, 100],
       tag: payload.tag || 'aqari-message',
       renotify: true,

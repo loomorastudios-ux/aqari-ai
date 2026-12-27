@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "AQARI GLOBAL TERMINAL",
-  "short_name": "AQARI",
+  "name": "Aqari - عقاري",
+  "short_name": "Aqari",
   "description": "AI-powered real estate investment analysis for Oman & GCC. Calculate NOI, Cap Rate, Cash Flow, IRR and get PDF reports.",
   "start_url": "/",
   "scope": "/",
@@ -11,19 +11,19 @@
   "orientation": "portrait",
   "icons": [
     {
-      "src": "/pwa-192x192.png",
+      "src": "/icon-192.png?v=2",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-512x512.png",
+      "src": "/icon-512.png?v=2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/pwa-maskable-512x512.png",
+      "src": "/icon-maskable-512.png?v=2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"

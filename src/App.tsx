@@ -2077,8 +2077,15 @@ function AppContent() {
           </a>
         </div>
 
-        <div className="pt-3 border-t border-white/[0.06] text-[11px] text-zinc-500 text-center leading-relaxed">
-          © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+        <div className="pt-3 border-t border-white/[0.06] text-[11px] text-zinc-500 text-center leading-relaxed flex flex-col sm:flex-row items-center justify-center gap-2">
+          <img
+            src="/logo-main.png"
+            alt="AQARI AI"
+            className="w-5 h-5 rounded object-contain bg-black border border-[#D4AF37]/40 p-0.5 shrink-0"
+          />
+          <span>
+            © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+          </span>
         </div>
       </div>
     </footer>
@@ -2092,11 +2099,11 @@ function AppContent() {
         aria-label="Loading AQARI Terminal"
         className="fixed inset-0 z-[100] bg-black flex flex-col items-center justify-center gap-4 animate-in fade-in duration-300"
       >
-        <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-[#D4AF37] via-[#F3E5AB] to-[#996515] p-0.5 shadow-[0_0_50px_rgba(212,175,55,0.45)] animate-pulse">
-          <div className="w-full h-full bg-black rounded-[14px] flex items-center justify-center">
-            <span className="font-mono font-black text-3xl text-[#D4AF37] tracking-tighter">AQ</span>
-          </div>
-        </div>
+        <img
+          src="/logo-main.png"
+          alt="AQARI AI"
+          className="w-24 h-24 rounded-2xl object-contain bg-black border border-[#D4AF37]/50 p-1 shadow-[0_0_50px_rgba(212,175,55,0.45)] animate-pulse"
+        />
         <div className="text-center space-y-1">
           <div className="font-mono font-bold text-sm tracking-[0.35em] text-[#D4AF37]">
             AQARI TERMINAL

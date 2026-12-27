@@ -411,11 +411,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         </button>
 
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#D4AF37] to-[#B8860B] p-0.5 mx-auto mb-3 shadow-[0_0_20px_rgba(212,175,55,0.4)]">
-            <div className="w-full h-full bg-black rounded-[14px] flex items-center justify-center">
-              <span className="font-mono font-black text-sm text-[#D4AF37]">AQ</span>
-            </div>
-          </div>
+          <img
+            src="/logo-main.png"
+            alt="AQARI AI"
+            className="w-14 h-14 rounded-2xl object-contain bg-black border border-[#D4AF37]/50 p-1 mx-auto mb-3 shadow-[0_0_20px_rgba(212,175,55,0.4)]"
+          />
           <h3 className="text-2xl font-bold tracking-tight text-white">
             {isViewingRemembered ? 'Choose an Account' : 'Sign in to AQARI'}
           </h3>

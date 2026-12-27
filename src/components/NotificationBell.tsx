@@ -128,7 +128,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
         ) {
           new window.Notification('AQARI AI - رسالة جديدة', {
             body: String(n.body || n.title || '').slice(0, 100),
-            icon: '/pwa-192x192.png',
+            icon: '/icon-192.png?v=2',
           });
         }
       } catch {
@@ -520,9 +520,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                       n.is_read ? 'bg-white' : 'bg-[#E7F8EE]/60'
                     }`}
                   >
-                    <div className="w-10 h-10 rounded-full bg-[#25D366] text-white font-black text-xs flex items-center justify-center shrink-0 shadow-sm">
-                      AQ
-                    </div>
+                    <img
+                      src="/logo-main.png"
+                      alt="AQARI AI"
+                      className="w-10 h-10 rounded-full object-contain bg-black border border-[#D4AF37]/50 p-1 shrink-0 shadow-sm"
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-zinc-900 truncate">
@@ -649,9 +651,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                   {/* Row 1: Green circle avatar + "AQARI AI - الإدارة" + "الآن" + [x] */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-9 h-9 rounded-full bg-[#25D366] text-white font-black text-xs flex items-center justify-center shrink-0 shadow">
-                        AQ
-                      </div>
+                      <img
+                        src="/logo-main.png"
+                        alt="AQARI AI"
+                        className="w-9 h-9 rounded-full object-contain bg-black border border-[#D4AF37]/50 p-1 shrink-0 shadow"
+                      />
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-zinc-900 truncate">
                           AQARI AI - الإدارة

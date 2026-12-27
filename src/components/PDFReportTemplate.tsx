@@ -204,9 +204,10 @@ export function buildUnifiedPdfPagesHtml(data: UnifiedPdfData): {
   const page1Html = `
     <div style="${pageStyle}">
       <div style="padding-bottom:14px;border-bottom:3px solid #D4AF37;margin-bottom:26px;">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;">
-          <div style="font-size:26px;font-weight:900;letter-spacing:1px;color:#111111;">
-            AQARI AI<span style="font-size:13px;color:#B8860B;vertical-align:super;margin-left:2px;">&#8482;</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;align-items:center;gap:10px;font-size:26px;font-weight:900;letter-spacing:1px;color:#111111;">
+            <img src="/logo-main.png" alt="AQARI" style="width:30px;height:30px;object-fit:contain;border-radius:5px;background:#000000;padding:2px;display:block;" />
+            <span>AQARI AI<span style="font-size:13px;color:#B8860B;vertical-align:super;margin-left:2px;">&#8482;</span></span>
           </div>
           <div style="font-size:11px;font-weight:700;color:#555555;letter-spacing:1px;">${today}</div>
         </div>
@@ -242,10 +243,11 @@ export function buildUnifiedPdfPagesHtml(data: UnifiedPdfData): {
 
   const page2Html = `
     <div style="${pageStyle}">
-      <div style="padding-bottom:10px;border-bottom:2.5px solid #D4AF37;margin-bottom:18px;display:flex;justify-content:space-between;align-items:baseline;">
-        <div style="font-size:16px;font-weight:900;color:#111111;">
-          AQARI AI<span style="font-size:10px;color:#B8860B;vertical-align:super;margin-left:1px;">&#8482;</span>
-          <span style="font-size:11px;font-weight:700;color:#444444;margin-left:8px;letter-spacing:1px;">INSTITUTIONAL REPORT — METRICS &amp; METHODOLOGY</span>
+      <div style="padding-bottom:10px;border-bottom:2.5px solid #D4AF37;margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:900;color:#111111;">
+          <img src="/logo-main.png" alt="AQARI" style="width:20px;height:20px;object-fit:contain;border-radius:4px;background:#000000;padding:1.5px;display:block;" />
+          <span>AQARI AI<span style="font-size:10px;color:#B8860B;vertical-align:super;margin-left:1px;">&#8482;</span></span>
+          <span style="font-size:11px;font-weight:700;color:#444444;margin-left:6px;letter-spacing:1px;">INSTITUTIONAL REPORT — METRICS &amp; METHODOLOGY</span>
         </div>
         <div style="font-size:11px;color:#333333;font-weight:700;">${city}</div>
       </div>
@@ -347,6 +349,28 @@ export async function downloadUnifiedPDF(data: UnifiedPdfData): Promise<string> 
       format: 'a4',
       compress: true,
     });
+
+    const imgs = Array.from(captureRoot.querySelectorAll('img'));
+    await Promise.all(
+      imgs.map(
+        (img) =>
+          new Promise<void>((resolve) => {
+            if (img.complete && img.naturalWidth > 0) {
+              resolve();
+              return;
+            }
+            const timer = window.setTimeout(resolve, 1500);
+            img.onload = () => {
+              window.clearTimeout(timer);
+              resolve();
+            };
+            img.onerror = () => {
+              window.clearTimeout(timer);
+              resolve();
+            };
+          })
+      )
+    );
 
     const p1El = captureRoot.querySelector('#pdf-unified-p1 > div') as HTMLElement;
     const p2El = captureRoot.querySelector('#pdf-unified-p2 > div') as HTMLElement;
