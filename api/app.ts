@@ -14608,6 +14608,71 @@ export default async function handler(req: any, res: any) {
           if (alreadyInPayments) {
             duplicateIgnored = true;
             finalUserRecord = existingDb || (await getOrCreateServerUser(targetEmail));
+          } else if (String(dataObj?.custom_data?.type || '') === 'custom_enterprise_payment') {
+            const entNow = Date.now();
+            const entPieces = Math.max(1, Number(dataObj?.custom_data?.pieces || 100) || 100);
+            const entDays = Math.max(1, Number(dataObj?.custom_data?.days || 365) || 365);
+            const entPlan = String(dataObj?.custom_data?.plan || 'Enterprise Custom').trim();
+            const entExpiryMs = entNow + entDays * 24 * 60 * 60 * 1000;
+            const entAmount = Number.isFinite(amountUSD) && amountUSD > 0 ? amountUSD : 0;
+
+            const payRes = await savePayment(orderId, {
+              order_id: orderId,
+              login_email: targetEmail,
+              payment_email: customerEmail || targetEmail,
+              plan: 'institutional',
+              plan_display: entPlan,
+              period: entDays >= 300 ? 'yearly' : 'monthly',
+              purchase_type: 'plan',
+              analyses: entPieces,
+              amount: entAmount,
+              currency: String(dataObj?.currency_code || 'USD').toUpperCase(),
+              status: 'completed',
+              test_mode: isTestEnv,
+              used_at: entNow,
+            });
+            if (!payRes.ok) {
+              duplicateIgnored = true;
+              finalUserRecord = existingDb || (await getOrCreateServerUser(targetEmail));
+            } else {
+              const targetRec = existingDb || (await getOrCreateServerUser(targetEmail));
+              const extraCredits = Math.max(0, Number(targetRec.extra_credits || 0));
+              const { user: activatedEnt } = await updatePlanInStore({
+                emailOrUserId: targetEmail,
+                newPlan: 'enterprise',
+                period: entDays >= 300 ? 'yearly' : 'monthly',
+                reason: `Auto-activated ${entPlan} via Paddle webhook`,
+                adminEmail: 'paddle-webhook',
+                licenseStart: entNow,
+                licenseEnd: entExpiryMs,
+                analysesTotal: entPieces + extraCredits,
+                analysesUsed: 0,
+                analysesLeft: entPieces + extraCredits,
+                patch: {
+                  billing_period: entDays >= 300 ? 'yearly' : 'monthly',
+                  custom_analyses_limit: entPieces,
+                  white_label_enabled: true,
+                  custom_api_enabled: true,
+                  admin_locked: false,
+                  admin_lock_reason: null,
+                  cancel_status: 'none',
+                  status: 'active',
+                },
+                ip: getClientIp(req),
+                actionName: 'paddle-webhook-custom-enterprise',
+              });
+              finalUserRecord = (activatedEnt as any) || targetRec;
+
+              await recordAdminAuditLogEverywhere({
+                action: 'CUSTOM_ENTERPRISE_PAYMENT_COMPLETED',
+                adminEmail: 'paddle-webhook',
+                targetEmail,
+                reason: `Auto-activated ${entPlan} (${entPieces} pieces, ${entDays}d)`,
+                details: { orderId, plan: entPlan, pieces: entPieces, days: entDays, amount: entAmount },
+                ip: getClientIp(req),
+              }).catch(() => {});
+              await invalidateAdminStatsCache().catch(() => {});
+            }
           } else if (isCreditPackPurchase && matchedCreditPack) {
             const creditRes = await applyCreditPackToUser({
               email: targetEmail,

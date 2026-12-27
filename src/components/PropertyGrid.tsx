@@ -179,7 +179,7 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
                         [property.id]: true,
                       }))
                     }
-                    className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                    className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
                     loading="lazy"
                   />
                 ) : (
@@ -218,13 +218,13 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
                     <div className="text-[10px] font-mono text-zinc-300 uppercase tracking-wider">
                       Acquisition Price [Demo]
                     </div>
-                    <div className="text-2xl font-bold font-mono text-white tracking-tight drop-shadow-md">
+                    <div className="text-2xl font-bold font-mono text-[#D4AF37] tracking-tight drop-shadow-md tabular-nums">
                       {formatPrice(property.basePriceUSD, currentCurrency)}
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right transition-opacity duration-300 opacity-90 group-hover:opacity-100">
                     <div className="text-[10px] font-mono text-zinc-400">Est. Monthly Rent</div>
-                    <div className="text-sm font-semibold font-mono text-emerald-400">
+                    <div className="text-sm font-semibold font-mono text-emerald-400 tabular-nums">
                       {formatPrice(property.baseRentMonthlyUSD, currentCurrency)}/mo
                     </div>
                   </div>
@@ -253,7 +253,7 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
                     </div>
                     <div className="border-x border-white/[0.06]">
                       <div className="text-[10px] font-mono text-zinc-400 uppercase">Net Cap Rate</div>
-                      <div className="text-sm font-bold font-mono text-emerald-400">
+                      <div className="text-sm font-bold font-mono text-[#D4AF37] tabular-nums">
                         {property.capRate.toFixed(1)}%
                       </div>
                     </div>

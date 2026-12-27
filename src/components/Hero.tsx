@@ -1,5 +1,6 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import gsap from 'gsap';
 import { motion } from 'framer-motion';
 import { CurrencyCode, User } from '../types';
 import type { LiveMarketResponse } from '../utils/marketDataService';
@@ -47,6 +48,7 @@ export const Hero: React.FC<HeroProps> = ({
   lang = 'en',
 }) => {
   const isAr = lang === 'ar';
+  const heroContainerRef = useRef<HTMLDivElement | null>(null);
   const [times, setTimes] = useState<{ mct: string; dxb: string; lon: string; nyc: string; ruh: string; sgp: string }>({
     mct: '',
     dxb: '',
@@ -107,6 +109,24 @@ export const Hero: React.FC<HeroProps> = ({
     }
   }, []);
 
+  // Subtle GSAP fade-stagger entrance for Hero (respects prefers-reduced-motion)
+  useEffect(() => {
+    const el = heroContainerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const ctx = gsap.context(() => {
+      gsap.from('.hero-stagger', {
+        y: 18,
+        opacity: 0,
+        duration: 0.55,
+        stagger: 0.09,
+        ease: 'power2.out',
+        clearProps: 'transform,opacity',
+      });
+    }, el);
+    return () => ctx.revert();
+  }, []);
+
   const muscatBench = BENCHMARKS.find((b) => b.city === 'Muscat') || BENCHMARKS[0];
   const dubaiBench = BENCHMARKS.find((b) => b.city === 'Dubai') || BENCHMARKS[1];
   const us10y = marketLive?.macro?.us_10y_yield ?? 4.28;
@@ -143,10 +163,21 @@ export const Hero: React.FC<HeroProps> = ({
   };
 
   return (
-    <section className="relative pt-12 pb-16 px-4 lg:px-8 max-w-7xl mx-auto z-10">
+    <section
+      ref={heroContainerRef}
+      className="relative pt-12 pb-16 px-4 lg:px-8 max-w-7xl mx-auto z-10 overflow-x-clip"
+    >
+      {/* Dark gradient + subtle golden beam (no Three.js, GPU-composited) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 -top-12 h-[420px] -z-10 overflow-hidden"
+      >
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,rgba(212,175,55,0.16),rgba(11,18,32,0.45)_45%,transparent_75%)]" />
+        <div className="hero-golden-beam absolute top-0 left-1/2 w-[560px] max-w-[92vw] h-[340px] bg-gradient-to-b from-[#D4AF37]/25 via-[#D4AF37]/8 to-transparent blur-3xl rounded-full" />
+      </div>
 
       {/* Global Terminal World Clocks */}
-      <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 md:gap-6 mb-8 text-[11px] font-mono text-zinc-400">
+      <div className="hero-stagger flex flex-wrap items-center justify-center gap-2 sm:gap-3 md:gap-6 mb-8 text-[11px] font-mono text-zinc-400">
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.03] border border-white/[0.06]">
           <span className="text-zinc-500">MCT</span>
           <span className="text-white font-semibold">{times.mct || '11:20:25'}</span>
@@ -176,7 +207,7 @@ export const Hero: React.FC<HeroProps> = ({
       {/* Main Headline */}
       <div className="text-center max-w-4xl mx-auto space-y-6">
 
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#D4AF37]/15 via-white/[0.05] to-[#8B5CF6]/15 border border-[#D4AF37]/30 text-xs font-mono text-[#D4AF37] shadow-[0_0_20px_rgba(212,175,55,0.15)]">
+        <div className="hero-stagger inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#D4AF37]/15 via-white/[0.05] to-[#8B5CF6]/15 border border-[#D4AF37]/30 text-xs font-mono text-[#D4AF37] shadow-[0_0_20px_rgba(212,175,55,0.15)]">
           <Compass className="w-3.5 h-3.5 text-[#D4AF37]" />
           <span>
             {isAr
@@ -189,10 +220,10 @@ export const Hero: React.FC<HeroProps> = ({
           </span>
         </div>
 
-        <h1 className="text-4xl sm:text-5xl lg:text-7xl font-bold tracking-tight text-white leading-[1.08]">
-          {isAr ? 'نظام التشغيل لـ ' : 'The Operating System for '}
+        <h1 className="hero-stagger text-4xl sm:text-5xl lg:text-7xl font-bold tracking-tight text-white leading-[1.08] [text-wrap:balance]">
+          {isAr ? 'تحكم في ' : 'Take Control Of Your '}
           <span className="bg-gradient-to-r from-[#D4AF37] via-[#F5D77F] to-[#E2C05E] bg-clip-text text-transparent">
-            {isAr ? 'العقار العالمي' : 'Global Real Estate'}
+            {isAr ? 'نموك المالي' : 'Financial Growth'}
           </span>
         </h1>
 
@@ -219,10 +250,10 @@ export const Hero: React.FC<HeroProps> = ({
         </p>
 
         {/* Row 1: Primary Product Action CTAs + Install App CTA (Always shown before & after login) */}
-        <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3.5 sm:gap-4 pt-4">
+        <div className="hero-stagger flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3.5 sm:gap-4 pt-4">
           <MagneticButton
             onClick={onExploreProperties}
-            className="w-full sm:w-auto justify-center group px-6 sm:px-7 py-3.5 rounded-2xl bg-gradient-to-r from-[#D4AF37] via-[#C99D28] to-[#A47614] text-black font-bold text-sm hover:shadow-[0_0_30px_rgba(212,175,55,0.4)] transition-all duration-300 flex items-center gap-2 cursor-pointer min-h-[48px]"
+            className="w-full sm:w-auto justify-center group px-6 sm:px-7 py-3.5 rounded-2xl bg-gradient-to-r from-[#D4AF37] via-[#C99D28] to-[#A47614] text-black font-bold text-sm hover:scale-[1.03] hover:shadow-[0_0_32px_rgba(212,175,55,0.45)] transition-all duration-300 flex items-center gap-2 cursor-pointer min-h-[48px]"
           >
             <Building2 className="w-4 h-4 text-black shrink-0" />
             <span>{isAr ? 'استعراض الأصول العقارية' : 'Launch Asset Intelligence'}</span>
@@ -233,7 +264,7 @@ export const Hero: React.FC<HeroProps> = ({
 
           <MagneticButton
             onClick={onExploreSimulator}
-            className="w-full sm:w-auto justify-center px-6 sm:px-7 py-3.5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 hover:border-[#D4AF37]/50 text-white font-semibold text-sm transition-all duration-300 flex items-center gap-2 backdrop-blur-xl cursor-pointer min-h-[48px]"
+            className="w-full sm:w-auto justify-center px-6 sm:px-7 py-3.5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] hover:scale-[1.03] border border-white/10 hover:border-[#D4AF37]/50 hover:shadow-[0_0_24px_rgba(212,175,55,0.2)] text-white font-semibold text-sm transition-all duration-300 flex items-center gap-2 backdrop-blur-xl cursor-pointer min-h-[48px]"
           >
             <TrendingUp className="w-4 h-4 text-[#D4AF37] shrink-0" />
             <span>{isAr ? 'افتح محاكي العائد' : 'Open Yield Simulator'}</span>

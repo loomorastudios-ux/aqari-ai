@@ -121,6 +121,7 @@ import {
 import { motion } from 'framer-motion';
 import { PWAInstallButton } from './PWAInstallButton';
 import { MessagesPanel } from './MessagesPanel';
+import { AnalysisPowerSuite } from './AnalysisPowerSuite';
 import { Button } from './ui/button';
 import { Card, CardHeader, CardTitle, CardContent } from './ui/card';
 import {
@@ -4725,7 +4726,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         <div className="flex items-center gap-2 sm:gap-3">
           <button
             onClick={() => setMobileSidebarOpen(!mobileSidebarOpen)}
-            className="md:hidden p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer transition"
+            className="lg:hidden p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white min-h-[44px] min-w-[44px] flex items-center justify-center cursor-pointer transition"
             aria-label="Toggle terminal menu"
           >
             {mobileSidebarOpen ? <X className="w-5 h-5 text-[#D4AF37]" /> : <Menu className="w-5 h-5 text-white" />}
@@ -4809,7 +4810,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         {mobileSidebarOpen && (
           <div
             onClick={() => setMobileSidebarOpen(false)}
-            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-30 md:hidden animate-in fade-in duration-200"
+            className="fixed inset-0 bg-black/80 backdrop-blur-sm z-30 lg:hidden animate-in fade-in duration-200"
           />
         )}
 
@@ -6475,6 +6476,38 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                           <TooltipContent>Monthly Net Operating Income minus Debt Service</TooltipContent>
                         </Tooltip>
                       </div>
+
+                      <AnalysisPowerSuite
+                        snapshot={{
+                          propertyName: propertyName || city || 'Property Analysis',
+                          city: city || 'Dubai',
+                          country: selectedCountry !== 'All' ? selectedCountry : undefined,
+                          priceUSD: Number(priceUSD || 0),
+                          monthlyRentUSD: Number(rentUSD || 0),
+                          downPaymentPct: Number(downPaymentPct || 25),
+                          interestRatePct: Number(interestRatePct || 5.25),
+                          capRate: runResult.capRate ?? null,
+                          cashOnCash: runResult.cashOnCash ?? null,
+                          irr5Yr: runResult.irr5Yr ?? null,
+                          dscr: runResult.dscr !== null && Number.isFinite(Number(runResult.dscr)) ? Number(runResult.dscr) : null,
+                          monthlyCashflowUSD: runResult.monthlyCashflowUSD ?? null,
+                          noiUSD: runResult.netOperatingIncomeUSD ?? null,
+                          sourceDate: BENCHMARK_SOURCE_DATE,
+                        }}
+                        savedList={savedAnalyses.map((item) => ({
+                          id: item.id,
+                          propertyName: item.property,
+                          city: item.city,
+                          priceUSD: item.price,
+                          capRate: item.capRate ?? null,
+                          cashOnCash: item.cashOnCash ?? null,
+                          irr5Yr: item.irr ?? null,
+                          dscr: item.dscr !== null && Number.isFinite(Number(item.dscr)) ? Number(item.dscr) : null,
+                          monthlyCashflowUSD: item.monthlyCashflow ?? null,
+                        }))}
+                        userEmail={user?.email}
+                        lang={lang}
+                      />
 
                       {/* Full Itemized NOI Breakdown Waterfall */}
                       {(() => {
@@ -10989,7 +11022,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         WEIGHTED CAP RATE
                       </span>
                       <strong className="text-xl font-black font-mono text-emerald-400 tabular-nums">
-                        {portfolioAgg.trackedAssets > 0 ? `${portfolioAvgCapRate}%` : '--'}
+                        {portfolioAgg.trackedAssets > 0 ? (
+                          <CountUpNumber value={Number(portfolioAvgCapRate) || 0} decimals={2} suffix="%" />
+                        ) : '--'}
                       </strong>
                       <span className="text-[10px] font-mono text-zinc-500 block mt-0.5">
                         {formatPrice(portfolioMonthlyCashflowUSD, currentCurrency)}/mo net
@@ -11001,7 +11036,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         ANALYSES COMPLETED
                       </span>
                       <strong className="text-xl font-black font-mono text-[#D4AF37] tabular-nums">
-                        {user.analysesUsed ?? 0}
+                        <CountUpNumber value={Number(user.analysesUsed ?? 0)} />
                       </strong>
                       <span className="text-[10px] font-mono text-zinc-500 block mt-0.5">
                         {isCreditsOnlyMode ? 'Credits-Only Mode' : isPackageExpired ? 'Package Expired' : 'Standard + AI Runs'}

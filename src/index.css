@@ -204,4 +204,36 @@ input[data-numeric="true"] {
   }
 }
 
+/* Subtle Hero Golden Beam (compositor-only opacity + transform) */
+@keyframes goldenBeamSweep {
+  0%, 100% {
+    opacity: 0.35;
+    transform: translateX(-50%) scaleX(0.95);
+  }
+  50% {
+    opacity: 0.6;
+    transform: translateX(-50%) scaleX(1.05);
+  }
+}
 
+.hero-golden-beam {
+  animation: goldenBeamSweep 9s ease-in-out infinite;
+}
+
+/* Respect prefers-reduced-motion globally */
+@media (prefers-reduced-motion: reduce) {
+  .hero-golden-beam,
+  .animate-orb-1,
+  .animate-orb-2,
+  .animate-orb-3,
+  .animate-shimmer,
+  .animate-marquee,
+  .animate-pulse,
+  .animate-ping {
+    animation: none !important;
+  }
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

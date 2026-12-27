@@ -1,5 +1,6 @@
 // © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import React, { useState, useEffect, Suspense } from 'react';
+import Lenis from 'lenis';
 import { CurrencyCode, PropertyListing, RemoteConfig, User, MarketMatrixRow } from './types';
 import {
   CONFIG_URL,
@@ -347,29 +348,6 @@ const getLandingFaqItems = (pricingData?: PricingPublicPayload | null) =>
     },
   ] as const;
 
-const ROADMAP_COMING_SOON_ITEMS = [
-  {
-    title: 'Full Arabic Version',
-    status: 'NOT YET AVAILABLE',
-    description: 'Complete Arabic interface translation and RTL workflow localization across all terminal modules.',
-  },
-  {
-    title: 'Mobile App (iOS & Android)',
-    status: 'NOT YET AVAILABLE',
-    description: 'Dedicated native mobile applications on iOS and Android alongside the current web terminal.',
-  },
-  {
-    title: 'Broker API',
-    status: 'NOT YET AVAILABLE',
-    description: 'External brokerage feed integrations and live MLS/listing syndication connectors.',
-  },
-  {
-    title: 'Referral & Coupon Program',
-    status: 'NOT YET AVAILABLE',
-    description: 'Partner referral attribution, promotional coupon codes, and reward credit distribution.',
-  },
-] as const;
-
 function AppContent() {
   const [currency, setCurrency] = useState<CurrencyCode>(() => {
     try {
@@ -667,6 +645,27 @@ function AppContent() {
       localStorage.setItem('aqari_lang', lang);
     }
   }, [lang]);
+
+  // Smooth scrolling via Lenis (disabled automatically if user prefers reduced motion)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const lenis = new Lenis({
+      duration: 1.05,
+      smoothWheel: true,
+      touchMultiplier: 1.2,
+    });
+    let rafId = 0;
+    const raf = (time: number) => {
+      lenis.raf(time);
+      rafId = requestAnimationFrame(raf);
+    };
+    rafId = requestAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(rafId);
+      lenis.destroy();
+    };
+  }, []);
 
   useEffect(() => {
     const anyAppModalOpen = Boolean(
@@ -4004,39 +4003,6 @@ function AppContent() {
                   </div>
                 );
               })}
-            </div>
-          </section>
-
-          {/* Roadmap - Coming Soon */}
-          <section id="roadmap" className="px-4 lg:px-8 max-w-5xl mx-auto relative z-10 py-6">
-            <div className="text-center mb-8 space-y-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">
-                <Clock className="w-3.5 h-3.5 text-amber-300" />
-                <span>Roadmap - Coming Soon • NOT YET AVAILABLE</span>
-              </div>
-              <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-                Roadmap - Coming Soon
-              </h2>
-              <p className="text-xs sm:text-sm text-zinc-400 max-w-2xl mx-auto">
-                Planned capabilities listed transparently below are currently NOT YET AVAILABLE in production.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {ROADMAP_COMING_SOON_ITEMS.map((item) => (
-                <div
-                  key={item.title}
-                  className="glass-panel p-5 rounded-2xl border border-white/[0.08] space-y-2.5 flex flex-col justify-between"
-                >
-                  <div className="space-y-2">
-                    <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300">
-                      {item.status}
-                    </span>
-                    <h3 className="text-sm font-bold text-white">{item.title}</h3>
-                    <p className="text-xs text-zinc-400 leading-relaxed">{item.description}</p>
-                  </div>
-                </div>
-              ))}
             </div>
           </section>
         </main>
