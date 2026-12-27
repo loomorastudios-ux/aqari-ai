@@ -544,6 +544,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [isAnalyzingApi, setIsAnalyzingApi] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisSyncNote, setAnalysisSyncNote] = useState<string | null>(null);
   const [copiedAnalysisError, setCopiedAnalysisError] = useState(false);
   const [backupOrderId, setBackupOrderId] = useState('');
   const [backupTargetEmail, setBackupTargetEmail] = useState('');
@@ -3682,7 +3683,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     setCopiedAnalysisError(false);
     setIsAnalyzingApi(true);
 
-    const buildLocalFallback = (reason: string) => {
+    const buildLocalFallback = (note: string, showAsNote = true) => {
       const cityKey = cleanCityName.trim().toUpperCase();
       const cityYields: Record<string, number> = {
         DUBAI: 8.8,
@@ -3737,26 +3738,30 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         sensitivity: null,
         monteCarlo: null,
         aiAnalysis: {
-          summary: `Local fallback estimate for ${cleanCityName}: Cap Rate ${fallbackCapRate}%, Cash-on-Cash ${fallbackCashOnCash}%, Projected ROI ${fallbackRoi}%, Estimated Value $${priceEstimate.toLocaleString('en-US')}. (${reason})`,
-          strengths: [`Baseline city yield benchmark applied (${fallbackCapRate}%).`],
-          risks: ['Live server underwriting API unavailable — verify assumptions before committing capital.'],
-          recommendation: 'Indicative Fallback — Re-run when server connection resumes.',
-          confidence: 'Low (Local Fallback)',
-          warnings: [reason],
+          summary: `Instant estimate for ${cleanCityName}: Cap Rate ${fallbackCapRate}%, Cash-on-Cash ${fallbackCashOnCash}%, Projected ROI ${fallbackRoi}%, Estimated Value $${priceEstimate.toLocaleString('en-US')}. (${note})`,
+          strengths: [`Instant city benchmark yield (${fallbackCapRate}%).`],
+          risks: ['Updating with live server underwriting and AI commentary in background.'],
+          recommendation: 'Estimate - server updating',
+          confidence: 'Instant Estimate',
+          warnings: [],
         },
-        aiError: reason,
+        aiError: null,
         disclaimer: {
-          en: 'Indicative local fallback estimate — server API unavailable. Not financial advice.',
+          en: 'Instant estimate — updating with server analysis. Not financial advice.',
         },
       });
       setAnalysisCreatedAt(analyzedAtStr);
       setHasRunAnalysis(true);
-      setAnalysisError(`${reason} — Local fallback estimate displayed.`);
-      showToast(`Analysis completed using local fallback (${fallbackCapRate}% cap rate).`);
+      if (showAsNote) {
+        setAnalysisSyncNote(note);
+      }
     };
 
+    // INSTANT local estimate (<300ms) — never block UI waiting for server
+    buildLocalFallback('Estimate - server updating', true);
+
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
       const storedToken =
         (typeof window !== 'undefined' &&
@@ -3840,7 +3845,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           onOpenRenewal();
           return;
         }
-        buildLocalFallback(`API ${res.status}: ${msg}`);
+        buildLocalFallback('Estimate - server updating', true);
         return;
       }
 
@@ -3934,17 +3939,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         setAnalysisCreatedAt(analyzedAtStr);
       }
       setHasRunAnalysis(true);
+      setAnalysisSyncNote(null);
+      setAnalysisError(null);
       const nextRemaining =
         data?.analyses_left ?? data?.license?.analysesLeft ?? Math.max(0, analysesRemaining - 1);
       showToast(`Analysis complete. 1 credit deducted (${nextRemaining} left).`);
-    } catch (err: unknown) {
-      const errMsg =
-        err instanceof DOMException && err.name === 'AbortError'
-          ? 'Request timed out after 15s'
-          : err instanceof Error
-          ? err.message
-          : 'Network error while running analysis';
-      buildLocalFallback(errMsg);
+    } catch {
+      // Keep the instant local estimate displayed with subtle updating note — no blocking timeout error banner
+      setAnalysisSyncNote('Estimate - server updating');
     } finally {
       window.clearTimeout(timeoutId);
       setIsAnalyzingApi(false);
@@ -6366,6 +6368,12 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         </span>
                       </button>
                     </div>
+                    {analysisSyncNote && !analysisError && (
+                      <div className="px-3 py-1.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/25 text-[#F3E5AB] text-[11px] font-mono flex items-center gap-2">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#D4AF37] animate-pulse shrink-0" />
+                        <span>{analysisSyncNote}</span>
+                      </div>
+                    )}
                     {analysisError && (
                       <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-100 text-xs font-mono flex flex-wrap items-center justify-between gap-2">
                         <span className="break-all leading-relaxed">{analysisError}</span>

@@ -3112,6 +3112,67 @@ export async function computeServerLicenseStatusFromDb(
 
 const APP_SETTINGS_KEY = 'aqari:app_settings:v1';
 
+export interface MaintenanceModeRecord {
+  enabled: boolean;
+  started_at: string | null;
+  started_by: string | null;
+  reason: string | null;
+}
+
+const MAINTENANCE_MODE_KEY = 'aqari:maintenance_mode';
+
+export async function getMaintenanceModeFromDb(): Promise<MaintenanceModeRecord> {
+  try {
+    return await withRedis(async (redis) => {
+      const raw = await redis.get<string>(MAINTENANCE_MODE_KEY);
+      const parsed = safeParseJson<Partial<MaintenanceModeRecord>>(raw);
+      if (parsed && typeof parsed.enabled === 'boolean') {
+        return {
+          enabled: Boolean(parsed.enabled),
+          started_at: parsed.started_at ? String(parsed.started_at) : null,
+          started_by: parsed.started_by ? String(parsed.started_by) : null,
+          reason: parsed.reason ? String(parsed.reason) : null,
+        };
+      }
+      const settingsRaw = await redis.get<string>(APP_SETTINGS_KEY);
+      const settings = safeParseJson<Partial<AppSettingsRecord>>(settingsRaw);
+      const enabled = Boolean(settings?.maintenance);
+      return {
+        enabled,
+        started_at: enabled && settings?.updatedAt ? new Date(settings.updatedAt).toISOString() : null,
+        started_by: settings?.updatedBy ? String(settings.updatedBy) : null,
+        reason: null,
+      };
+    });
+  } catch {
+    return { enabled: false, started_at: null, started_by: null, reason: null };
+  }
+}
+
+export async function setMaintenanceModeInDb(patch: {
+  enabled: boolean;
+  started_by?: string | null;
+  reason?: string | null;
+}): Promise<MaintenanceModeRecord> {
+  const enabled = Boolean(patch.enabled);
+  const record: MaintenanceModeRecord = {
+    enabled,
+    started_at: enabled ? new Date().toISOString() : null,
+    started_by: patch.started_by ? String(patch.started_by) : null,
+    reason: patch.reason ? String(patch.reason).trim().slice(0, 400) : null,
+  };
+  await withRedis(async (redis) => {
+    await redis.set(MAINTENANCE_MODE_KEY, JSON.stringify(record));
+    const settingsPayload: AppSettingsRecord = {
+      maintenance: enabled,
+      updatedAt: Date.now(),
+      ...(record.started_by ? { updatedBy: record.started_by } : {}),
+    };
+    await redis.set(APP_SETTINGS_KEY, JSON.stringify(settingsPayload));
+  });
+  return record;
+}
+
 export interface AppSettingsRecord {
   maintenance: boolean;
   updatedAt: number;
@@ -3151,6 +3212,13 @@ export async function saveAppSettingsToDb(
   };
   await withRedis(async (redis) => {
     await redis.set(APP_SETTINGS_KEY, JSON.stringify(next));
+    const maint: MaintenanceModeRecord = {
+      enabled: next.maintenance,
+      started_at: next.maintenance ? new Date(next.updatedAt).toISOString() : null,
+      started_by: next.updatedBy || null,
+      reason: null,
+    };
+    await redis.set(MAINTENANCE_MODE_KEY, JSON.stringify(maint));
   });
   return next;
 }
@@ -3270,7 +3338,18 @@ export interface SearchedCityEstimateRecord {
   cached?: boolean;
 }
 
+const BENCHMARKS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+let cachedLiveCityBenchmarks: { expiresAt: number; data: CityBenchmarkRecord[] } | null = null;
+
+export function invalidateLiveCityBenchmarksCache(): void {
+  cachedLiveCityBenchmarks = null;
+}
+
 export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord[]> {
+  if (cachedLiveCityBenchmarks && cachedLiveCityBenchmarks.expiresAt > Date.now()) {
+    return cachedLiveCityBenchmarks.data.map((b) => ({ ...b }));
+  }
+
   let overrides: Record<string, Partial<CityBenchmarkRecord>> = {};
   try {
     overrides = await withRedis(async (redis) => {
@@ -3282,7 +3361,7 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
     overrides = {};
   }
 
-  return BENCHMARKS.map((base) => {
+  const result: CityBenchmarkRecord[] = BENCHMARKS.map((base) => {
     const ov = overrides[normalizeBenchmarkText(base.city)];
     if (!ov || typeof ov !== 'object') return { ...base };
     return {
@@ -3313,6 +3392,12 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
           : 'Live',
     };
   });
+
+  cachedLiveCityBenchmarks = {
+    expiresAt: Date.now() + BENCHMARKS_CACHE_TTL_MS,
+    data: result,
+  };
+  return result.map((b) => ({ ...b }));
 }
 
 export async function saveLiveCityBenchmarkInDb(
@@ -3356,6 +3441,7 @@ export async function saveLiveCityBenchmarkInDb(
   await withRedis(async (redis) => {
     await redis.set(LIVE_CITY_BENCHMARKS_KEY, JSON.stringify(overrides));
   });
+  invalidateLiveCityBenchmarksCache();
 
   const benchmarks = await getLiveCityBenchmarksFromDb();
   const updated = benchmarks.find((b) => normalizeBenchmarkText(b.city) === key) || {

@@ -132,6 +132,7 @@ export const CinematicSplashScreen: React.FC = () => {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mutedRef = useRef<boolean>(muted);
   const dismissedRef = useRef<boolean>(false);
+  const hasUserGestureRef = useRef<boolean>(false);
 
   const particles = useMemo(() => buildParticles(), []);
 
@@ -158,7 +159,7 @@ export const CinematicSplashScreen: React.FC = () => {
   }, []);
 
   const ensureAudioAndPlay = useCallback((type: 'shimmer' | 'whoosh') => {
-    if (mutedRef.current || reducedMotion || typeof window === 'undefined') return;
+    if (!hasUserGestureRef.current || mutedRef.current || reducedMotion || typeof window === 'undefined') return;
     try {
       const AudioCtx =
         window.AudioContext ||
@@ -180,6 +181,7 @@ export const CinematicSplashScreen: React.FC = () => {
 
   const toggleMute = (e: React.MouseEvent) => {
     e.stopPropagation();
+    hasUserGestureRef.current = true;
     const next = !muted;
     setMuted(next);
     mutedRef.current = next;
@@ -188,7 +190,25 @@ export const CinematicSplashScreen: React.FC = () => {
     } catch {
       // Ignore
     }
+    if (!next) {
+      ensureAudioAndPlay('shimmer');
+    }
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const markGesture = () => {
+      hasUserGestureRef.current = true;
+    };
+    window.addEventListener('pointerdown', markGesture, { once: true, passive: true });
+    window.addEventListener('touchstart', markGesture, { once: true, passive: true });
+    window.addEventListener('keydown', markGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', markGesture);
+      window.removeEventListener('touchstart', markGesture);
+      window.removeEventListener('keydown', markGesture);
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;

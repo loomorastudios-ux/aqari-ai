@@ -469,6 +469,7 @@ function AppContent() {
     typeof window !== 'undefined' && localStorage.getItem('aqari_lang') === 'ar' ? 'ar' : 'en'
   );
   const [serverMaintenance, setServerMaintenance] = useState<boolean>(false);
+  const [maintenanceReason, setMaintenanceReason] = useState<string>('');
   const [showPwaSplash, setShowPwaSplash] = useState<boolean>(
     () =>
       typeof window !== 'undefined' &&
@@ -687,21 +688,32 @@ function AppContent() {
   }, [showPwaSplash]);
 
   useEffect(() => {
-    const fetchServerConfig = async () => {
+    const fetchMaintenanceStatus = async () => {
       try {
-        const res = await fetch(`/api/app?action=appconfig&t=${Date.now()}`, { cache: 'no-store' });
+        const res = await fetch(`/api/app?action=getMaintenanceStatus&t=${Date.now()}`, {
+          cache: 'no-store',
+        });
         if (res.ok) {
           const data = await res.json();
-          if (typeof data?.maintenance === 'boolean') {
+          if (typeof data?.enabled === 'boolean') {
+            setServerMaintenance(data.enabled);
+            setMaintenanceReason(String(data.reason || ''));
+          } else if (typeof data?.maintenance === 'boolean') {
             setServerMaintenance(data.maintenance);
           }
         }
       } catch {}
     };
-    void fetchServerConfig();
-    const onMaint = () => void fetchServerConfig();
+    void fetchMaintenanceStatus();
+    const interval = window.setInterval(() => {
+      void fetchMaintenanceStatus();
+    }, 30_000);
+    const onMaint = () => void fetchMaintenanceStatus();
     window.addEventListener('aqari:maintenance-updated', onMaint);
-    return () => window.removeEventListener('aqari:maintenance-updated', onMaint);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('aqari:maintenance-updated', onMaint);
+    };
   }, []);
 
   const handleCurrencyChange = (_newCurrency: CurrencyCode) => {
@@ -2096,18 +2108,48 @@ function AppContent() {
       </div>
     ) : null;
 
-  // Maintenance Screen (Admin route remains accessible to unlock/toggle maintenance)
-  if ((config.maintenance || serverMaintenance) && route !== 'admin' && !isOwnerAdminEmail(user?.email)) {
+  // Maintenance Screen (Admin bypasses with top banner; clients auto-return within 30s when disabled)
+  const isMaintenanceActive = Boolean(config.maintenance || serverMaintenance);
+  const isAdminBypass = isMaintenanceActive && isOwnerAdminEmail(user?.email);
+
+  if (isMaintenanceActive && route !== 'admin' && !isOwnerAdminEmail(user?.email)) {
     return (
       <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 text-center relative overflow-hidden select-none">
         {renderPwaSplash()}
         <AmbientBackground />
-        <div className="z-10 max-w-lg glass-panel p-10 border border-rose-500/30">
-          <AlertOctagon className="w-16 h-16 text-rose-500 mx-auto mb-4 animate-pulse" />
-          <h1 className="text-3xl font-bold tracking-tight text-white">TERMINAL UNDER MAINTENANCE</h1>
-          <p className="text-sm text-zinc-400 mt-2 font-mono leading-relaxed">
-            Global market feeds and institutional real estate indices are undergoing scheduled maintenance. Access will resume momentarily.
+        <div className="z-10 max-w-xl w-full p-10 rounded-3xl bg-zinc-950/90 border border-[#D4AF37]/40 shadow-[0_0_80px_rgba(212,175,55,0.18)] space-y-6">
+          <div className="flex justify-center">
+            <img
+              src="/logo-main.png"
+              alt="AQARI"
+              className="w-28 h-28 object-contain drop-shadow-[0_0_24px_rgba(212,175,55,0.45)]"
+            />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F3E5AB]">
+              AQARI تحت الصيانة
+            </h1>
+            <h2 className="text-lg sm:text-xl font-mono font-semibold text-[#D4AF37] uppercase tracking-wider">
+              AQARI Under Maintenance
+            </h2>
+          </div>
+          <p className="text-sm text-zinc-300 leading-relaxed">
+            {maintenanceReason ||
+              'نقوم حالياً بإجراء تحديثات مهمة لتحسين سرعة ودقة المنصة. ستعود الخدمة تلقائياً خلال لحظات بدون الحاجة لتحديث الصفحة.'}
           </p>
+          <p className="text-xs text-zinc-400 font-mono leading-relaxed">
+            We are performing scheduled upgrades to improve platform speed and reliability. Access will resume automatically once complete.
+          </p>
+          <div className="pt-2">
+            <a
+              href="https://wa.me/96878900731"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#D4AF37] hover:bg-[#F3E5AB] text-black font-bold text-xs font-mono uppercase tracking-wider transition"
+            >
+              <span>WhatsApp Contact • +968 78900731</span>
+            </a>
+          </div>
         </div>
       </div>
     );
@@ -2650,6 +2692,11 @@ function AppContent() {
 
   return (
     <>
+      {isAdminBypass && (
+        <div className="fixed top-0 inset-x-0 z-[190] bg-[#D4AF37] text-black text-xs font-mono font-bold text-center py-1.5 px-4 shadow-md">
+          Maintenance ON - Admin bypass
+        </div>
+      )}
       <CinematicSplashScreen />
       {renderPwaSplash()}
 

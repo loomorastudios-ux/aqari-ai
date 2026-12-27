@@ -15,7 +15,6 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import {
-  ResponsiveContainer,
   BarChart,
   Bar,
   XAxis,
@@ -23,6 +22,7 @@ import {
   Tooltip as RechartsTooltip,
   Cell,
 } from 'recharts';
+import { SafeChartContainer } from './charts/SafeChartContainer';
 
 export interface AnalysisSnapshot {
   propertyName: string;
@@ -554,8 +554,8 @@ export const AnalysisPowerSuite: React.FC<AnalysisPowerSuiteProps> = ({
             </motion.div>
           </AnimatePresence>
 
-          <div className="h-[140px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+          <div className="w-full">
+            <SafeChartContainer minWidth={200} minHeight={240} height={240} className="w-full">
               <BarChart data={riskVsProfitData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
                 <XAxis dataKey="name" tick={{ fill: '#a1a1aa', fontSize: 10 }} axisLine={false} tickLine={false} />
                 <YAxis tick={{ fill: '#71717a', fontSize: 10 }} axisLine={false} tickLine={false} />
@@ -568,7 +568,7 @@ export const AnalysisPowerSuite: React.FC<AnalysisPowerSuiteProps> = ({
                   ))}
                 </Bar>
               </BarChart>
-            </ResponsiveContainer>
+            </SafeChartContainer>
           </div>
         </div>
       </div>

@@ -1,5 +1,5 @@
 // Minimal robust Service Worker for caching static app shell (never intercepts /api/ or cross-origin)
-const CACHE_NAME = 'aqari-cache-v3';
+const CACHE_NAME = 'aqari-cache-v4';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -107,7 +107,7 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(async () => {
           const fallback = await caches.match(event.request);
-          return fallback || new Response('', { status: 204 });
+          return fallback || new Response(null, { status: 204 });
         });
     })
   );

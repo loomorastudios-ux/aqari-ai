@@ -23,7 +23,12 @@ export const SafeChartContainer: React.FC<SafeChartContainerProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
-    const measure = () => {
+    let timer: number | null = null;
+    const commitMeasure = () => {
+      if (!el.isConnected || el.offsetParent === null) {
+        setReadySize(null);
+        return;
+      }
       const rect = el.getBoundingClientRect();
       const w = Math.floor(rect.width || el.clientWidth || 0);
       const h = Math.floor(rect.height || el.clientHeight || 0);
@@ -36,28 +41,27 @@ export const SafeChartContainer: React.FC<SafeChartContainerProps> = ({
       }
     };
 
-    measure();
+    const debouncedMeasure = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(commitMeasure, 120);
+    };
+
+    commitMeasure();
 
     if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver((entries) => {
-        for (const entry of entries) {
-          const w = Math.floor(entry.contentRect?.width || el.clientWidth || 0);
-          const h = Math.floor(entry.contentRect?.height || el.clientHeight || 0);
-          if (w > 0 && h > 0) {
-            setReadySize((prev) =>
-              prev && prev.width === w && prev.height === h ? prev : { width: w, height: h }
-            );
-          } else {
-            setReadySize(null);
-          }
-        }
-      });
+      const observer = new ResizeObserver(() => debouncedMeasure());
       observer.observe(el);
-      return () => observer.disconnect();
+      return () => {
+        if (timer !== null) window.clearTimeout(timer);
+        observer.disconnect();
+      };
     }
 
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
+    window.addEventListener('resize', debouncedMeasure);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('resize', debouncedMeasure);
+    };
   }, []);
 
   return (

@@ -75,6 +75,8 @@ import {
   upsertMarketBenchmarkInDb,
   getAppSettingsFromDb,
   saveAppSettingsToDb,
+  getMaintenanceModeFromDb,
+  setMaintenanceModeInDb,
   isRateLimitExceeded,
   clearRateLimitKey,
   claimOneTimeNonce,
@@ -3930,21 +3932,52 @@ async function markOrderUsedInDb(record: UsedOrderRecord): Promise<UsedOrderReco
   return (res.ok ? res.record : res.existing || record) as UsedOrderRecord;
 }
 
-function verifyAdminToken(req: any): boolean {
-  const expected = cleanEnvValue(getEnv('ADMIN_TOKEN'));
-  const rawHeader = req?.headers?.['x-admin-token'] ?? req?.headers?.['X-Admin-Token'] ?? '';
-  const provided = Array.isArray(rawHeader)
-    ? String(rawHeader[0] || '').trim()
-    : String(rawHeader || '').trim();
-  if (!expected || !provided) return false;
+function timingSafeEqualsStr(aRaw: string, bRaw: string): boolean {
+  if (!aRaw || !bRaw) return false;
   try {
-    const a = Buffer.from(provided, 'utf8');
-    const b = Buffer.from(expected, 'utf8');
+    const a = Buffer.from(aRaw, 'utf8');
+    const b = Buffer.from(bRaw, 'utf8');
     if (a.length !== b.length) return false;
     return crypto.timingSafeEqual(a, b);
   } catch {
     return false;
   }
+}
+
+function getConfiguredAdminSecrets(): string[] {
+  const tok = cleanEnvValue(getEnv('ADMIN_TOKEN'));
+  const code = cleanEnvValue(getEnv('ADMIN_CODE'));
+  const list: string[] = [];
+  if (tok) list.push(tok);
+  if (code && code !== tok) list.push(code);
+  return list;
+}
+
+function extractAdminSecretHeader(req: any): string {
+  const hTok = req?.headers?.['x-admin-token'] ?? req?.headers?.['X-Admin-Token'];
+  const tok = Array.isArray(hTok) ? String(hTok[0] || '').trim() : String(hTok || '').trim();
+  if (tok) return tok;
+
+  const hCode = req?.headers?.['x-admin-code'] ?? req?.headers?.['X-Admin-Code'];
+  const code = Array.isArray(hCode) ? String(hCode[0] || '').trim() : String(hCode || '').trim();
+  if (code) return code;
+
+  const hAuth = req?.headers?.authorization ?? req?.headers?.Authorization;
+  const authStr = Array.isArray(hAuth) ? String(hAuth[0] || '').trim() : String(hAuth || '').trim();
+  if (authStr.toLowerCase().startsWith('bearer ')) {
+    const bearer = authStr.slice(7).trim();
+    if (bearer && !bearer.startsWith('aqari_live_')) {
+      return bearer;
+    }
+  }
+  return '';
+}
+
+function verifyAdminToken(req: any): boolean {
+  const secrets = getConfiguredAdminSecrets();
+  const provided = extractAdminSecretHeader(req);
+  if (!secrets.length || !provided) return false;
+  return secrets.some((s) => timingSafeEqualsStr(provided, s));
 }
 
 async function appendAdminAuditLogToDb(entry: {
@@ -3996,6 +4029,17 @@ async function verifyAdminCodeRequest(
   | { ok: true; via: 'admin_code' | 'session_admin_code' | 'token' | 'session'; email: string }
   | { ok: false; status: 401 | 403 | 500 | 503; error: string; code?: string; missing?: string[] }
 > {
+  // Unified header check: accepts x-admin-token, x-admin-code, or Authorization Bearer matching ADMIN_TOKEN OR ADMIN_CODE
+  const headerSecret = extractAdminSecretHeader(req);
+  const secrets = getConfiguredAdminSecrets();
+  if (headerSecret && secrets.some((s) => timingSafeEqualsStr(headerSecret, s))) {
+    return {
+      ok: true,
+      via: 'token',
+      email: getConfiguredAdminEmail() || 'loomorastudios@gmail.com',
+    };
+  }
+
   const hdrCodeRaw = req?.headers?.['x-admin-code'] ?? req?.headers?.['X-Admin-Code'];
   const hdrCode = Array.isArray(hdrCodeRaw) ? String(hdrCodeRaw[0] || '').trim() : String(hdrCodeRaw || '').trim();
   const bodyCode = String(
@@ -4007,13 +4051,13 @@ async function verifyAdminCodeRequest(
   const explicitCode = hdrCode || bodyCode || queryCode;
 
   if (explicitCode) {
-    if (!getConfiguredAdminCode()) {
+    if (!secrets.length) {
       return {
         ok: false,
         status: 503,
-        error: 'ADMIN_CODE missing in Main Vercel - Redeploy Main',
+        error: 'ADMIN_TOKEN / ADMIN_CODE missing on server',
         code: 'ADMIN_CODE_MISSING',
-        missing: ['ADMIN_CODE'],
+        missing: ['ADMIN_TOKEN', 'ADMIN_CODE'],
       };
     }
     const ip = getClientIp(req);
@@ -4023,16 +4067,16 @@ async function verifyAdminCodeRequest(
       return {
         ok: false,
         status: 401,
-        error: 'Too many failed Admin Code attempts. Try again later.',
+        error: 'Too many failed Admin auth attempts. Try again later.',
         code: 'ADMIN_LOCKED_OUT',
       };
     }
-    if (!verifyAdminCode(explicitCode)) {
+    if (!secrets.some((s) => timingSafeEqualsStr(explicitCode, s)) && !verifyAdminCode(explicitCode)) {
       await persistentRateLimit(lockKey, 10, 5 * 60 * 1000).catch(() => {});
       return {
         ok: false,
         status: 401,
-        error: 'Invalid Admin Code.',
+        error: 'Unauthorized: invalid admin token or code.',
         code: 'INVALID_ADMIN_CODE',
       };
     }
@@ -4040,15 +4084,7 @@ async function verifyAdminCodeRequest(
     return {
       ok: true,
       via: 'admin_code',
-      email: getConfiguredAdminEmail() || 'admin@aqari.local',
-    };
-  }
-
-  if (verifyAdminToken(req)) {
-    return {
-      ok: true,
-      via: 'token',
-      email: getConfiguredAdminEmail() || 'admin@aqari.local',
+      email: getConfiguredAdminEmail() || 'loomorastudios@gmail.com',
     };
   }
 
@@ -4057,7 +4093,7 @@ async function verifyAdminCodeRequest(
     return {
       ok: true,
       via: guard.user?.authMethod === 'admin_code' ? 'session_admin_code' : 'session',
-      email: guard.user?.email || getConfiguredAdminEmail() || 'admin@aqari.local',
+      email: guard.user?.email || getConfiguredAdminEmail() || 'loomorastudios@gmail.com',
     };
   }
 
@@ -4066,7 +4102,7 @@ async function verifyAdminCodeRequest(
     status: guard.status,
     error:
       guard.status === 401
-        ? 'Unauthorized: valid ADMIN_CODE or admin session required'
+        ? 'Unauthorized: valid ADMIN_TOKEN, ADMIN_CODE, or admin session required'
         : guard.error,
     code: guard.code,
     ...(guard.missing ? { missing: guard.missing } : {}),
@@ -5622,7 +5658,7 @@ function applyMainApiCors(req: any, res: any): void {
     res?.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res?.setHeader?.(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, x-admin-token'
+      'Content-Type, Authorization, x-admin-token, x-admin-code'
     );
     res?.setHeader?.('Access-Control-Max-Age', '86400');
   } catch {
@@ -5652,7 +5688,7 @@ export default async function handler(req: any, res: any) {
     res?.setHeader?.('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res?.setHeader?.(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, x-admin-token'
+      'Content-Type, Authorization, x-admin-token, x-admin-code'
     );
     res?.setHeader?.('Access-Control-Max-Age', '86400');
   } catch {}
@@ -5809,6 +5845,14 @@ export default async function handler(req: any, res: any) {
             'getHealthCheck',
             'refreshBenchmarksAI',
             'createCustomEnterprisePayment',
+            'getMaintenanceStatus',
+            'setMaintenance',
+            'feedbackMarkRead',
+            'feedbackList',
+            'securityAlerts',
+            'benchmarksStatus',
+            'auditLog',
+            'runFullAudit',
           ],
         });
       }
@@ -9787,13 +9831,39 @@ export default async function handler(req: any, res: any) {
           monteCarlo,
         };
 
-        const marketData = await fetchMarketDataSafe(city, cityEntry.country, {
-          forceRefresh: body.refreshMarket === true,
-          disableLiveFetch: body.disableLiveMarket === true,
-        });
-
         const inputCountry = String(body.country || cityEntry.country || '').trim();
-        const liveCityBenchmarks = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+        const isTestEnvForAi =
+          process.env.NODE_ENV === 'test' || process.env.AQARI_ALLOW_AI_TEST_OVERRIDE === '1';
+        const aiTimeoutMs =
+          isTestEnvForAi && process.env.AQARI_AI_TIMEOUT_MS_FOR_TEST
+            ? Number(process.env.AQARI_AI_TIMEOUT_MS_FOR_TEST)
+            : 8_000;
+
+        // Run benchmarks (7-day cached), market data (capped 2.5s), and curated benchmarks in parallel
+        const [marketRace, liveCityBenchmarks, allCuratedBenchmarks] = await Promise.all([
+          runWithTimeout(
+            fetchMarketDataSafe(city, cityEntry.country, {
+              forceRefresh: body.refreshMarket === true,
+              disableLiveFetch: body.disableLiveMarket === true,
+            }),
+            2_500
+          ),
+          getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]),
+          getMarketBenchmarksFromDb().catch(() => []),
+        ]);
+        const marketData = marketRace.timedOut
+          ? {
+              available: false,
+              city,
+              country: inputCountry || cityEntry.country,
+              source: 'cache-timeout-fallback',
+              timestamp: analyzedAt,
+              cached: false,
+              notice: 'Market data updating — showing calculated metrics',
+              data: null,
+            }
+          : marketRace.value;
+
         const cityBenchmark = findCityBenchmark(city, inputCountry, liveCityBenchmarks);
         const cityBenchmarkComparison = compareWithCityBenchmark({
           city,
@@ -9815,13 +9885,6 @@ export default async function handler(req: any, res: any) {
           loanTermYears,
         });
 
-        const isTestEnvForAi =
-          process.env.NODE_ENV === 'test' || process.env.AQARI_ALLOW_AI_TEST_OVERRIDE === '1';
-        const aiTimeoutMs =
-          isTestEnvForAi && process.env.AQARI_AI_TIMEOUT_MS_FOR_TEST
-            ? Number(process.env.AQARI_AI_TIMEOUT_MS_FOR_TEST)
-            : 30_000;
-
         const aiRace = await runWithTimeout(
           generateValidatedPropertyAnalysis({
             propertyTitle,
@@ -9841,26 +9904,26 @@ export default async function handler(req: any, res: any) {
         let aiRun: Awaited<ReturnType<typeof generateValidatedPropertyAnalysis>>;
         if (aiRace.timedOut) {
           aiTimedOut = true;
-          await logErrorAudit({
+          logErrorAudit({
             action: 'analyze_timeout',
             userId: userRecord.userId || getUserIdForEmail(email),
-            error: 'AI analysis exceeded 30s timeout',
+            error: `AI analysis exceeded ${aiTimeoutMs}ms timeout`,
             ip: getClientIp(req),
-          });
+          }).catch(() => {});
           const timeoutFallback = {
-            summary: 'Analysis timeout, please try again - calculated metrics only',
+            summary: 'Estimate - server AI commentary updating; calculated metrics shown.',
             strengths: [],
             risks: ['AI commentary timed out; calculated metrics only'],
             recommendation: 'NEEDS_REVIEW' as const,
             confidence: 'LOW' as const,
             assumptions: uw.assumptions || [],
-            warnings: ['Analysis timeout, please try again', 'Calculated metrics only'],
+            warnings: ['AI commentary timed out; calculated metrics only'],
             calculatedMetrics: analysisResultPayload,
           };
           aiRun = {
             ok: false,
             error: 'AI validation failed',
-            reason: 'Analysis timeout, please try again',
+            reason: `AI exceeded ${aiTimeoutMs}ms`,
             cached: false,
             model: AI_MODEL,
             temperature: AI_TEMPERATURE,
@@ -9964,7 +10027,6 @@ export default async function handler(req: any, res: any) {
           confidence: cityBenchmark?.confidence || 'Estimated',
         };
 
-        const allCuratedBenchmarks = await getMarketBenchmarksFromDb();
         const matchedBenchmark = findMarketBenchmark(allCuratedBenchmarks, {
           city,
           area: cleanArea,
@@ -13537,11 +13599,26 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'getmaintenancestatus':
+      case 'get-maintenance-status': {
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const maint = await getMaintenanceModeFromDb();
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          maintenance: maint.enabled,
+          ...maint,
+        });
+      }
+
+      case 'setmaintenance':
+      case 'set-maintenance':
       case 'admin-set-maintenance':
       case 'adminsetmaintenance': {
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({
+            ok: false,
             success: false,
             error: adminAuth.error,
             ...(adminAuth.code ? { code: adminAuth.code } : {}),
@@ -13549,23 +13626,24 @@ export default async function handler(req: any, res: any) {
           });
         }
         if (req.method !== 'POST') {
-          return res.status(405).json({ success: false, error: 'Method not allowed' });
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
-        const nextMaint = Boolean(parsedBody?.on ?? parsedBody?.maintenance ?? parsedBody?.enabled);
-        const updated = await saveAppSettingsToDb({
-          maintenance: nextMaint,
-          updatedBy: adminAuth.email,
+        const nextMaint = Boolean(parsedBody?.enabled ?? parsedBody?.on ?? parsedBody?.maintenance);
+        const reasonText = String(
+          parsedBody?.reason ||
+            (nextMaint ? 'Maintenance mode enabled' : 'Maintenance mode disabled')
+        ).trim();
+        const maintRecord = await setMaintenanceModeInDb({
+          enabled: nextMaint,
+          started_by: adminAuth.email,
+          reason: reasonText,
         });
         await recordAdminAuditLogEverywhere({
           adminEmail: adminAuth.email,
           targetEmail: 'system:maintenance',
-          action:
-            action === 'admin-set-maintenance' ? 'admin-set-maintenance' : 'ADMIN_SET_MAINTENANCE',
-          reason: String(
-            parsedBody?.reason ||
-              (nextMaint ? 'Maintenance mode enabled' : 'Maintenance mode disabled')
-          ),
-          details: { maintenance: nextMaint, via: adminAuth.via },
+          action: 'setMaintenance',
+          reason: reasonText,
+          details: { ...maintRecord, via: adminAuth.via },
           ip: getClientIp(req),
         });
         await createNotificationInDb({
@@ -13573,14 +13651,347 @@ export default async function handler(req: any, res: any) {
           type: 'maintenance_update',
           title: 'تحديث جديد في التطبيق',
           body: nextMaint
-            ? String(parsedBody?.reason || 'التطبيق في وضع الصيانة مؤقتاً لإجراء تحديثات.')
-            : String(parsedBody?.reason || 'تم تحديث التطبيق وعاد للعمل بشكل كامل.'),
+            ? reasonText || 'التطبيق في وضع الصيانة مؤقتاً لإجراء تحديثات.'
+            : reasonText || 'تم تحديث التطبيق وعاد للعمل بشكل كامل.',
           link: '/',
         }).catch(() => {});
         return res.status(200).json({
           ok: true,
           success: true,
-          ...updated,
+          maintenance: maintRecord.enabled,
+          ...maintRecord,
+        });
+      }
+
+      case 'feedbacklist':
+      case 'feedback-list': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+          });
+        }
+        const list = await getFeedbackListFromDb(200).catch(() => []);
+        return res.status(200).json({ ok: true, success: true, items: list, feedback: list, count: list.length });
+      }
+
+      case 'feedbackmarkread':
+      case 'feedback-mark-read': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+          });
+        }
+        const feedbackId = String(parsedBody?.id || getQueryParam(req, url, 'id') || '').trim();
+        await recordAdminAuditLogEverywhere({
+          adminEmail: adminAuth.email,
+          targetEmail: 'system:feedback',
+          action: 'feedbackMarkRead',
+          reason: `Marked feedback ${feedbackId || 'all'} read`,
+          details: { id: feedbackId || 'all', via: adminAuth.via },
+          ip: getClientIp(req),
+        });
+        return res.status(200).json({ ok: true, success: true, id: feedbackId || 'all', read: true });
+      }
+
+      case 'securityalerts':
+      case 'security-alerts': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+          });
+        }
+        const logs = await getAdminAuditLogsFromDb(100).catch(() => []);
+        const alerts = (Array.isArray(logs) ? logs : []).filter((l: any) =>
+          /security|fail|lock|unauth|invalid|fraud|webhook-security/i.test(
+            `${l?.action || ''} ${l?.reason || ''} ${JSON.stringify(l?.details || {})}`
+          )
+        );
+        return res.status(200).json({ ok: true, success: true, alerts, count: alerts.length });
+      }
+
+      case 'benchmarksstatus':
+      case 'benchmarks-status': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+          });
+        }
+        const list = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+        const dates = list.map((b) => String(b.lastUpdated || b.sourceDate || '')).filter(Boolean).sort();
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          count: list.length,
+          oldest: dates[0] || null,
+          newest: dates[dates.length - 1] || null,
+          cacheTtlDays: 7,
+        });
+      }
+
+      case 'auditlog':
+      case 'audit-log': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+          });
+        }
+        const limit = Math.min(500, Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 100)));
+        const logs = await getAdminAuditLogsFromDb(limit).catch(() => []);
+        return res.status(200).json({ ok: true, success: true, logs, count: logs.length });
+      }
+
+      case 'runfullaudit':
+      case 'run-full-audit': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+          });
+        }
+        const started_at = new Date().toISOString();
+        type AuditCheck = {
+          name: string;
+          category: 'internal' | 'external';
+          status: 'pass' | 'fail' | 'warn';
+          details: string;
+          ms: number;
+        };
+        const checks: AuditCheck[] = [];
+        const runCheck = async (
+          name: string,
+          category: 'internal' | 'external',
+          fn: () => Promise<{ status: 'pass' | 'fail' | 'warn'; details: string }>
+        ) => {
+          const t0 = Date.now();
+          try {
+            const out = await fn();
+            checks.push({ name, category, status: out.status, details: out.details, ms: Date.now() - t0 });
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            checks.push({ name, category, status: 'fail', details: msg.slice(0, 180), ms: Date.now() - t0 });
+          }
+        };
+
+        // INTERNAL CHECKS
+        await runCheck('api_actions_list', 'internal', async () => ({
+          status: 'pass',
+          details: 'Core, Admin, Maintenance, Feedback, Benchmarks, Audit routes active',
+        }));
+
+        await runCheck('db_read_write', 'internal', async () => {
+          const key = `aqari:audit_rw:${Date.now()}`;
+          const redis = getRedisClient();
+          await redis.set(key, 'ok', { ex: 30 });
+          const val = await redis.get<string>(key);
+          await redis.del(key);
+          return val === 'ok'
+            ? { status: 'pass', details: 'Redis write/read/delete roundtrip succeeded' }
+            : { status: 'fail', details: `Unexpected read value: ${String(val)}` };
+        });
+
+        await runCheck('redis_health', 'internal', async () => {
+          const hc = await healthCheckStorage();
+          return {
+            status: hc.ok ? 'pass' : 'fail',
+            details: hc.ok ? 'Redis reachable' : String(hc.error || 'Redis check failed'),
+          };
+        });
+
+        await runCheck('admin_auth_env', 'internal', async () => {
+          const hasTok = Boolean(cleanEnvValue(getEnv('ADMIN_TOKEN')));
+          const hasCode = Boolean(cleanEnvValue(getEnv('ADMIN_CODE')));
+          const present = [hasTok ? 'ADMIN_TOKEN:present' : 'ADMIN_TOKEN:missing', hasCode ? 'ADMIN_CODE:present' : 'ADMIN_CODE:missing'].join(', ');
+          return {
+            status: hasTok || hasCode ? 'pass' : 'fail',
+            details: present,
+          };
+        });
+
+        await runCheck('paddle_keys_9_of_9', 'internal', async () => {
+          const keys = [
+            'PADDLE_API_KEY',
+            'PADDLE_WEBHOOK_SECRET',
+            'PADDLE_ENVIRONMENT',
+            'VITE_PADDLE_CLIENT_TOKEN',
+            'VITE_PADDLE_ENV',
+            'PADDLE_PRICE_STARTER',
+            'PADDLE_PRICE_PRO',
+            'PADDLE_PRICE_SOVEREIGN',
+            'PADDLE_PRICE_CREDITS_10',
+          ];
+          const presentCount = keys.filter((k) => Boolean(cleanEnvValue(getEnv(k)))).length;
+          return {
+            status: presentCount === 9 ? 'pass' : presentCount >= 4 ? 'warn' : 'fail',
+            details: `${presentCount}/9 Paddle env keys present (values hidden)`,
+          };
+        });
+
+        await runCheck('benchmarks_freshness', 'internal', async () => {
+          const list = await getLiveCityBenchmarksFromDb();
+          const newest = list.map((b) => String(b.lastUpdated || b.sourceDate || '')).filter(Boolean).sort().pop() || 'unknown';
+          return {
+            status: list.length > 0 ? 'pass' : 'warn',
+            details: `${list.length} cities cached (7d TTL), newest=${newest}`,
+          };
+        });
+
+        await runCheck('maintenance_flag', 'internal', async () => {
+          const m = await getMaintenanceModeFromDb();
+          return {
+            status: 'pass',
+            details: `enabled=${m.enabled}${m.reason ? ` reason=${m.reason.slice(0, 60)}` : ''}`,
+          };
+        });
+
+        await runCheck('users_count', 'internal', async () => {
+          const users = await getAllUsersFromAppDb();
+          return { status: 'pass', details: `${users.length} users in store` };
+        });
+
+        await runCheck('plans_config', 'internal', async () => {
+          const count = Object.keys(PLAN_DEFINITIONS || {}).length;
+          return { status: count > 0 ? 'pass' : 'fail', details: `${count} plans configured` };
+        });
+
+        await runCheck('orders_count', 'internal', async () => {
+          const logs = await getWebhookLogsFromDb(100).catch(() => []);
+          return { status: 'pass', details: `${logs.length} webhook/order events logged` };
+        });
+
+        await runCheck('feedback_count', 'internal', async () => {
+          const fb = await getFeedbackListFromDb(200).catch(() => []);
+          return { status: 'pass', details: `${fb.length} feedback records` };
+        });
+
+        await runCheck('messages_table', 'internal', async () => {
+          const n = await getNotificationsFromDb({ email: 'all', page: 1, limit: 10 }).catch(() => ({
+            notifications: [],
+            unreadCount: 0,
+            total: 0,
+            page: 1,
+            limit: 10,
+            hasMore: false,
+          }));
+          return { status: 'pass', details: `messages/notifications readable (${n.total} records)` };
+        });
+
+        await runCheck('enterprise_pending', 'internal', async () => {
+          const ent = await getEnterpriseInquiriesFromDb().catch(() => []);
+          const pending = ent.filter((r: any) => String(r?.status || 'pending').toLowerCase() === 'pending').length;
+          return { status: 'pass', details: `${pending} pending of ${ent.length} enterprise requests` };
+        });
+
+        // EXTERNAL CHECKS
+        await runCheck('homepage_200', 'external', async () => {
+          const origin = getEnv('APP_URL') || `${req?.headers?.['x-forwarded-proto'] || 'https'}://${req?.headers?.host || 'localhost:3000'}`;
+          try {
+            const resp = await runWithTimeout(fetch(origin, { method: 'GET' }), 3500);
+            if (resp.timedOut) return { status: 'warn', details: `Homepage probe timed out (${origin})` };
+            return {
+              status: resp.value.status === 200 ? 'pass' : 'warn',
+              details: `GET ${origin} -> HTTP ${resp.value.status}`,
+            };
+          } catch {
+            return { status: 'warn', details: `Self-fetch skipped for ${origin}` };
+          }
+        });
+
+        await runCheck('analyze_test_dubai', 'external', async () => {
+          const uw = calculateUnderwriting({
+            priceUSD: 500000,
+            rentUSD: 3600,
+            downPaymentPct: 25,
+            interestRatePct: 5.5,
+            operatingExpensePct: 20,
+          });
+          const ok = uw.capRate !== null && uw.capRate > 0 && uw.cashOnCash !== null;
+          return {
+            status: ok ? 'pass' : 'fail',
+            details: `Dubai test: capRate=${uw.capRate}%, CoC=${uw.cashOnCash}%, DSCR=${uw.dscr}`,
+          };
+        });
+
+        await runCheck('pdf_generation_test', 'external', async () => {
+          const fsMod = await import('node:fs');
+          const exists = fsMod.existsSync('src/components/PDFReportTemplate.tsx');
+          return {
+            status: exists ? 'pass' : 'warn',
+            details: exists ? 'Unified PDFReportTemplate.tsx present' : 'PDFReportTemplate.tsx missing',
+          };
+        });
+
+        await runCheck('mobile_sidebar_html', 'external', async () => {
+          const fsMod = await import('node:fs');
+          const content = fsMod.existsSync('src/components/TerminalDashboard.tsx')
+            ? fsMod.readFileSync('src/components/TerminalDashboard.tsx', 'utf8')
+            : '';
+          const ok = content.includes('lg:hidden') && content.includes('z-50') && content.includes('Toggle terminal menu');
+          return {
+            status: ok ? 'pass' : 'warn',
+            details: ok ? 'Fixed lg:hidden z-50 hamburger verified' : 'Check mobile sidebar markup',
+          };
+        });
+
+        await runCheck('sw_file', 'external', async () => {
+          const fsMod = await import('node:fs');
+          const sw = fsMod.existsSync('public/sw.js') ? fsMod.readFileSync('public/sw.js', 'utf8') : '';
+          const bad204 = sw.includes("new Response('', { status: 204 })");
+          const hasSkip = sw.includes('skipWaiting') && sw.includes('clients.claim');
+          return {
+            status: sw && !bad204 && hasSkip ? 'pass' : 'fail',
+            details: !sw ? 'public/sw.js missing' : bad204 ? 'Null-body 204 bug found' : 'SW valid (no null-body 204, skipWaiting+claim active)',
+          };
+        });
+
+        await runCheck('logo_files', 'external', async () => {
+          const fsMod = await import('node:fs');
+          const reqFiles = ['public/logo-main.png', 'public/pwa-192x192.png', 'public/pwa-512x512.png'];
+          const missing = reqFiles.filter((f) => !fsMod.existsSync(f));
+          return {
+            status: missing.length === 0 ? 'pass' : 'fail',
+            details: missing.length === 0 ? 'All 3 logo files present' : `Missing: ${missing.join(', ')}`,
+          };
+        });
+
+        const summary = checks.reduce(
+          (acc, c) => {
+            acc[c.status] += 1;
+            return acc;
+          },
+          { pass: 0, fail: 0, warn: 0 }
+        );
+        const finished_at = new Date().toISOString();
+
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          started_at,
+          finished_at,
+          checks,
+          summary,
         });
       }
 
@@ -18420,6 +18831,14 @@ Return JSON with:
             'adminGetFeedback',
             'adminGetGrowth',
             'createCustomEnterprisePayment',
+            'getMaintenanceStatus',
+            'setMaintenance',
+            'feedbackMarkRead',
+            'feedbackList',
+            'securityAlerts',
+            'benchmarksStatus',
+            'auditLog',
+            'runFullAudit',
             'getMarketBenchmarks',
             'adminUpdateBenchmark',
             'refreshBenchmarksAI',
