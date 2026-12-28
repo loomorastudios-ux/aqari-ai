@@ -20,8 +20,26 @@ import {
   FileText,
   PieChart,
   Activity,
-  Globe2
+  Globe2,
+  Copy,
+  Check
 } from 'lucide-react';
+
+const DEMO_FEATURE_LIST = [
+  { key: 'dashboard', label: 'Dashboard', metric: 'Net Yield 7.8% • 5 Active Markets', summary: 'Executive KPI summary across Oman, UAE, KSA, UK & US benchmarks with live currency conversion.' },
+  { key: 'analyze', label: 'Analyze', metric: 'Cap Rate 8.4% • 5-Yr IRR 14.2%', summary: 'Full institutional underwriting model with NOI waterfall, DSCR, CoC, and exit sensitivity.' },
+  { key: 'image-pdf', label: 'Image/PDF', metric: '34 Fields Extracted (96% Confidence)', summary: 'Sample brochure OCR extraction mapping asking price, floor area, rental yield, and fee schedule.' },
+  { key: 'studio', label: 'Studio', metric: '3 Investor Variants Generated', summary: 'Bilingual EN/AR marketing brief, brochure copy, and executive tear-sheet generated from property specs.' },
+  { key: 'deal-finder', label: 'Deal Finder', metric: '5 Ranked Deals • Top Spread +2.1%', summary: 'Simulated deals benchmarked against city average cap rates and gross yield thresholds.' },
+  { key: 'market-forecast', label: 'Market Forecast', metric: '+6.4% Rent YoY • Low Inflation Risk', summary: '12-to-60 month macro projection combining rental growth, CPI, and supply pipeline metrics.' },
+  { key: 'due-diligence', label: 'Due Diligence', metric: 'Risk Score 24/100 (Low-Moderate)', summary: 'Structured legal, title, service-charge, escrow, and tenant-concentration audit checklist.' },
+  { key: 'portfolio-optimizer', label: 'Portfolio Optimizer', metric: 'Sharpe 1.48 • Max Drawdown -4.2%', summary: 'Cross-border allocation optimizer balancing GCC cash yield with UK/US currency stability.' },
+  { key: 'institutional-advisor', label: 'Institutional Advisor', metric: 'Recommendation: CORE-PLUS BUY', summary: 'Committee memo summarizing upside drivers, downside stress tests, and structuring options.' },
+  { key: 'scenario-comparator', label: 'Scenario Comparator', metric: 'Base 12.1% | Bull 16.4% | Bear 7.8%', summary: 'Side-by-side IRR/CoC comparison across leverage, interest-rate, and exit-cap assumptions.' },
+  { key: 'enterprise-workspace', label: 'Enterprise Workspace', metric: '12 Team Seats • White-Label PDF', summary: 'Multi-user organization workspace with custom quotas, branding, and shared deal pipelines.' },
+  { key: 'saved-analyses', label: 'Saved Analyses', metric: '8 Sample Dossiers Ready', summary: 'Centralized archive of saved underwriting runs with one-click PDF memorandum re-export.' },
+  { key: 'portfolio', label: 'Portfolio', metric: 'AUM $4.85M • Annual Cash Flow $312K', summary: 'Consolidated multi-asset portfolio tracker monitoring equity buildup, debt service, and yields.' },
+] as const;
 
 interface DemoAnalysisViewProps {
   slug: string;
@@ -42,6 +60,21 @@ export const DemoAnalysisView: React.FC<DemoAnalysisViewProps> = ({
 }) => {
   const demo: DemoAnalysisItem = DEMO_ANALYSES[slug] || DEMO_ANALYSES['tribeca'];
   const [activeTab, setActiveTab] = useState<'overview' | 'financials' | 'stress' | 'tax'>('overview');
+  const [activeFeature, setActiveFeature] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    const param = new URLSearchParams(window.location.search).get('feature');
+    return DEMO_FEATURE_LIST.some((f) => f.key === param) ? String(param) : 'dashboard';
+  });
+  const [copiedFeatureLink, setCopiedFeatureLink] = useState<string | null>(null);
+  const selectedFeature = DEMO_FEATURE_LIST.find((f) => f.key === activeFeature) || DEMO_FEATURE_LIST[0];
+
+  const handleCopyFeatureLink = (featureKey: string) => {
+    if (typeof window === 'undefined') return;
+    const url = `${window.location.origin}/?demo=${encodeURIComponent(slug)}&feature=${encodeURIComponent(featureKey)}`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedFeatureLink(featureKey);
+    window.setTimeout(() => setCopiedFeatureLink((prev) => (prev === featureKey ? null : prev)), 2000);
+  };
 
   const availableDemos = [
     { slug: 'tribeca', label: 'Tribeca Loft', tier: 'Free', flag: '🇺🇸' },
@@ -522,6 +555,68 @@ export const DemoAnalysisView: React.FC<DemoAnalysisViewProps> = ({
             </div>
           )}
 
+        </div>
+
+        {/* All 13 Features Interactive Demo Hub (No Login, SAMPLE Watermark + Copy Link) */}
+        <div className="glass-panel p-6 sm:p-8 rounded-[28px] border border-[#D4AF37]/35 relative overflow-hidden space-y-5">
+          <div className="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-[0.045] -rotate-12">
+            <span className="text-7xl sm:text-9xl font-black tracking-[0.25em] text-[#D4AF37]">SAMPLE</span>
+          </div>
+          <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div>
+              <div className="inline-flex items-center gap-2 text-[11px] font-mono font-bold uppercase tracking-wider text-[#D4AF37]">
+                <span className="px-2 py-0.5 rounded bg-[#D4AF37] text-black">SAMPLE</span>
+                <span>All 13 Terminal Features Demo (No Login Required)</span>
+              </div>
+              <h2 className="text-xl font-bold text-white mt-1">Explore &amp; Share Any Feature Demo Link</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopyFeatureLink(selectedFeature.key)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-black font-mono font-bold text-xs cursor-pointer shrink-0"
+            >
+              {copiedFeatureLink === selectedFeature.key ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              <span>{copiedFeatureLink === selectedFeature.key ? 'Copied Demo Link!' : `Copy ${selectedFeature.label} Link`}</span>
+            </button>
+          </div>
+
+          <div className="relative z-10 flex flex-wrap gap-2">
+            {DEMO_FEATURE_LIST.map((f) => (
+              <button
+                key={f.key}
+                type="button"
+                onClick={() => setActiveFeature(f.key)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-mono transition cursor-pointer border ${
+                  activeFeature === f.key
+                    ? 'bg-[#D4AF37] text-black border-[#D4AF37] font-bold'
+                    : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/[0.08]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative z-10 rounded-2xl bg-black/70 border border-[#D4AF37]/30 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-base font-bold text-white">{selectedFeature.label}</span>
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-black bg-amber-500/20 text-amber-300 border border-amber-500/40 uppercase">
+                  SAMPLE DATA
+                </span>
+              </div>
+              <div className="text-sm font-mono font-semibold text-[#D4AF37]">{selectedFeature.metric}</div>
+              <p className="text-xs text-zinc-300 leading-relaxed max-w-2xl">{selectedFeature.summary}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopyFeatureLink(selectedFeature.key)}
+              className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-mono text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              {copiedFeatureLink === selectedFeature.key ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedFeatureLink === selectedFeature.key ? 'Copied' : 'Copy Link'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Bottom CTA Card */}

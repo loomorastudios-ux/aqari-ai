@@ -385,6 +385,33 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   useEffect(() => {
     const email = user?.email?.trim().toLowerCase();
     if (!email) return;
+    const featureMap: Record<string, string> = {
+      dashboard: 'Dashboard',
+      analyze: 'Analyze',
+      fileanalyze: 'Image/PDF',
+      studio: 'Studio',
+      dealfinder: 'Deal Finder',
+      forecast: 'Market Forecast',
+      duediligence: 'Due Diligence',
+      optimizer: 'Portfolio Optimizer',
+      advisor: 'Institutional Advisor',
+      comparator: 'Scenario Comparator',
+      workspace: 'Enterprise Workspace',
+      saved: 'Saved Analyses',
+      portfolio: 'Portfolio',
+    };
+    const featureName = featureMap[activeTab];
+    if (!featureName) return;
+    fetch('/api/app?action=trackFeatureUsage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, feature: featureName }),
+    }).catch(() => {});
+  }, [activeTab, user?.email]);
+
+  useEffect(() => {
+    const email = user?.email?.trim().toLowerCase();
+    if (!email) return;
     let cancelled = false;
     const pollUnread = async () => {
       try {

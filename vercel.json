@@ -19,7 +19,7 @@
       "headers": [
         { "key": "Access-Control-Allow-Origin", "value": "*" },
         { "key": "Access-Control-Allow-Methods", "value": "GET, POST, OPTIONS" },
-        { "key": "Access-Control-Allow-Headers", "value": "Content-Type, Authorization, x-admin-token" },
+        { "key": "Access-Control-Allow-Headers", "value": "Content-Type, Authorization, x-admin-token, x-admin-code" },
         { "key": "Access-Control-Max-Age", "value": "86400" }
       ]
     }
@@ -50,6 +50,14 @@
     {
       "path": "/api/cron/check-expiry",
       "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/cron/daily-audit",
+      "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/cron/update-benchmarks",
+      "schedule": "0 3 * * 0"
     }
   ]
 }

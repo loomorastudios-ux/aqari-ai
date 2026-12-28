@@ -190,6 +190,19 @@ export const MessagesPanel: React.FC<MessagesPanelProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: rawId, email }),
       }).catch(() => {});
+    } else {
+      fetch('/api/app?action=messageMarkRead', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, messageId: msg.id, asAdmin: false }),
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (typeof d?.unreadCount === 'number') {
+            onUnreadChange?.(d.unreadCount);
+          }
+        })
+        .catch(() => {});
     }
     onUnreadChange?.(0);
   };
@@ -266,7 +279,25 @@ export const MessagesPanel: React.FC<MessagesPanelProps> = ({
                       : 'bg-[#131C30] text-zinc-100 border-white/10'
                   }`}
                 >
-                  <p className="break-words whitespace-pre-line">{m.text}</p>
+                  <p className="break-words whitespace-pre-line">
+                    {m.text.split(/(https?:\/\/[^\s]+)/g).map((part, idx) =>
+                      /^https?:\/\//i.test(part) ? (
+                        <a
+                          key={idx}
+                          href={part}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`underline font-bold break-all ${
+                            isMine ? 'text-black' : 'text-[#D4AF37] hover:text-[#F3E5AB]'
+                          }`}
+                        >
+                          {part}
+                        </a>
+                      ) : (
+                        <React.Fragment key={idx}>{part}</React.Fragment>
+                      )
+                    )}
+                  </p>
                   <div
                     className={`mt-1.5 flex items-center justify-between gap-3 text-[10px] font-mono ${
                       isMine ? 'text-black/70' : 'text-zinc-400'

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { CurrencyCode, RemoteConfig, User, BillingPeriod } from '../types';
 import {
   PLANS,
@@ -146,10 +147,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
 
   useEffect(() => {
     if (!showEnterpriseModal || typeof document === 'undefined') return;
-    const prev = document.body.style.overflow;
+    const prevBody = document.body.style.overflow;
+    const prevHtml = document.documentElement.style.overflow;
     document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = prev;
+      document.body.style.overflow = prevBody;
+      document.documentElement.style.overflow = prevHtml;
     };
   }, [showEnterpriseModal]);
 
@@ -709,7 +713,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
             <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold text-emerald-300">
               <Clock className="w-3.5 h-3.5 text-emerald-400" />
               <span>
-                Launch ends {launchEndDateStr} ({daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left)
+                Launch ends {launchEndDateStr}
               </span>
             </span>
           </div>
@@ -1115,27 +1119,47 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
         <span>Cited Benchmark Sources Only (No live exchange claims or legal/tax guarantees)</span>
       </div>
 
-      {/* Enterprise Contract Inquiry Modal (100% Opaque Fullscreen #0A0A0A Sheet) */}
-      {showEnterpriseModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="AQARI Enterprise Contract Desk"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0A0A0A] overflow-y-auto"
-        >
-          <div className="relative w-full max-w-lg rounded-3xl bg-zinc-950 border border-sky-500/40 p-6 sm:p-8 shadow-2xl my-auto max-h-[92vh] overflow-y-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setShowEnterpriseModal(false);
-                setEntSuccessMsg(null);
-              }}
-              aria-label="Close Enterprise Modal"
-              className="sticky top-0 ml-auto float-right p-2 rounded-full text-zinc-300 hover:text-white bg-black/70 hover:bg-white/15 border border-white/10 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <div className="flex items-center gap-2 text-xs font-mono text-sky-400 font-bold mb-1">
+      {/* Dedicated Fullscreen Enterprise / Custom Package Page (Portal — zero homepage bleed) */}
+      {showEnterpriseModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="AQARI Enterprise Contract Desk"
+            className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-[#0A0A0A] text-white overflow-y-auto overscroll-contain flex flex-col"
+          >
+            <div className="sticky top-0 z-10 w-full bg-[#0A0A0A]/95 backdrop-blur border-b border-white/10 px-4 sm:px-6 py-3 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEnterpriseModal(false);
+                  setEntSuccessMsg(null);
+                  const pricingEl = document.getElementById('pricing');
+                  if (pricingEl) pricingEl.scrollIntoView({ behavior: 'auto' });
+                }}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-mono text-zinc-200 cursor-pointer"
+              >
+                <span>&larr;</span>
+                <span>Back to Pricing</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEnterpriseModal(false);
+                  setEntSuccessMsg(null);
+                  const pricingEl = document.getElementById('pricing');
+                  if (pricingEl) pricingEl.scrollIntoView({ behavior: 'auto' });
+                }}
+                aria-label="Close Enterprise Page"
+                className="p-2 rounded-full text-zinc-300 hover:text-white bg-white/[0.06] hover:bg-white/15 border border-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 w-full flex items-start justify-center p-4 sm:p-8">
+              <div className="relative w-full max-w-2xl rounded-3xl bg-zinc-950 border border-sky-500/40 p-6 sm:p-8 shadow-2xl my-2 sm:my-6">
+                <div className="flex items-center gap-2 text-xs font-mono text-sky-400 font-bold mb-1">
               <Briefcase className="w-4 h-4" />
               <span>AQARI ENTERPRISE CONTRACT DESK</span>
             </div>
@@ -1274,9 +1298,11 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 </div>
               </div>
             </div>
+            </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </section>
   );
 };

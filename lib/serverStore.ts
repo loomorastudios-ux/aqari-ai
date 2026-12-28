@@ -355,20 +355,28 @@ export interface PendingCheckoutEntry {
 
 export interface AnalystThreadRecord {
   email: string;
+  source?: 'messages';
   clientName?: string;
   plan?: string;
-  status: 'Open' | 'Replied' | 'Closed';
+  status: 'Open' | 'Replied' | 'Closed' | 'Archived';
   unreadForAdmin: number;
   unreadForClient: number;
+  read_at?: string | null;
+  archived_at?: string | null;
   updatedAt: number;
   createdAt?: number;
   deadline?: string | null;
   messages: Array<{
     id: string;
+    source?: 'messages';
     sender: 'client' | 'admin';
     senderEmail?: string;
+    to?: string;
     text: string;
     timestamp: number | string;
+    is_read?: boolean;
+    read_at?: string | null;
+    archived_at?: string | null;
     attachedAnalysis?: any;
     attachedAnalysisId?: string;
     attachedAnalysisTitle?: string;
@@ -376,6 +384,7 @@ export interface AnalystThreadRecord {
     replyByDate?: string;
     deadline?: string | null;
     pdfSummary?: string | null;
+    paymentLink?: string | null;
   }>;
 }
 
@@ -447,6 +456,7 @@ export type FeedbackType =
 
 export interface FeedbackRecord {
   id: string;
+  source: 'feedback';
   name?: string;
   email?: string;
   timestamp: string;
@@ -456,6 +466,9 @@ export interface FeedbackRecord {
   rating: number;
   message: string;
   analysisId: string | null;
+  is_read?: boolean;
+  read_at?: string | null;
+  archived_at?: string | null;
 }
 
 // =========================================================================
@@ -2590,7 +2603,14 @@ export async function saveAnalystThreadToDb(
 ): Promise<AnalystThreadRecord> {
   const email = normalizeEmail(thread?.email);
   if (!email) return thread;
-  const clean: AnalystThreadRecord = { ...thread, email };
+  const clean: AnalystThreadRecord = {
+    ...thread,
+    email,
+    source: 'messages',
+    messages: Array.isArray(thread.messages)
+      ? thread.messages.map((m) => ({ ...m, source: 'messages' as const }))
+      : [],
+  };
   await withRedis(async (redis) => {
     const tx = redis.multi();
     tx.set(`aqari:analyst_thread:${email}`, JSON.stringify(clean));
@@ -2752,26 +2772,57 @@ export async function resolveApiKeyOwnerFromDb(rawToken: string): Promise<string
   });
 }
 
+function formatReadableAuditDetails(details: any): string {
+  if (!details) return '';
+  if (typeof details === 'string') return details === '[object Object]' ? '' : details;
+  if (typeof details !== 'object') return String(details);
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(details)) {
+    if (v === undefined || v === null || v === '') continue;
+    const valStr = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    if (valStr && valStr !== '[object Object]') {
+      parts.push(`${k}: ${valStr}`);
+    }
+  }
+  return parts.join(' | ').slice(0, 600);
+}
+
 export async function appendAdminAuditLogToDb(entry: {
   action: string;
   targetEmail?: string;
-  details?: Record<string, any>;
+  details?: Record<string, any> | string;
   reason?: string;
   adminEmail?: string;
 }): Promise<any> {
+  const detailsObj =
+    entry.details && typeof entry.details === 'object' && !Array.isArray(entry.details)
+      ? entry.details
+      : {};
+  const detailsText = formatReadableAuditDetails(entry.details);
+  const cleanReason =
+    entry.reason && entry.reason !== '[object Object]' ? String(entry.reason).trim() : '';
+  const summaryParts = [
+    entry.action,
+    entry.targetEmail ? `target=${normalizeEmail(entry.targetEmail)}` : '',
+    cleanReason,
+    !cleanReason && detailsText ? detailsText : '',
+  ].filter(Boolean);
   const log = {
     id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     timestamp: new Date().toISOString(),
     action: entry.action,
     admin: entry.adminEmail || 'admin-api',
+    adminEmail: entry.adminEmail || 'admin-api',
     targetEmail: entry.targetEmail ? normalizeEmail(entry.targetEmail) : null,
-    reason: entry.reason || '',
-    details: entry.details || {},
+    reason: cleanReason || detailsText || entry.action,
+    summary: summaryParts.join(' — ').slice(0, 700),
+    detailsText,
+    details: detailsObj,
   };
   await withRedis(async (redis) => {
     const tx = redis.multi();
     tx.lpush(ADMIN_AUDIT_LOG_LIST_KEY, JSON.stringify(log));
-    tx.ltrim(ADMIN_AUDIT_LOG_LIST_KEY, 0, 499);
+    tx.ltrim(ADMIN_AUDIT_LOG_LIST_KEY, 0, 999);
     await tx.exec();
   });
   return log;
@@ -2809,6 +2860,7 @@ export async function appendFeedbackToDb(entry: {
     .slice(0, 100);
   const record: FeedbackRecord = {
     id: `fb_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    source: 'feedback',
     name: cleanName || 'Guest',
     email,
     timestamp: nowIso,
@@ -2818,11 +2870,14 @@ export async function appendFeedbackToDb(entry: {
     rating,
     message: String(entry.message || '').slice(0, 500),
     analysisId: entry.analysisId ? String(entry.analysisId).trim().slice(0, 80) : null,
+    is_read: false,
+    read_at: null,
+    archived_at: null,
   };
   await withRedis(async (redis) => {
     const tx = redis.multi();
     tx.lpush(FEEDBACK_LIST_KEY, JSON.stringify(record));
-    tx.ltrim(FEEDBACK_LIST_KEY, 0, 199);
+    tx.ltrim(FEEDBACK_LIST_KEY, 0, 499);
     await tx.exec();
   });
   return record;
@@ -2831,13 +2886,134 @@ export async function appendFeedbackToDb(entry: {
 export async function getFeedbackListFromDb(limit = 50): Promise<FeedbackRecord[]> {
   const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
   return withRedis(async (redis) => {
-    const rawItems = await redis.lrange(FEEDBACK_LIST_KEY, 0, safeLimit - 1);
+    const rawItems = await redis.lrange(FEEDBACK_LIST_KEY, 0, 499);
     return (Array.isArray(rawItems) ? rawItems : [])
       .map((item) => safeParseJson<FeedbackRecord>(item))
-      .filter((x): x is FeedbackRecord => Boolean(x && x.id && x.message))
+      .filter(
+        (x): x is FeedbackRecord =>
+          Boolean(x && x.id && x.message && (x as any).source !== 'messages')
+      )
+      .map((x) => ({
+        ...x,
+        source: 'feedback' as const,
+        is_read: Boolean(x.is_read || x.read_at),
+        read_at: x.read_at || null,
+        archived_at: x.archived_at || null,
+      }))
       .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
       .slice(0, safeLimit);
   });
+}
+
+export async function updateFeedbackMetaInDb(
+  id: string,
+  patch: { read_at?: string | null; archived_at?: string | null; markAllRead?: boolean }
+): Promise<{ ok: boolean; updatedCount: number }> {
+  const targetId = String(id || '').trim();
+  const nowIso = new Date().toISOString();
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(FEEDBACK_LIST_KEY, 0, 499);
+    const items = (Array.isArray(rawItems) ? rawItems : [])
+      .map((item) => safeParseJson<FeedbackRecord>(item))
+      .filter((x): x is FeedbackRecord => Boolean(x && x.id));
+    let updatedCount = 0;
+    const next = items.map((item) => {
+      if (patch.markAllRead) {
+        if (!item.read_at) {
+          updatedCount += 1;
+          return { ...item, source: 'feedback' as const, is_read: true, read_at: nowIso };
+        }
+        return item;
+      }
+      if (targetId && item.id === targetId) {
+        updatedCount += 1;
+        const nextReadAt = patch.read_at !== undefined ? patch.read_at : item.read_at || null;
+        const nextArchivedAt =
+          patch.archived_at !== undefined ? patch.archived_at : item.archived_at || null;
+        return {
+          ...item,
+          source: 'feedback' as const,
+          is_read: Boolean(nextReadAt),
+          read_at: nextReadAt,
+          archived_at: nextArchivedAt,
+        };
+      }
+      return item;
+    });
+    if (updatedCount > 0) {
+      const tx = redis.multi();
+      tx.del(FEEDBACK_LIST_KEY);
+      for (let i = next.length - 1; i >= 0; i--) {
+        tx.lpush(FEEDBACK_LIST_KEY, JSON.stringify(next[i]));
+      }
+      await tx.exec();
+    }
+    return { ok: true, updatedCount };
+  });
+}
+
+export async function updateThreadMetaInDb(
+  rawEmail: string,
+  patch: { read_at?: string | null; archived_at?: string | null; markRead?: boolean; archive?: boolean }
+): Promise<AnalystThreadRecord | null> {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return null;
+  const thread = await getAnalystThreadFromDb(email);
+  const nowIso = new Date().toISOString();
+  const nextReadAt = patch.markRead ? nowIso : patch.read_at !== undefined ? patch.read_at : thread.read_at ?? null;
+  const nextArchivedAt = patch.archive
+    ? nowIso
+    : patch.archived_at !== undefined
+    ? patch.archived_at
+    : thread.archived_at ?? null;
+  const updated: AnalystThreadRecord = {
+    ...thread,
+    email,
+    source: 'messages',
+    read_at: nextReadAt,
+    archived_at: nextArchivedAt,
+    unreadForAdmin: patch.markRead ? 0 : thread.unreadForAdmin,
+    status: nextArchivedAt ? 'Archived' : thread.status === 'Archived' ? 'Open' : thread.status,
+    updatedAt: Date.now(),
+    messages: Array.isArray(thread.messages)
+      ? thread.messages.map((m) =>
+          patch.markRead && m.sender === 'client'
+            ? { ...m, source: 'messages' as const, is_read: true, read_at: m.read_at || nowIso }
+            : { ...m, source: 'messages' as const }
+        )
+      : [],
+  };
+  await saveAnalystThreadToDb(updated);
+  return updated;
+}
+
+export async function markClientThreadReadInDb(
+  rawEmail: string,
+  messageId?: string
+): Promise<AnalystThreadRecord | null> {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return null;
+  const thread = await getAnalystThreadFromDb(email);
+  const nowIso = new Date().toISOString();
+  const targetMsgId = String(messageId || '').trim();
+  const nextMessages = (Array.isArray(thread.messages) ? thread.messages : []).map((m) => {
+    if (m.sender !== 'admin') return m;
+    if (!targetMsgId || m.id === targetMsgId) {
+      return { ...m, source: 'messages' as const, is_read: true, read_at: m.read_at || nowIso };
+    }
+    return m;
+  });
+  const remainingUnread = nextMessages.filter((m) => m.sender === 'admin' && !m.is_read).length;
+  const updated: AnalystThreadRecord = {
+    ...thread,
+    email,
+    source: 'messages',
+    unreadForClient: remainingUnread,
+    messages: nextMessages,
+    updatedAt: Date.now(),
+  };
+  await saveAnalystThreadToDb(updated);
+  return updated;
 }
 
 export async function getMarketBenchmarksFromDb(): Promise<MarketBenchmarkRecord[]> {
@@ -3810,4 +3986,346 @@ export async function getPushSubscriptionsFromDb(
     return [];
   }
 }
+
+// =========================================================================
+// UNIFIED ORDERS, DISCOUNTS, BENCHMARK CHANGELOG, AUDIT REPORTS, FEATURE USAGE
+// =========================================================================
+
+const ORDERS_LEDGER_KEY = 'aqari:orders_ledger:v1';
+const DISCOUNTS_LIST_KEY = 'aqari:discounts:v1';
+const BENCHMARK_CHANGELOG_KEY = 'aqari:benchmark_changelog:v1';
+const AUDIT_REPORTS_LIST_KEY = 'aqari:audit_reports:v1';
+
+export interface UnifiedOrderRecord {
+  txn_id: string;
+  email: string;
+  name: string;
+  plan: string;
+  amount: number;
+  currency?: string;
+  pieces: number;
+  date: string;
+  source: 'Paddle Webhook' | 'Manual' | 'Custom';
+  status: string;
+  activated_by: string;
+  discount_code?: string | null;
+}
+
+export async function hasOrderTxnInDb(rawTxnId: string): Promise<boolean> {
+  const txnId = String(rawTxnId || '').trim().toLowerCase();
+  if (!txnId) return false;
+  const list = await getOrdersListFromDb(1000).catch(() => []);
+  return list.some((o) => String(o.txn_id || '').trim().toLowerCase() === txnId);
+}
+
+export async function appendOrderRecordToDb(order: UnifiedOrderRecord): Promise<{ ok: boolean; duplicate?: boolean; order?: UnifiedOrderRecord }> {
+  const txnId = String(order.txn_id || '').trim();
+  if (!txnId) return { ok: false };
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(ORDERS_LEDGER_KEY, 0, 999);
+    const parsed = (Array.isArray(rawItems) ? rawItems : [])
+      .map((x) => safeParseJson<UnifiedOrderRecord>(x))
+      .filter((x): x is UnifiedOrderRecord => Boolean(x && x.txn_id));
+    if (parsed.some((x) => x.txn_id.toLowerCase() === txnId.toLowerCase())) {
+      return { ok: false, duplicate: true };
+    }
+    const clean: UnifiedOrderRecord = {
+      txn_id: txnId,
+      email: normalizeEmail(order.email),
+      name: String(order.name || order.email.split('@')[0] || 'Client').slice(0, 120),
+      plan: String(order.plan || 'Starter'),
+      amount: Math.round((Number(order.amount) || 0) * 100) / 100,
+      currency: String(order.currency || 'USD').toUpperCase(),
+      pieces: Math.max(0, Number(order.pieces) || 0),
+      date: order.date || new Date().toISOString(),
+      source: order.source,
+      status: String(order.status || 'completed'),
+      activated_by: String(order.activated_by || 'system'),
+      discount_code: order.discount_code || null,
+    };
+    const tx = redis.multi();
+    tx.lpush(ORDERS_LEDGER_KEY, JSON.stringify(clean));
+    tx.ltrim(ORDERS_LEDGER_KEY, 0, 999);
+    await tx.exec();
+    return { ok: true, order: clean };
+  });
+}
+
+export async function getOrdersListFromDb(limit = 300): Promise<UnifiedOrderRecord[]> {
+  const safeLimit = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 300)));
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(ORDERS_LEDGER_KEY, 0, safeLimit - 1);
+    return (Array.isArray(rawItems) ? rawItems : [])
+      .map((x) => safeParseJson<UnifiedOrderRecord>(x))
+      .filter((x): x is UnifiedOrderRecord => Boolean(x && x.txn_id))
+      .sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || ''))
+      .slice(0, safeLimit);
+  });
+}
+
+export interface DiscountRecord {
+  id: string;
+  paddle_discount_id?: string | null;
+  code: string;
+  type: 'percent' | 'flat';
+  amount: number;
+  expires: string | null;
+  max_uses: number | null;
+  used_count: number;
+  plan: string | null;
+  active: boolean;
+  created_at: string;
+  created_by: string;
+}
+
+export async function getDiscountsListFromDb(): Promise<DiscountRecord[]> {
+  return withRedis(async (redis) => {
+    const raw = await redis.get<string>(DISCOUNTS_LIST_KEY);
+    const parsed = safeParseJson<DiscountRecord[]>(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  });
+}
+
+export async function saveDiscountRecordToDb(record: DiscountRecord): Promise<DiscountRecord> {
+  await withRedis(async (redis) => {
+    const raw = await redis.get<string>(DISCOUNTS_LIST_KEY);
+    const parsed = safeParseJson<DiscountRecord[]>(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    const filtered = list.filter((d) => d.id !== record.id && d.code.toUpperCase() !== record.code.toUpperCase());
+    await redis.set(DISCOUNTS_LIST_KEY, JSON.stringify([record, ...filtered].slice(0, 200)));
+  });
+  return record;
+}
+
+export async function updateDiscountRecordInDb(
+  codeOrId: string,
+  patch: Partial<DiscountRecord>
+): Promise<DiscountRecord | null> {
+  const key = String(codeOrId || '').trim().toUpperCase();
+  if (!key) return null;
+  let updated: DiscountRecord | null = null;
+  await withRedis(async (redis) => {
+    const raw = await redis.get<string>(DISCOUNTS_LIST_KEY);
+    const parsed = safeParseJson<DiscountRecord[]>(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    const next = list.map((d) => {
+      if (d.id.toUpperCase() === key || d.code.toUpperCase() === key || String(d.paddle_discount_id || '').toUpperCase() === key) {
+        updated = { ...d, ...patch };
+        return updated;
+      }
+      return d;
+    });
+    if (updated) {
+      await redis.set(DISCOUNTS_LIST_KEY, JSON.stringify(next));
+    }
+  });
+  return updated;
+}
+
+export interface BenchmarkChangeLogEntry {
+  id: string;
+  city: string;
+  field: string;
+  old: any;
+  new: any;
+  source: string;
+  date: string;
+}
+
+export async function appendBenchmarkChangeLogToDb(entry: Omit<BenchmarkChangeLogEntry, 'id'>): Promise<BenchmarkChangeLogEntry> {
+  const record: BenchmarkChangeLogEntry = {
+    id: `bcl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    ...entry,
+    date: entry.date || new Date().toISOString(),
+  };
+  await withRedis(async (redis) => {
+    const tx = redis.multi();
+    tx.lpush(BENCHMARK_CHANGELOG_KEY, JSON.stringify(record));
+    tx.ltrim(BENCHMARK_CHANGELOG_KEY, 0, 499);
+    await tx.exec();
+  });
+  return record;
+}
+
+export async function getBenchmarkChangeLogFromDb(limit = 100): Promise<BenchmarkChangeLogEntry[]> {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(BENCHMARK_CHANGELOG_KEY, 0, safeLimit - 1);
+    return (Array.isArray(rawItems) ? rawItems : [])
+      .map((x) => safeParseJson<BenchmarkChangeLogEntry>(x))
+      .filter((x): x is BenchmarkChangeLogEntry => Boolean(x && x.id));
+  });
+}
+
+export interface FullAuditReportRecord {
+  id: string;
+  started_at: string;
+  finished_at: string;
+  summary: { total: number; pass: number; warn: number; fail: number };
+  checks: Array<{ name: string; category: 'internal' | 'external'; status: 'pass' | 'fail' | 'warn'; details: string; ms: number }>;
+  triggered_by: string;
+  seen_at?: string | null;
+  hidden_from_security?: boolean;
+}
+
+export async function saveAuditReportToDb(report: FullAuditReportRecord): Promise<FullAuditReportRecord> {
+  await withRedis(async (redis) => {
+    const tx = redis.multi();
+    tx.lpush(AUDIT_REPORTS_LIST_KEY, JSON.stringify(report));
+    tx.ltrim(AUDIT_REPORTS_LIST_KEY, 0, 99);
+    await tx.exec();
+  });
+  return report;
+}
+
+export async function getAuditReportsFromDb(limit = 50): Promise<FullAuditReportRecord[]> {
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(AUDIT_REPORTS_LIST_KEY, 0, safeLimit - 1);
+    return (Array.isArray(rawItems) ? rawItems : [])
+      .map((x) => safeParseJson<FullAuditReportRecord>(x))
+      .filter((x): x is FullAuditReportRecord => Boolean(x && x.id));
+  });
+}
+
+export async function markAuditReportSeenInDb(reportId: string): Promise<boolean> {
+  const target = String(reportId || '').trim();
+  const nowIso = new Date().toISOString();
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(AUDIT_REPORTS_LIST_KEY, 0, 99);
+    const list = (Array.isArray(rawItems) ? rawItems : [])
+      .map((x) => safeParseJson<FullAuditReportRecord>(x))
+      .filter((x): x is FullAuditReportRecord => Boolean(x && x.id));
+    let changed = false;
+    const next = list.map((r) => {
+      if (!target || target === 'all' || r.id === target) {
+        if (!r.seen_at || !r.hidden_from_security) {
+          changed = true;
+          return { ...r, seen_at: r.seen_at || nowIso, hidden_from_security: true };
+        }
+      }
+      return r;
+    });
+    if (changed) {
+      const tx = redis.multi();
+      tx.del(AUDIT_REPORTS_LIST_KEY);
+      for (let i = next.length - 1; i >= 0; i--) {
+        tx.lpush(AUDIT_REPORTS_LIST_KEY, JSON.stringify(next[i]));
+      }
+      await tx.exec();
+    }
+    return changed;
+  });
+}
+
+export async function clearClientMaintenanceNotificationsInDb(): Promise<number> {
+  return withRedis(async (redis) => {
+    const key = 'aqari:notifications:v1:all';
+    const rawItems = await redis.lrange(key, 0, 499);
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return 0;
+    const kept: string[] = [];
+    let removed = 0;
+    for (const item of rawItems) {
+      const parsed = safeParseJson<any>(item);
+      if (parsed && String(parsed.type || '') === 'maintenance_update') {
+        removed += 1;
+      } else if (item) {
+        kept.push(typeof item === 'string' ? item : JSON.stringify(item));
+      }
+    }
+    if (removed > 0) {
+      const tx = redis.multi();
+      tx.del(key);
+      for (let i = kept.length - 1; i >= 0; i--) {
+        tx.lpush(key, kept[i]);
+      }
+      await tx.exec();
+    }
+    return removed;
+  });
+}
+
+export const TRACKED_FEATURES = [
+  'Dashboard',
+  'Analyze',
+  'Image/PDF',
+  'Studio',
+  'Deal Finder',
+  'Market Forecast',
+  'Due Diligence',
+  'Portfolio Optimizer',
+  'Institutional Advisor',
+  'Scenario Comparator',
+  'Enterprise Workspace',
+  'Saved Analyses',
+  'Portfolio',
+] as const;
+
+export type TrackedFeatureKey = (typeof TRACKED_FEATURES)[number];
+
+export interface UserFeatureUsageMap {
+  day: string;
+  daily: Record<string, number>;
+  total: Record<string, number>;
+  dailySum: number;
+  totalSum: number;
+  updated_at: string;
+}
+
+function emptyFeatureCounts(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const f of TRACKED_FEATURES) out[f] = 0;
+  return out;
+}
+
+export async function getUserFeatureUsageFromDb(rawEmail: string): Promise<UserFeatureUsageMap> {
+  const email = normalizeEmail(rawEmail);
+  const today = new Date().toISOString().slice(0, 10);
+  const fallback: UserFeatureUsageMap = {
+    day: today,
+    daily: emptyFeatureCounts(),
+    total: emptyFeatureCounts(),
+    dailySum: 0,
+    totalSum: 0,
+    updated_at: new Date().toISOString(),
+  };
+  if (!email) return fallback;
+  return withRedis(async (redis) => {
+    const raw = await redis.get<string>(`aqari:feature_usage:${email}`);
+    const parsed = safeParseJson<UserFeatureUsageMap>(raw);
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    const isToday = parsed.day === today;
+    const total = { ...emptyFeatureCounts(), ...(parsed.total || {}) };
+    const daily = isToday ? { ...emptyFeatureCounts(), ...(parsed.daily || {}) } : emptyFeatureCounts();
+    return {
+      day: today,
+      daily,
+      total,
+      dailySum: Object.values(daily).reduce((a, b) => a + (Number(b) || 0), 0),
+      totalSum: Object.values(total).reduce((a, b) => a + (Number(b) || 0), 0),
+      updated_at: parsed.updated_at || new Date().toISOString(),
+    };
+  });
+}
+
+export async function incrementUserFeatureUsageInDb(
+  rawEmail: string,
+  feature: string
+): Promise<UserFeatureUsageMap> {
+  const email = normalizeEmail(rawEmail);
+  const match = TRACKED_FEATURES.find((f) => f.toLowerCase() === String(feature || '').trim().toLowerCase());
+  const keyName = match || String(feature || '').trim();
+  const current = await getUserFeatureUsageFromDb(email);
+  if (!email || !keyName) return current;
+  current.total[keyName] = (Number(current.total[keyName]) || 0) + 1;
+  current.daily[keyName] = (Number(current.daily[keyName]) || 0) + 1;
+  current.dailySum = Object.values(current.daily).reduce((a, b) => a + (Number(b) || 0), 0);
+  current.totalSum = Object.values(current.total).reduce((a, b) => a + (Number(b) || 0), 0);
+  current.updated_at = new Date().toISOString();
+  await withRedis(async (redis) => {
+    await redis.set(`aqari:feature_usage:${email}`, JSON.stringify(current));
+  });
+  return current;
+}
+
 

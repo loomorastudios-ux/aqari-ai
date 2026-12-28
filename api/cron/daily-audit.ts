@@ -1,0 +1,153 @@
+// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+import crypto from 'crypto';
+import fs from 'node:fs';
+import { requireAdmin } from '../../lib/auth.js';
+import {
+  healthCheckStorage,
+  getAllServerUsersFromDb,
+  getFeedbackListFromDb,
+  getOrdersListFromDb,
+  getEnterpriseInquiriesFromDb,
+  saveAuditReportToDb,
+  appendAdminAuditLogToDb,
+  createNotificationInDb,
+  clearClientMaintenanceNotificationsInDb,
+} from '../../lib/serverStore.js';
+
+function getEnv(key: string): string {
+  try {
+    return typeof process !== 'undefined' && process?.env ? String(process.env[key] || '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function verifyCronAuth(req: any): boolean {
+  const cronSecret = getEnv('CRON_SECRET').replace(/^["']|["']$/g, '').trim();
+  if (!cronSecret) return false;
+  const rawAuth = String(req?.headers?.authorization || req?.headers?.Authorization || '');
+  if (!rawAuth.startsWith('Bearer ')) return false;
+  const token = rawAuth.slice(7).trim();
+  if (!token) return false;
+  try {
+    const a = Buffer.from(token, 'utf8');
+    const b = Buffer.from(cronSecret, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+export default async function handler(req: any, res: any) {
+  try {
+    res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (!verifyCronAuth(req)) {
+      const adminAuth = await requireAdmin(req);
+      if (!adminAuth.ok) {
+        return res.status(401).json({ ok: false, success: false, error: 'unauthorized' });
+      }
+    }
+
+    const started_at = new Date().toISOString();
+    type AuditCheck = {
+      name: string;
+      category: 'internal' | 'external';
+      status: 'pass' | 'fail' | 'warn';
+      details: string;
+      ms: number;
+    };
+    const checks: AuditCheck[] = [];
+    const runCheck = async (
+      name: string,
+      category: 'internal' | 'external',
+      fn: () => Promise<{ status: 'pass' | 'fail' | 'warn'; details: string }>
+    ) => {
+      const t0 = Date.now();
+      try {
+        const out = await fn();
+        checks.push({ name, category, status: out.status, details: out.details, ms: Date.now() - t0 });
+      } catch (err: any) {
+        checks.push({ name, category, status: 'fail', details: String(err?.message || err).slice(0, 180), ms: Date.now() - t0 });
+      }
+    };
+
+    await runCheck('redis_health', 'internal', async () => {
+      const hc = await healthCheckStorage();
+      return { status: hc.ok ? 'pass' : 'fail', details: hc.ok ? 'Redis reachable' : String(hc.error || 'Redis error') };
+    });
+
+    await runCheck('users_count', 'internal', async () => {
+      const users = await getAllServerUsersFromDb();
+      return { status: 'pass', details: `${users.length} users in database` };
+    });
+
+    await runCheck('orders_ledger', 'internal', async () => {
+      const orders = await getOrdersListFromDb(500);
+      return { status: 'pass', details: `${orders.length} orders recorded` };
+    });
+
+    await runCheck('feedback_split', 'internal', async () => {
+      const fb = await getFeedbackListFromDb(200);
+      return { status: 'pass', details: `${fb.length} isolated feedback records` };
+    });
+
+    await runCheck('enterprise_pending', 'internal', async () => {
+      const ent = await getEnterpriseInquiriesFromDb();
+      const pending = ent.filter((r: any) => String(r?.status || 'pending').toLowerCase() === 'pending').length;
+      return { status: 'pass', details: `${pending} pending / ${ent.length} total enterprise inquiries` };
+    });
+
+    await runCheck('logo_assets', 'external', async () => {
+      const reqFiles = ['public/logo-main.png', 'public/icon-192.png', 'public/icon-512.png'];
+      const missing = reqFiles.filter((f) => !fs.existsSync(f));
+      return {
+        status: missing.length === 0 ? 'pass' : 'fail',
+        details: missing.length === 0 ? 'Gold A icons verified' : `Missing: ${missing.join(', ')}`,
+      };
+    });
+
+    // Clear stale client maintenance alerts after automated cycle
+    await clearClientMaintenanceNotificationsInDb().catch(() => 0);
+
+    const counts = checks.reduce(
+      (acc, c) => {
+        acc[c.status] += 1;
+        return acc;
+      },
+      { pass: 0, fail: 0, warn: 0 }
+    );
+    const finished_at = new Date().toISOString();
+    const report = {
+      id: `aud_rep_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      started_at,
+      finished_at,
+      summary: { total: checks.length, ...counts },
+      checks,
+      triggered_by: 'cron:daily-audit',
+      seen_at: null,
+      hidden_from_security: false,
+    };
+    await saveAuditReportToDb(report);
+
+    await appendAdminAuditLogToDb({
+      action: 'auto_maintenance_audit',
+      adminEmail: 'cron:daily-audit',
+      targetEmail: 'system:audit',
+      reason: `Daily 24h audit finished: ${counts.pass} pass, ${counts.warn} warn, ${counts.fail} fail`,
+      details: { reportId: report.id, summary: report.summary },
+    }).catch(() => {});
+
+    await createNotificationInDb({
+      user_email: 'loomorastudios@gmail.com',
+      type: 'audit_report',
+      title: `Daily Audit Report: ${counts.fail > 0 ? `${counts.fail} failed` : 'All systems healthy'}`,
+      body: `Pass: ${counts.pass} | Warn: ${counts.warn} | Fail: ${counts.fail}`,
+      link: '/admin',
+    }).catch(() => {});
+
+    return res.status(200).json({ ok: true, success: true, report });
+  } catch (err: any) {
+    console.error('/api/cron/daily-audit error:', err);
+    return res.status(500).json({ ok: false, success: false, error: err?.message || 'Daily audit cron failed' });
+  }
+}

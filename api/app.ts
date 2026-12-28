@@ -88,6 +88,24 @@ import {
   markNotificationReadInDb,
   markAllNotificationsReadInDb,
   savePushSubscriptionInDb,
+  updateFeedbackMetaInDb,
+  updateThreadMetaInDb,
+  markClientThreadReadInDb,
+  appendOrderRecordToDb,
+  getOrdersListFromDb,
+  hasOrderTxnInDb,
+  getDiscountsListFromDb,
+  saveDiscountRecordToDb,
+  updateDiscountRecordInDb,
+  appendBenchmarkChangeLogToDb,
+  getBenchmarkChangeLogFromDb,
+  saveAuditReportToDb,
+  getAuditReportsFromDb,
+  markAuditReportSeenInDb,
+  clearClientMaintenanceNotificationsInDb,
+  getUserFeatureUsageFromDb,
+  incrementUserFeatureUsageInDb,
+  TRACKED_FEATURES,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -5853,6 +5871,19 @@ export default async function handler(req: any, res: any) {
             'benchmarksStatus',
             'auditLog',
             'runFullAudit',
+            'getAuditReports',
+            'markAuditSeen',
+            'messageMarkRead',
+            'messageArchive',
+            'feedbackArchive',
+            'getOrders',
+            'createDiscount',
+            'listDiscounts',
+            'deactivateDiscount',
+            'validateDiscount',
+            'updateBenchmarksNow',
+            'getBenchmarkChangeLog',
+            'trackFeatureUsage',
           ],
         });
       }
@@ -6128,14 +6159,19 @@ export default async function handler(req: any, res: any) {
         const now = Date.now();
         const msg = {
           id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
-          sender: 'client',
+          source: 'messages' as const,
+          sender: 'client' as const,
           senderEmail,
           to: adminTarget,
           text: msgText,
           timestamp: new Date(now).toISOString(),
           is_read: false,
+          read_at: null,
+          archived_at: null,
         };
+        thread.source = 'messages';
         thread.status = 'Open';
+        thread.archived_at = null;
         thread.updatedAt = now;
         thread.unreadForAdmin = Number(thread.unreadForAdmin || 0) + 1;
         thread.messages = [...(thread.messages || []), msg].slice(-200);
@@ -6147,15 +6183,6 @@ export default async function handler(req: any, res: any) {
           title: `New message from ${senderEmail}`,
           body: msgText.slice(0, 120),
           link: '/admin',
-        }).catch(() => {});
-
-        await recordAdminAuditLogEverywhere({
-          action: 'sendMessage',
-          adminEmail: senderEmail,
-          targetEmail: adminTarget,
-          reason: 'Client sent message to Admin',
-          details: { messageId: msg.id },
-          ip: getClientIp(req),
         }).catch(() => {});
 
         return res.status(200).json({
@@ -6205,32 +6232,65 @@ export default async function handler(req: any, res: any) {
             error: adminAuth.error,
           });
         }
-        const [allUsers, payments, threadsMap, entRequests] = await Promise.all([
+        const [allUsers, ordersList, payments, threadsMap, entRequests] = await Promise.all([
           getAllUsersFromAppDb(),
+          getOrdersListFromDb(1000).catch(() => []),
           getAllPaymentsFromDb(),
           getAnalystThreadsMap(),
           getEnterpriseInquiriesFromDb(),
         ]);
         const now = Date.now();
+        const oneDay = 24 * 60 * 60 * 1000;
+        const sevenDays = 7 * oneDay;
         const onlineThreshold = 5 * 60 * 1000;
         let activePlans = 0;
+        let expiring24h = 0;
+        let expiring7d = 0;
+        let expiredLast7d = 0;
         let onlineUsers = 0;
         let totalPiecesLeft = 0;
+        const planDistribution: Record<string, number> = {
+          Free: 0,
+          Starter: 0,
+          Professional: 0,
+          Sovereign: 0,
+          Enterprise: 0,
+        };
         for (const u of allUsers) {
           const pk = normalizePlanKey(u.plan);
-          if (pk !== 'free') activePlans += 1;
+          const endMs = Number(u.license_end || 0);
+          const isExpiredNow = pk !== 'free' && endMs > 0 && now >= endMs;
+          if (pk === 'starter') planDistribution.Starter += 1;
+          else if (pk === 'pro') planDistribution.Professional += 1;
+          else if (pk === 'institutional') planDistribution.Enterprise += 1;
+          else if (pk === 'enterprise') planDistribution.Sovereign += 1;
+          else planDistribution.Free += 1;
+
+          if (pk !== 'free' && !isExpiredNow) {
+            activePlans += 1;
+            if (endMs > now && endMs - now <= oneDay) expiring24h += 1;
+            if (endMs > now && endMs - now <= sevenDays) expiring7d += 1;
+          }
+          if (isExpiredNow && now - endMs <= sevenDays) expiredLast7d += 1;
           const lastAct = Number(u.updated_at || (u as any).created_at || 0);
           if (lastAct > 0 && now - lastAct < onlineThreshold) onlineUsers += 1;
           totalPiecesLeft += Math.max(0, Number(u.analyses_left ?? 0));
         }
-        const totalRevenue = (Array.isArray(payments) ? payments : []).reduce(
-          (sum: number, p: any) => sum + (Number(p?.amount || 0) || 0),
+        const revenueFromOrders = ordersList.reduce(
+          (sum, o) => sum + (Number(o.amount || 0) || 0),
           0
         );
-        const unreadInbox = Object.values(threadsMap || {}).reduce(
-          (sum: number, t: any) => sum + Number(t?.unreadForAdmin || 0),
-          0
-        );
+        const totalRevenue =
+          ordersList.length > 0
+            ? revenueFromOrders
+            : (Array.isArray(payments) ? payments : []).reduce(
+                (sum: number, p: any) => sum + (Number(p?.amount || 0) || 0),
+                0
+              );
+        const unreadInbox = Object.values(threadsMap || {}).reduce((sum: number, t: any) => {
+          if (!t || t.archived_at || t.source === 'feedback') return sum;
+          return sum + Math.max(0, Number(t?.unreadForAdmin || 0));
+        }, 0);
         const pendingEnterprise = (Array.isArray(entRequests) ? entRequests : []).filter(
           (r: any) => !r?.status || String(r.status).toLowerCase() === 'pending'
         ).length;
@@ -6241,11 +6301,17 @@ export default async function handler(req: any, res: any) {
           stats: {
             totalUsers: allUsers.length,
             activePlans,
+            expiring24h,
+            expiring7d,
+            expiredLast7d,
             onlineUsers,
             totalRevenue: Math.round(totalRevenue * 100) / 100,
+            totalOrders: ordersList.length,
             totalPiecesLeft,
             pendingEnterprise,
             unreadInbox,
+            unreadMessages: unreadInbox,
+            planDistribution,
           },
         });
       }
@@ -6266,14 +6332,14 @@ export default async function handler(req: any, res: any) {
           Starter: 0,
           Professional: 0,
           Sovereign: 0,
-          'Enterprise Custom': 0,
+          Enterprise: 0,
         };
         for (const u of allUsers) {
           const pk = normalizePlanKey(u.plan);
           if (pk === 'starter') dist.Starter += 1;
           else if (pk === 'pro') dist.Professional += 1;
+          else if (pk === 'institutional') dist.Enterprise += 1;
           else if (pk === 'enterprise') dist.Sovereign += 1;
-          else if (pk === 'institutional') dist['Enterprise Custom'] += 1;
           else dist.Free += 1;
         }
         return res.status(200).json({
@@ -6298,58 +6364,62 @@ export default async function handler(req: any, res: any) {
         const now = Date.now();
         const page = Math.max(Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1, 1);
         const limit = Math.min(Math.max(Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20, 1), 100);
-
-        const formatTruthUser = (u: any) => {
-          const pk = normalizePlanKey(u.plan);
-          const planName =
-            pk === 'starter'
-              ? 'Starter'
-              : pk === 'pro'
-              ? 'Professional'
-              : pk === 'enterprise'
-              ? 'Sovereign'
-              : pk === 'institutional'
-              ? 'Enterprise Custom'
-              : 'Free';
-          const lastMs = Number(u.updated_at || u.created_at || 0);
-          const isOnline = lastMs > 0 && now - lastMs < 5 * 60 * 1000;
-          const totalUsed = Math.max(0, Number(u.analyses_used || 0));
-          const left = Math.max(0, Number(u.analyses_left ?? 0));
-          const totalPieces = Number(u.analyses_total || totalUsed + left);
-          const durationDays =
-            pk === 'free'
-              ? 0
-              : String(u.billing_period || '').toLowerCase() === 'yearly'
-              ? 360
-              : 30;
-          return {
-            email: u.email,
-            plan_id: planName,
-            plan_name: planName,
-            duration_days: durationDays,
-            pieces_total: totalPieces,
-            pieces_used: totalUsed,
-            pieces_left: left,
-            expiry_date: u.license_end ? new Date(u.license_end).toISOString() : null,
-            last_activity_at: lastMs > 0 ? new Date(lastMs).toISOString() : null,
-            status: isOnline ? 'online' : 'offline',
-            is_locked: Boolean(u.is_locked || u.status === 'locked'),
-            feature_usage_today: Number(u.feature_usage_today || 0),
-            feature_usage_total: Number(u.feature_usage_total || totalUsed),
-            created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
-          };
-        };
-
-        const formatted = allUsers.map(formatTruthUser);
         const start = (page - 1) * limit;
+        const slice = allUsers.slice(start, start + limit);
+
+        const formatted = await Promise.all(
+          slice.map(async (u: any) => {
+            const pk = normalizePlanKey(u.plan);
+            const planId =
+              pk === 'starter'
+                ? 'Starter'
+                : pk === 'pro'
+                ? 'Professional'
+                : pk === 'institutional'
+                ? 'Enterprise'
+                : pk === 'enterprise'
+                ? 'Sovereign'
+                : 'Free';
+            const lastMs = Number(u.updated_at || u.created_at || 0);
+            const isOnline = lastMs > 0 && now - lastMs < 5 * 60 * 1000;
+            const totalUsed = Math.max(0, Number(u.analyses_used || 0));
+            const left = Math.max(0, Number(u.analyses_left ?? 0));
+            const totalPieces = Number(u.analyses_total || totalUsed + left);
+            const endMs = Number(u.license_end || 0);
+            const daysLeft =
+              pk === 'free' || !endMs ? null : Math.max(0, Math.ceil((endMs - now) / (24 * 60 * 60 * 1000)));
+            const usage = await getUserFeatureUsageFromDb(u.email).catch(() => null);
+            return {
+              email: u.email,
+              name: u.name || u.email.split('@')[0],
+              plan_id: planId,
+              plan_name: planId,
+              pieces_total: totalPieces,
+              pieces_used: totalUsed,
+              pieces_left: left,
+              expiry_date: endMs > 0 ? new Date(endMs).toISOString() : null,
+              days_left: daysLeft,
+              last_activity_at: lastMs > 0 ? new Date(lastMs).toISOString() : null,
+              online: isOnline,
+              status: isOnline ? 'online' : 'offline',
+              is_locked: Boolean(u.is_locked || u.admin_locked || u.locked || u.status === 'locked'),
+              whitelabel_enabled: Boolean(u.white_label_enabled),
+              feature_usage: usage,
+              feature_usage_today: usage ? usage.dailySum : 0,
+              feature_usage_total: usage ? usage.totalSum : totalUsed,
+              created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
+            };
+          })
+        );
+
         return res.status(200).json({
           ok: true,
           success: true,
-          users: formatted.slice(start, start + limit),
-          total: formatted.length,
+          users: formatted,
+          total: allUsers.length,
           page,
           limit,
-          hasMore: start + limit < formatted.length,
+          hasMore: start + limit < allUsers.length,
         });
       }
 
@@ -6375,42 +6445,60 @@ export default async function handler(req: any, res: any) {
         }
         const now = Date.now();
         const pk = normalizePlanKey(u.plan);
-        const planName =
+        const planId =
           pk === 'starter'
             ? 'Starter'
             : pk === 'pro'
             ? 'Professional'
+            : pk === 'institutional'
+            ? 'Enterprise'
             : pk === 'enterprise'
             ? 'Sovereign'
-            : pk === 'institutional'
-            ? 'Enterprise Custom'
             : 'Free';
         const lastMs = Number(u.updated_at || u.created_at || 0);
+        const endMs = Number(u.license_end || 0);
+        const daysLeft =
+          pk === 'free' || !endMs ? null : Math.max(0, Math.ceil((endMs - now) / (24 * 60 * 60 * 1000)));
+        const usage = await getUserFeatureUsageFromDb(qEmail).catch(() => null);
         return res.status(200).json({
           ok: true,
           success: true,
           user: {
             email: u.email,
-            plan_id: planName,
-            plan_name: planName,
-            duration_days:
-              pk === 'free'
-                ? 0
-                : String(u.billing_period || '').toLowerCase() === 'yearly'
-                ? 360
-                : 30,
+            name: u.name || u.email.split('@')[0],
+            plan_id: planId,
+            plan_name: planId,
             pieces_total: Number(u.analyses_total || 0),
             pieces_used: Number(u.analyses_used || 0),
             pieces_left: Number(u.analyses_left ?? 0),
-            expiry_date: u.license_end ? new Date(u.license_end).toISOString() : null,
+            expiry_date: endMs > 0 ? new Date(endMs).toISOString() : null,
+            days_left: daysLeft,
             last_activity_at: lastMs > 0 ? new Date(lastMs).toISOString() : null,
+            online: lastMs > 0 && now - lastMs < 5 * 60 * 1000,
             status: lastMs > 0 && now - lastMs < 5 * 60 * 1000 ? 'online' : 'offline',
-            is_locked: Boolean((u as any).is_locked || u.status === 'locked'),
-            feature_usage_today: Number((u as any).feature_usage_today || 0),
-            feature_usage_total: Number((u as any).feature_usage_total || u.analyses_used || 0),
+            is_locked: Boolean((u as any).is_locked || (u as any).admin_locked || (u as any).locked || u.status === 'locked'),
+            whitelabel_enabled: Boolean((u as any).white_label_enabled),
+            feature_usage: usage,
+            feature_usage_today: usage ? usage.dailySum : 0,
+            feature_usage_total: usage ? usage.totalSum : Number(u.analyses_used || 0),
             created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
           },
         });
+      }
+
+      case 'trackfeatureusage':
+      case 'track-feature-usage': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, error: 'Method not allowed' });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        const userEmail = normalizeEmail(String(sessionEmail || parsedBody?.email || '').trim());
+        const feature = String(parsedBody?.feature || '').trim();
+        if (!userEmail || !userEmail.includes('@') || !feature) {
+          return res.status(400).json({ ok: false, error: 'email and feature are required' });
+        }
+        const usage = await incrementUserFeatureUsageInDb(userEmail, feature);
+        return res.status(200).json({ ok: true, success: true, usage });
       }
 
       case 'getfeatureusage':
@@ -6423,12 +6511,30 @@ export default async function handler(req: any, res: any) {
             error: adminAuth.error,
           });
         }
+        const targetEmail = normalizeEmail(String(getQueryParam(req, url, 'email') || parsedBody?.email || '').trim());
+        if (targetEmail && targetEmail.includes('@')) {
+          const userUsage = await getUserFeatureUsageFromDb(targetEmail);
+          return res.status(200).json({ ok: true, success: true, email: targetEmail, usage: userUsage, features: TRACKED_FEATURES });
+        }
         const allUsers = await getAllUsersFromAppDb();
         let totalAnalyses = 0;
         let totalPdfDownloads = 0;
+        const aggDaily: Record<string, number> = {};
+        const aggTotal: Record<string, number> = {};
+        for (const f of TRACKED_FEATURES) {
+          aggDaily[f] = 0;
+          aggTotal[f] = 0;
+        }
         for (const u of allUsers) {
           totalAnalyses += Number(u.analyses_used || 0);
           totalPdfDownloads += Array.isArray(u.pdf_downloads) ? u.pdf_downloads.length : 0;
+          const uUsage = await getUserFeatureUsageFromDb(u.email).catch(() => null);
+          if (uUsage) {
+            for (const f of TRACKED_FEATURES) {
+              aggDaily[f] = (aggDaily[f] || 0) + (Number(uUsage.daily[f]) || 0);
+              aggTotal[f] = (aggTotal[f] || 0) + (Number(uUsage.total[f]) || 0);
+            }
+          }
         }
         return res.status(200).json({
           ok: true,
@@ -6437,6 +6543,9 @@ export default async function handler(req: any, res: any) {
             totalAnalyses,
             totalPdfDownloads,
             activeUsersCount: allUsers.length,
+            dailyByFeature: aggDaily,
+            totalByFeature: aggTotal,
+            features: TRACKED_FEATURES,
           },
         });
       }
@@ -7020,7 +7129,8 @@ export default async function handler(req: any, res: any) {
         const rawAmount = Number(body.amount ?? body.price ?? body.total ?? 0);
         const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) / 100 : 0;
         const currency = String(body.currency || 'USD').trim().toUpperCase().slice(0, 6);
-        const plan = String(body.plan || body.planName || 'Enterprise Custom').trim();
+        const org = String(body.org || body.organization || body.company || '').trim();
+        const plan = String(body.plan || body.planName || (org ? `Enterprise Custom (${org})` : 'Enterprise Custom')).trim();
         const pieces = Math.max(1, Number(body.pieces ?? body.analyses ?? 100) || 100);
         const days = Math.max(1, Number(body.days ?? body.durationDays ?? 365) || 365);
         const note = String(body.note || body.description || `Custom Enterprise Package: ${plan}`).trim();
@@ -7033,17 +7143,47 @@ export default async function handler(req: any, res: any) {
             error: 'Valid customer email is required.',
           });
         }
+        if (amount <= 0) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Valid positive price amount (USD) is required.',
+          });
+        }
 
         const paymentId = `ent_pay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const origin = getEnv('APP_URL') || 'https://aqari-ai-rho.vercel.app';
         let checkoutUrl = `${origin}/?enterprise_payment=${encodeURIComponent(paymentId)}&email=${encodeURIComponent(targetEmail)}&amount=${encodeURIComponent(String(amount))}&currency=${encodeURIComponent(currency)}`;
+        let paddleTxnId: string | null = null;
+        let paddleWarning: string | null = null;
 
-        // If a Paddle API key and custom priceId are provided, attempt real Paddle transaction creation
+        // Create Paddle non-catalog one-time transaction via server PADDLE_API_KEY (no manual Paddle product needed)
         const customPriceId = String(body.priceId || body.paddlePriceId || '').trim();
         const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
-        if (customPriceId && paddleKey) {
+        if (paddleKey) {
           try {
             const paddleEnvInfo = resolvePaddleEnv();
+            const unitCents = String(Math.max(100, Math.round(amount * 100)));
+            const itemsPayload = customPriceId
+              ? [{ price_id: customPriceId, quantity: 1 }]
+              : [
+                  {
+                    quantity: 1,
+                    price: {
+                      description: `${plan} — ${pieces} analyses, ${days} days access`,
+                      name: plan.slice(0, 120),
+                      unit_price: {
+                        amount: unitCents,
+                        currency_code: currency === 'USD' ? 'USD' : currency,
+                      },
+                      product: {
+                        name: `AQARI ${plan}`.slice(0, 120),
+                        description: note.slice(0, 300),
+                        tax_category: 'standard',
+                      },
+                    },
+                  },
+                ];
             const pRes = await fetch(`${paddleEnvInfo.baseUrl}/transactions`, {
               method: 'POST',
               headers: {
@@ -7051,44 +7191,94 @@ export default async function handler(req: any, res: any) {
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify({
-                items: [{ price_id: customPriceId, quantity: 1 }],
+                items: itemsPayload,
+                collection_mode: 'automatic',
                 custom_data: {
                   type: 'custom_enterprise_payment',
                   paymentId,
                   email: targetEmail,
+                  org,
                   plan,
                   pieces,
                   days,
+                  amount,
                   requestId,
                 },
               }),
             });
+            const pData: any = await pRes.json().catch(() => ({}));
             if (pRes.ok) {
-              const pData: any = await pRes.json();
+              paddleTxnId = String(pData?.data?.id || '') || null;
               const txnUrl = pData?.data?.checkout?.url;
               if (typeof txnUrl === 'string' && txnUrl.startsWith('http')) {
                 checkoutUrl = txnUrl;
               }
+            } else {
+              paddleWarning = String(pData?.error?.detail || pData?.error?.code || `Paddle HTTP ${pRes.status}`);
             }
-          } catch {
-            // Fall back cleanly to the signed enterprise payment link
+          } catch (pErr: any) {
+            paddleWarning = String(pErr?.message || 'Paddle API unreachable');
           }
+        } else {
+          paddleWarning = 'PADDLE_API_KEY not configured on server; sent direct reference link.';
         }
+
+        // Auto-send payment link directly inside this client's Messages thread + notification
+        const thread = await getAnalystThreadFromDb(targetEmail);
+        const nowMsg = Date.now();
+        const chatText = [
+          `Enterprise Custom Package Ready${org ? ` — ${org}` : ''}`,
+          `Plan: ${plan} | Analyses: ${pieces} | Duration: ${days} days | Amount: ${currency} ${amount}`,
+          `Payment Link: ${checkoutUrl}`,
+          note ? `Notes: ${note}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        const msgObj = {
+          id: `msg_ent_${nowMsg}_${Math.random().toString(36).slice(2, 6)}`,
+          source: 'messages' as const,
+          sender: 'admin' as const,
+          senderEmail: adminAuth.email,
+          to: targetEmail,
+          text: chatText,
+          paymentLink: checkoutUrl,
+          timestamp: new Date(nowMsg).toISOString(),
+          is_read: false,
+          read_at: null,
+        };
+        thread.source = 'messages';
+        thread.status = 'Replied';
+        thread.archived_at = null;
+        thread.updatedAt = nowMsg;
+        thread.unreadForClient = Number(thread.unreadForClient || 0) + 1;
+        thread.messages = [...(thread.messages || []), msgObj].slice(-200);
+        await saveAnalystThreadToDb(thread);
+
+        await createNotificationInDb({
+          user_email: targetEmail,
+          type: 'enterprise_payment',
+          title: `Enterprise Payment Link Ready (${currency} ${amount})`,
+          body: `${plan}: ${pieces} analyses, ${days} days. Open Messages to complete payment.`,
+          link: '/app?tab=messages',
+        }).catch(() => {});
 
         await recordAdminAuditLogEverywhere({
           action: 'createCustomEnterprisePayment',
           adminEmail: adminAuth.email,
           targetEmail,
-          reason: note,
+          reason: `Created Enterprise payment link (${plan}, ${currency} ${amount}, ${pieces} pieces, ${days}d) and sent to client Messages`,
           details: {
             paymentId,
+            paddleTxnId,
             requestId: requestId || undefined,
+            org: org || undefined,
             plan,
             pieces,
             days,
             amount,
             currency,
             checkoutUrl,
+            paddleWarning,
             via: adminAuth.via,
           },
           ip: getClientIp(req),
@@ -7100,8 +7290,10 @@ export default async function handler(req: any, res: any) {
           ok: true,
           success: true,
           paymentId,
+          paddleTxnId,
           id: paymentId,
           email: targetEmail,
+          org,
           plan,
           pieces,
           days,
@@ -7109,6 +7301,8 @@ export default async function handler(req: any, res: any) {
           currency,
           note,
           status: 'pending',
+          sentToChat: true,
+          paddleWarning,
           checkoutUrl,
           paymentUrl: checkoutUrl,
           link: checkoutUrl,
@@ -7136,9 +7330,17 @@ export default async function handler(req: any, res: any) {
           100,
           Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20)
         );
+        const filterVal = String(getQueryParam(req, url, 'filter') || parsedBody?.filter || 'active').toLowerCase();
         const map = await getAnalystThreadsMap();
         const threads = Object.values(map || {})
-          .filter((t: any) => t && t.email)
+          .filter((t: any) => {
+            if (!t || !t.email || t.source === 'feedback') return false;
+            if (filterVal === 'archived') return Boolean(t.archived_at);
+            if (filterVal === 'unread') return !t.archived_at && Number(t.unreadForAdmin || 0) > 0;
+            if (filterVal === 'all') return true;
+            return !t.archived_at;
+          })
+          .map((t: any) => ({ ...t, source: 'messages' }))
           .sort((a: any, b: any) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
         const total = threads.length;
         const startIdx = (pageVal - 1) * limitVal;
@@ -7146,6 +7348,8 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({
           ok: true,
           success: true,
+          source: 'messages',
+          filter: filterVal,
           total,
           page: pageVal,
           limit: limitVal,
@@ -13638,27 +13842,21 @@ export default async function handler(req: any, res: any) {
           started_by: adminAuth.email,
           reason: reasonText,
         });
+        // Point 8: Clear client maintenance messages on start/end (manual+auto)
+        const clearedMessages = await clearClientMaintenanceNotificationsInDb().catch(() => 0);
         await recordAdminAuditLogEverywhere({
           adminEmail: adminAuth.email,
           targetEmail: 'system:maintenance',
-          action: 'setMaintenance',
-          reason: reasonText,
-          details: { ...maintRecord, via: adminAuth.via },
+          action: nextMaint ? 'maintenance_enabled' : 'maintenance_disabled',
+          reason: `${nextMaint ? 'Maintenance ENABLED' : 'Maintenance DISABLED'} by ${adminAuth.email}: ${reasonText}`,
+          details: { ...maintRecord, clearedClientMessages: clearedMessages, via: adminAuth.via },
           ip: getClientIp(req),
         });
-        await createNotificationInDb({
-          user_email: 'all',
-          type: 'maintenance_update',
-          title: 'تحديث جديد في التطبيق',
-          body: nextMaint
-            ? reasonText || 'التطبيق في وضع الصيانة مؤقتاً لإجراء تحديثات.'
-            : reasonText || 'تم تحديث التطبيق وعاد للعمل بشكل كامل.',
-          link: '/',
-        }).catch(() => {});
         return res.status(200).json({
           ok: true,
           success: true,
           maintenance: maintRecord.enabled,
+          clearedClientMessages: clearedMessages,
           ...maintRecord,
         });
       }
@@ -13674,8 +13872,15 @@ export default async function handler(req: any, res: any) {
             ...(adminAuth.code ? { code: adminAuth.code } : {}),
           });
         }
-        const list = await getFeedbackListFromDb(200).catch(() => []);
-        return res.status(200).json({ ok: true, success: true, items: list, feedback: list, count: list.length });
+        const filterVal = String(getQueryParam(req, url, 'filter') || parsedBody?.filter || 'active').toLowerCase();
+        const rawList = await getFeedbackListFromDb(200).catch(() => []);
+        const list = rawList.filter((item) => {
+          if (filterVal === 'archived') return Boolean(item.archived_at);
+          if (filterVal === 'unread') return !item.archived_at && !item.read_at;
+          if (filterVal === 'all') return true;
+          return !item.archived_at;
+        });
+        return res.status(200).json({ ok: true, success: true, source: 'feedback', filter: filterVal, items: list, feedback: list, count: list.length });
       }
 
       case 'feedbackmarkread':
@@ -13690,15 +13895,328 @@ export default async function handler(req: any, res: any) {
           });
         }
         const feedbackId = String(parsedBody?.id || getQueryParam(req, url, 'id') || '').trim();
+        const markAll = !feedbackId || feedbackId === 'all';
+        const resMeta = await updateFeedbackMetaInDb(feedbackId, {
+          read_at: new Date().toISOString(),
+          markAllRead: markAll,
+        });
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          id: feedbackId || 'all',
+          read_at: new Date().toISOString(),
+          updatedCount: resMeta.updatedCount,
+          read: true,
+        });
+      }
+
+      case 'feedbackarchive':
+      case 'feedback-archive': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const feedbackId = String(parsedBody?.id || getQueryParam(req, url, 'id') || '').trim();
+        const unarchive = Boolean(parsedBody?.unarchive);
+        if (!feedbackId) {
+          return res.status(400).json({ ok: false, error: 'Feedback id required' });
+        }
+        const resMeta = await updateFeedbackMetaInDb(feedbackId, {
+          archived_at: unarchive ? null : new Date().toISOString(),
+        });
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          id: feedbackId,
+          archived: !unarchive,
+          updatedCount: resMeta.updatedCount,
+        });
+      }
+
+      case 'messagemarkread':
+      case 'message-mark-read': {
+        const sessionEmail = await getSessionEmailFromReq(req);
+        const isAdminReq = await verifyAdminCodeRequest(req, parsedBody, url).then((r) => r.ok).catch(() => false);
+        const targetEmail = normalizeEmail(String(parsedBody?.email || getQueryParam(req, url, 'email') || sessionEmail || '').trim());
+        const messageId = String(parsedBody?.messageId || parsedBody?.id || '').trim();
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({ ok: false, error: 'Valid email is required' });
+        }
+        if (isAdminReq && parsedBody?.asAdmin !== false) {
+          const updated = await updateThreadMetaInDb(targetEmail, { markRead: true });
+          return res.status(200).json({ ok: true, success: true, read_at: updated?.read_at || new Date().toISOString(), thread: updated });
+        }
+        const updated = await markClientThreadReadInDb(targetEmail, messageId || undefined);
+        return res.status(200).json({ ok: true, success: true, unreadCount: Number(updated?.unreadForClient || 0) });
+      }
+
+      case 'messagearchive':
+      case 'message-archive': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const targetEmail = normalizeEmail(String(parsedBody?.email || getQueryParam(req, url, 'email') || '').trim());
+        const unarchive = Boolean(parsedBody?.unarchive);
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({ ok: false, error: 'Valid thread email is required' });
+        }
+        const updated = await updateThreadMetaInDb(targetEmail, {
+          archived_at: unarchive ? null : new Date().toISOString(),
+        });
+        return res.status(200).json({ ok: true, success: true, email: targetEmail, archived: !unarchive, thread: updated });
+      }
+
+      case 'getorders':
+      case 'get-orders': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const limit = Math.min(1000, Math.max(1, Number(getQueryParam(req, url, 'limit') || 200)));
+        const orders = await getOrdersListFromDb(limit).catch(() => []);
+        const totalRevenue = orders.reduce((s, o) => s + (Number(o.amount) || 0), 0);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          count: orders.length,
+          totalRevenue: Math.round(totalRevenue * 100) / 100,
+          orders,
+        });
+      }
+
+      case 'creatediscount':
+      case 'create-discount': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, error: 'Method not allowed' });
+        }
+        const code = String(parsedBody?.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+        const discType: 'percent' | 'flat' = String(parsedBody?.type || 'percent').toLowerCase() === 'flat' ? 'flat' : 'percent';
+        const rawAmt = Number(parsedBody?.amount ?? 0);
+        const expires = parsedBody?.expires ? new Date(parsedBody.expires).toISOString() : null;
+        const maxUses = parsedBody?.max_uses ? Math.max(1, Math.floor(Number(parsedBody.max_uses))) : null;
+        const planRestrict = parsedBody?.plan ? String(parsedBody.plan).trim() : null;
+
+        if (!code || !Number.isFinite(rawAmt) || rawAmt <= 0) {
+          return res.status(400).json({ ok: false, error: 'Valid code and positive amount are required.' });
+        }
+        if (discType === 'percent' && rawAmt > 100) {
+          return res.status(400).json({ ok: false, error: 'Percent discount cannot exceed 100%.' });
+        }
+
+        const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
+        if (!paddleKey) {
+          return res.status(503).json({
+            ok: false,
+            error: 'PADDLE_API_KEY is not configured on the server. Cannot create Paddle discount.',
+          });
+        }
+        const paddleEnvInfo = resolvePaddleEnv();
+        const paddlePayload: Record<string, any> = {
+          description: `AQARI ${code} (${discType === 'percent' ? `${rawAmt}%` : `$${rawAmt}`})`,
+          type: discType === 'percent' ? 'percentage' : 'flat',
+          amount: discType === 'percent' ? String(Math.round(rawAmt)) : String(Math.round(rawAmt * 100)),
+          code,
+          enabled_for_checkout: true,
+          ...(discType === 'flat' ? { currency_code: 'USD' } : {}),
+          ...(maxUses ? { usage_limit: maxUses } : {}),
+          ...(expires ? { expires_at: expires } : {}),
+        };
+        const pRes = await fetch(`${paddleEnvInfo.baseUrl}/discounts`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${paddleKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(paddlePayload),
+        });
+        const pData: any = await pRes.json().catch(() => ({}));
+        if (!pRes.ok) {
+          const exactErr = String(pData?.error?.detail || pData?.error?.code || JSON.stringify(pData?.error || pData) || `Paddle HTTP ${pRes.status}`);
+          return res.status(pRes.status >= 400 ? pRes.status : 400).json({
+            ok: false,
+            success: false,
+            error: `Paddle rejected discount: ${exactErr}`,
+            paddleError: pData?.error || null,
+          });
+        }
+        const saved = await saveDiscountRecordToDb({
+          id: `dsc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          paddle_discount_id: pData?.data?.id || null,
+          code,
+          type: discType,
+          amount: rawAmt,
+          expires,
+          max_uses: maxUses,
+          used_count: 0,
+          plan: planRestrict,
+          active: true,
+          created_at: new Date().toISOString(),
+          created_by: adminAuth.email,
+        });
         await recordAdminAuditLogEverywhere({
+          action: 'discount_created',
           adminEmail: adminAuth.email,
-          targetEmail: 'system:feedback',
-          action: 'feedbackMarkRead',
-          reason: `Marked feedback ${feedbackId || 'all'} read`,
-          details: { id: feedbackId || 'all', via: adminAuth.via },
+          targetEmail: `discount:${code}`,
+          reason: `Created Paddle discount ${code} (${discType === 'percent' ? `${rawAmt}%` : `$${rawAmt}`})`,
+          details: saved,
           ip: getClientIp(req),
         });
-        return res.status(200).json({ ok: true, success: true, id: feedbackId || 'all', read: true });
+        return res.status(200).json({ ok: true, success: true, discount: saved });
+      }
+
+      case 'listdiscounts':
+      case 'list-discounts': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const discounts = await getDiscountsListFromDb().catch(() => []);
+        return res.status(200).json({ ok: true, success: true, count: discounts.length, discounts });
+      }
+
+      case 'deactivatediscount':
+      case 'deactivate-discount': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const target = String(parsedBody?.code || parsedBody?.id || '').trim();
+        if (!target) return res.status(400).json({ ok: false, error: 'code or id is required' });
+        const updated = await updateDiscountRecordInDb(target, { active: false });
+        if (!updated) return res.status(404).json({ ok: false, error: 'Discount not found' });
+        const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
+        if (paddleKey && updated.paddle_discount_id) {
+          const paddleEnvInfo = resolvePaddleEnv();
+          await fetch(`${paddleEnvInfo.baseUrl}/discounts/${encodeURIComponent(updated.paddle_discount_id)}`, {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${paddleKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'archived', enabled_for_checkout: false }),
+          }).catch(() => {});
+        }
+        await recordAdminAuditLogEverywhere({
+          action: 'discount_deactivated',
+          adminEmail: adminAuth.email,
+          targetEmail: `discount:${updated.code}`,
+          reason: `Deactivated discount ${updated.code}`,
+          details: { code: updated.code, paddle_discount_id: updated.paddle_discount_id },
+          ip: getClientIp(req),
+        });
+        return res.status(200).json({ ok: true, success: true, discount: updated });
+      }
+
+      case 'validatediscount':
+      case 'validate-discount': {
+        const code = String(getQueryParam(req, url, 'code') || parsedBody?.code || '').trim().toUpperCase();
+        if (!code) return res.status(400).json({ ok: false, error: 'Code is required' });
+        const discounts = await getDiscountsListFromDb().catch(() => []);
+        const found = discounts.find((d) => d.code.toUpperCase() === code && d.active);
+        if (!found) return res.status(404).json({ ok: false, valid: false, error: 'Invalid or inactive discount code' });
+        if (found.expires && Date.now() > Date.parse(found.expires)) {
+          return res.status(400).json({ ok: false, valid: false, error: 'Discount code has expired' });
+        }
+        if (found.max_uses && found.used_count >= found.max_uses) {
+          return res.status(400).json({ ok: false, valid: false, error: 'Discount code reached usage limit' });
+        }
+        return res.status(200).json({
+          ok: true,
+          valid: true,
+          code: found.code,
+          type: found.type,
+          amount: found.amount,
+          plan: found.plan,
+          paddle_discount_id: found.paddle_discount_id,
+        });
+      }
+
+      case 'updatebenchmarksnow':
+      case 'update-benchmarks-now': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const beforeList = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+        const result = await runAiBenchmarkResearch({ force: true });
+        const afterList = result.liveBenchmarks || beforeList;
+        const changes: Array<{ city: string; field: string; old: any; new: any; source: string }> = [];
+        for (const after of afterList) {
+          const prev = beforeList.find((b) => b.city.toLowerCase() === after.city.toLowerCase());
+          if (!prev) continue;
+          const fields: Array<keyof typeof after> = [
+            'pricePerSqmUSD',
+            'grossYield',
+            'avgCapRate',
+            'avgRentYield',
+            'transferTax',
+            'benchmarkInflationPct',
+            'goldenVisa',
+            'rentalGrowthYoY',
+          ];
+          for (const f of fields) {
+            if ((prev as any)[f] !== undefined && (after as any)[f] !== undefined && String((prev as any)[f]) !== String((after as any)[f])) {
+              const entry = {
+                city: after.city,
+                field: String(f),
+                old: (prev as any)[f],
+                new: (after as any)[f],
+                source: after.sourceName || 'Verified Benchmark',
+                date: new Date().toISOString(),
+              };
+              changes.push(entry);
+              await appendBenchmarkChangeLogToDb(entry).catch(() => {});
+            }
+          }
+        }
+        await recordAdminAuditLogEverywhere({
+          action: 'benchmark_update',
+          adminEmail: adminAuth.email,
+          targetEmail: 'system:benchmarks',
+          reason: result.unavailable
+            ? 'Benchmark refresh kept previous verified data (source unavailable)'
+            : `Updated benchmarks (${changes.length} field changes)`,
+          details: { unavailable: result.unavailable, queued: result.queue.length, changesCount: changes.length },
+          ip: getClientIp(req),
+        });
+        await createNotificationInDb({
+          user_email: 'loomorastudios@gmail.com',
+          type: 'benchmark_update',
+          title: result.unavailable ? 'Benchmarks refresh warning' : `Benchmarks refreshed (${result.queue.length} queued)`,
+          body: result.message,
+          link: '/admin',
+        }).catch(() => {});
+        return res.status(200).json({ ...result, changesCount: changes.length, changes });
+      }
+
+      case 'getbenchmarkchangelog':
+      case 'get-benchmark-change-log': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const logs = await getBenchmarkChangeLogFromDb(200).catch(() => []);
+        return res.status(200).json({ ok: true, success: true, logs, count: logs.length });
+      }
+
+      case 'getauditreports':
+      case 'get-audit-reports': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const reports = await getAuditReportsFromDb(50).catch(() => []);
+        return res.status(200).json({ ok: true, success: true, reports, count: reports.length });
+      }
+
+      case 'markauditseen':
+      case 'mark-audit-seen': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const reportId = String(parsedBody?.id || getQueryParam(req, url, 'id') || 'all').trim();
+        const updated = await markAuditReportSeenInDb(reportId);
+        return res.status(200).json({ ok: true, success: true, id: reportId, hidden_from_security: true, updated });
       }
 
       case 'securityalerts':
@@ -13968,11 +14486,11 @@ export default async function handler(req: any, res: any) {
 
         await runCheck('logo_files', 'external', async () => {
           const fsMod = await import('node:fs');
-          const reqFiles = ['public/logo-main.png', 'public/pwa-192x192.png', 'public/pwa-512x512.png'];
+          const reqFiles = ['public/logo-main.png', 'public/icon-192.png', 'public/icon-512.png'];
           const missing = reqFiles.filter((f) => !fsMod.existsSync(f));
           return {
             status: missing.length === 0 ? 'pass' : 'fail',
-            details: missing.length === 0 ? 'All 3 logo files present' : `Missing: ${missing.join(', ')}`,
+            details: missing.length === 0 ? 'All 3 Gold A logo files present' : `Missing: ${missing.join(', ')}`,
           };
         });
 
@@ -13984,14 +14502,26 @@ export default async function handler(req: any, res: any) {
           { pass: 0, fail: 0, warn: 0 }
         );
         const finished_at = new Date().toISOString();
+        const reportRecord = {
+          id: `aud_rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          started_at,
+          finished_at,
+          summary: { total: checks.length, ...summary },
+          checks,
+          triggered_by: adminAuth.email,
+          seen_at: null,
+          hidden_from_security: false,
+        };
+        await saveAuditReportToDb(reportRecord).catch(() => {});
 
         return res.status(200).json({
           ok: true,
           success: true,
+          reportId: reportRecord.id,
           started_at,
           finished_at,
           checks,
-          summary,
+          summary: reportRecord.summary,
         });
       }
 
@@ -15055,7 +15585,7 @@ export default async function handler(req: any, res: any) {
               const extraCredits = Math.max(0, Number(targetRec.extra_credits || 0));
               const { user: activatedEnt } = await updatePlanInStore({
                 emailOrUserId: targetEmail,
-                newPlan: 'enterprise',
+                newPlan: 'institutional',
                 period: entDays >= 300 ? 'yearly' : 'monthly',
                 reason: `Auto-activated ${entPlan} via Paddle webhook`,
                 adminEmail: 'paddle-webhook',
@@ -15079,11 +15609,26 @@ export default async function handler(req: any, res: any) {
               });
               finalUserRecord = (activatedEnt as any) || targetRec;
 
+              await appendOrderRecordToDb({
+                txn_id: orderId,
+                email: targetEmail,
+                name: targetRec.name || targetEmail.split('@')[0],
+                plan: entPlan,
+                amount: entAmount,
+                currency: String(dataObj?.currency_code || 'USD').toUpperCase(),
+                pieces: entPieces,
+                date: new Date(entNow).toISOString(),
+                source: 'Custom',
+                status: 'completed',
+                activated_by: 'paddle-webhook',
+                discount_code: dataObj?.discount_id || null,
+              }).catch(() => {});
+
               await recordAdminAuditLogEverywhere({
-                action: 'CUSTOM_ENTERPRISE_PAYMENT_COMPLETED',
+                action: 'custom_activation',
                 adminEmail: 'paddle-webhook',
                 targetEmail,
-                reason: `Auto-activated ${entPlan} (${entPieces} pieces, ${entDays}d)`,
+                reason: `Auto-activated ${entPlan} (${entPieces} pieces, ${entDays}d, $${entAmount})`,
                 details: { orderId, plan: entPlan, pieces: entPieces, days: entDays, amount: entAmount },
                 ip: getClientIp(req),
               }).catch(() => {});
@@ -15102,10 +15647,25 @@ export default async function handler(req: any, res: any) {
               creditsAdded = 0;
             } else {
               creditsAdded = matchedCreditPack.credits;
-              await logAdminAction({
+              await appendOrderRecordToDb({
+                txn_id: orderId,
+                email: targetEmail,
+                name: existingDb?.name || targetEmail.split('@')[0],
+                plan: matchedCreditPack.label,
+                amount: matchedCreditPack.priceUSD,
+                currency: 'USD',
+                pieces: creditsAdded,
+                date: new Date().toISOString(),
+                source: 'Paddle Webhook',
+                status: 'completed',
+                activated_by: 'paddle-webhook',
+                discount_code: dataObj?.discount_id || null,
+              }).catch(() => {});
+              await recordAdminAuditLogEverywhere({
                 adminEmail: 'paddle-webhook',
                 targetEmail,
-                action: 'PAYMENT_COMPLETED',
+                action: 'credit_purchase',
+                reason: `Purchased ${matchedCreditPack.label} (+${creditsAdded} pieces, $${matchedCreditPack.priceUSD})`,
                 details: {
                   transactionId: orderId,
                   purchaseType: 'credit_pack',
@@ -15193,10 +15753,41 @@ export default async function handler(req: any, res: any) {
                   paymentProvider: 'paddle',
                   paymentIntentId: orderId,
                 });
-                await logAdminAction({
+                await appendOrderRecordToDb({
+                  txn_id: orderId,
+                  email: targetEmail,
+                  name: existingDb?.name || targetEmail.split('@')[0],
+                  plan: PLAN_DEFINITIONS[resolvedPlan].displayName,
+                  amount: amountUSD > 0 ? amountUSD : periodTerms.price,
+                  currency: 'USD',
+                  pieces: periodTerms.analyses,
+                  date: new Date(purchaseNow).toISOString(),
+                  source: 'Paddle Webhook',
+                  status: 'completed',
+                  activated_by: 'paddle-webhook',
+                  discount_code: dataObj?.discount_id || null,
+                }).catch(() => {});
+                if (dataObj?.discount_id) {
+                  const usedDisc = await getDiscountsListFromDb()
+                    .then((ds) => ds.find((d) => d.paddle_discount_id === dataObj.discount_id))
+                    .catch(() => null);
+                  if (usedDisc) {
+                    await updateDiscountRecordInDb(usedDisc.id, { used_count: (usedDisc.used_count || 0) + 1 }).catch(() => {});
+                    await recordAdminAuditLogEverywhere({
+                      action: 'discount_used',
+                      adminEmail: 'paddle-webhook',
+                      targetEmail,
+                      reason: `Discount ${usedDisc.code} used on ${PLAN_DEFINITIONS[resolvedPlan].displayName}`,
+                      details: { code: usedDisc.code, orderId },
+                      ip: getClientIp(req),
+                    }).catch(() => {});
+                  }
+                }
+                await recordAdminAuditLogEverywhere({
                   adminEmail: 'paddle-webhook',
                   targetEmail,
-                  action: 'PAYMENT_COMPLETED',
+                  action: 'package_purchase',
+                  reason: `Purchased ${PLAN_DEFINITIONS[resolvedPlan].displayName} (${resolvedPeriod}) — $${amountUSD > 0 ? amountUSD : periodTerms.price}`,
                   details: {
                     transactionId: orderId,
                     purchaseType: 'plan',
@@ -18307,6 +18898,15 @@ Return JSON with:
           });
         }
 
+        const dupOrderEarly = await hasOrderTxnInDb(orderId).catch(() => false);
+        if (dupOrderEarly) {
+          return res.status(409).json({
+            success: false,
+            error: 'duplicate transaction_id',
+            code: 'DUPLICATE_ORDER',
+          });
+        }
+
         await getUserFromDb(targetEmail);
         const rawPackId = String(body.packId || body.pack_id || '').trim();
         let updatedUser: ServerUserRecord;
@@ -18387,11 +18987,25 @@ Return JSON with:
           appliedLabel = `${PLAN_DEFINITIONS[planKey].displayName} (${requestedPeriod})`;
         }
 
+        await appendOrderRecordToDb({
+          txn_id: orderId,
+          email: targetEmail,
+          name: updatedUser?.name || targetEmail.split('@')[0],
+          plan: appliedLabel,
+          amount: Number(body.amount || 0),
+          currency: 'USD',
+          pieces: Number(updatedUser?.analyses_left || 0),
+          date: new Date().toISOString(),
+          source: 'Manual',
+          status: 'completed',
+          activated_by: adminAuth.email,
+        }).catch(() => {});
+
         await recordAdminAuditLogEverywhere({
-          action: action === 'admin-manual-verify' ? 'admin-manual-verify' : 'admin-verify-order',
+          action: action === 'admin-manual-verify' ? 'manual_plan_activation' : 'admin-verify-order',
           adminEmail: adminAuth.email,
           targetEmail,
-          reason: String(body.reason || `Verified order ${orderId}`),
+          reason: String(body.reason || `Verified order ${orderId} — ${appliedLabel}`),
           details: { order_id: orderId, applied: appliedLabel, via: adminAuth.via },
           ip: getClientIp(req),
         });
@@ -18839,6 +19453,19 @@ Return JSON with:
             'benchmarksStatus',
             'auditLog',
             'runFullAudit',
+            'getAuditReports',
+            'markAuditSeen',
+            'messageMarkRead',
+            'messageArchive',
+            'feedbackArchive',
+            'getOrders',
+            'createDiscount',
+            'listDiscounts',
+            'deactivateDiscount',
+            'validateDiscount',
+            'updateBenchmarksNow',
+            'getBenchmarkChangeLog',
+            'trackFeatureUsage',
             'getMarketBenchmarks',
             'adminUpdateBenchmark',
             'refreshBenchmarksAI',
