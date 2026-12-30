@@ -2906,9 +2906,9 @@ function AppContent() {
                     >
                       <div className="flex flex-wrap items-center gap-2 text-zinc-200">
                         <Clock className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                        {isPlanExpiredLocked ? (
+                        {isPlanExpiredLocked || isFreeLimitReached ? (
                           <span className="font-bold text-rose-300">
-                            Plan expired - Renew to continue ({planLabel})
+                            {lang === 'ar' ? 'انتهت الباقة - جدد للمتابعة' : 'Plan expired - Renew to continue'}
                           </span>
                         ) : isExpiredNotice ? (
                           <span>
@@ -2924,119 +2924,19 @@ function AppContent() {
                           </span>
                         )}
                       </div>
-                      {(planKey === 'free' || isExpiredNotice || isPlanExpiredLocked || daysLeft <= 3) && (
+                      {(planKey === 'free' || isExpiredNotice || isPlanExpiredLocked || isFreeLimitReached || daysLeft <= 3) && (
                         <button
                           type="button"
                           onClick={handleGoToHomePricing}
                           className="px-3.5 py-2 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs transition cursor-pointer min-h-[44px] sm:min-h-[36px] shrink-0"
                         >
-                          {isExpiredNotice || isPlanExpiredLocked ? 'Upgrade / Renew' : 'View Plans'}
+                          {isExpiredNotice || isPlanExpiredLocked || isFreeLimitReached ? (lang === 'ar' ? 'ترقية / تجديد' : 'Upgrade / Renew') : 'View Plans'}
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Non-blocking Inline Upgrade Card when Free Analyses Limit Reached */}
-                  {isFreeLimitReached && (
-                    <section
-                      aria-label="Free limit upgrade options"
-                      className="max-w-7xl mx-auto px-4 lg:px-8 pt-4 relative z-20"
-                    >
-                      <div className="glass-panel rounded-2xl border border-[#D4AF37]/40 p-5 sm:p-6 space-y-4">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div>
-                            <h2 className="text-lg font-bold text-white tracking-tight">
-                              You used 3 free analyses. Upgrade to continue.
-                            </h2>
-                            <p className="text-xs text-zinc-400 mt-0.5">
-                              Your past analyses and reports remain available. Choose a one-time pass below (Monthly 30d or Yearly 360d on Pricing page):
-                            </p>
-                          </div>
-                        </div>
 
-                        <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={inlineRefundAccepted}
-                            onChange={(e) => {
-                              setInlineRefundAccepted(e.target.checked);
-                              setInlineCheckoutError(null);
-                            }}
-                            className="mt-0.5 rounded border-white/20 bg-black text-[#D4AF37] focus:ring-[#D4AF37]"
-                          />
-                          <span>
-                            I agree to the{' '}
-                            <button
-                              type="button"
-                              onClick={() => navigateLegal('refund')}
-                              className="text-[#D4AF37] underline cursor-pointer"
-                            >
-                              7-Day Refund &amp; Issue Policy
-                            </button>{' '}
-                            (One-time payment, no renewal).
-                          </span>
-                        </label>
-
-                        {inlineCheckoutError && (
-                          <div
-                            role="alert"
-                            className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-xs font-mono text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                          >
-                            <span>{inlineCheckoutError}</span>
-                            {lastInlineFailedPlan && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const target = lastInlineFailedPlan;
-                                  void triggerInlineSubscribe(target);
-                                }}
-                                className="px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs min-h-[44px] sm:min-h-[36px] shrink-0 cursor-pointer"
-                              >
-                                Retry
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                          {(['starter', 'pro', 'enterprise'] as const).map((tierKey) => {
-                            const dyn = findPlanPricing(pricingData, tierKey);
-                            const cfg = PLANS[tierKey];
-                            const price = dyn?.activePrice ?? cfg.launchPrice;
-                            const analysesCount = dyn?.analysesLimit ?? cfg.analysesLimit;
-                            return (
-                              <div
-                                key={tierKey}
-                                className="p-4 rounded-xl bg-black/60 border border-white/[0.1] flex flex-col justify-between gap-3"
-                              >
-                                <div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-mono font-bold text-[#D4AF37]">
-                                      {cfg.displayName}
-                                    </span>
-                                    <span className="text-lg font-bold text-white tabular-nums">
-                                      ${price}
-                                    </span>
-                                  </div>
-                                  <div className="text-xs text-zinc-400 mt-1">
-                                    {analysesCount} analyses · 30-day access · Server PDF
-                                  </div>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={inlineCheckoutLoading !== null}
-                                  onClick={() => void triggerInlineSubscribe(tierKey)}
-                                  className="w-full py-2.5 px-4 rounded-xl bg-[#D4AF37] hover:brightness-110 disabled:opacity-60 text-black font-bold text-xs font-mono transition cursor-pointer min-h-[44px]"
-                                >
-                                  {inlineCheckoutLoading === tierKey ? 'Opening...' : 'Subscribe'}
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </section>
-                  )}
 
                   {showEmptyStateGuide &&
                     (user.analysesUsed ?? 0) === 0 &&
@@ -3198,61 +3098,25 @@ function AppContent() {
                       </section>
                     )}
 
-                  {isPlanExpiredLocked ? (
-                    <section
-                      aria-label="Expired Plan Lock"
-                      className="max-w-4xl mx-auto px-4 lg:px-8 pt-8 pb-4 relative z-20"
-                    >
-                      <div className="glass-panel rounded-3xl border border-rose-500/40 bg-rose-950/15 p-8 sm:p-10 text-center space-y-5">
-                        <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/35 mx-auto flex items-center justify-center">
-                          <Lock className="w-7 h-7 text-rose-400" />
-                        </div>
-                        <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-                          Plan expired - Renew to continue
-                        </h2>
-                        <p className="text-sm text-zinc-300 max-w-lg mx-auto leading-relaxed">
-                          Your {planLabel} pass has expired with 0 Extra Pieces remaining. New calculations, simulators, and exports are paused — your saved My Analyses &amp; Saved Properties remain available below in read-only view.
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                          <button
-                            type="button"
-                            onClick={handleGoToHomePricing}
-                            className="px-6 py-3 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] hover:brightness-110 text-black font-black text-xs sm:text-sm font-mono uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer shadow-lg"
-                          >
-                            <span>Upgrade</span>
-                            <ArrowRight className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleGoToHome}
-                            className="px-5 py-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 text-xs font-mono text-white cursor-pointer"
-                          >
-                            Back to Homepage
-                          </button>
-                        </div>
-                      </div>
-                    </section>
-                  ) : (
-                    <Suspense fallback={<DashboardSkeleton label="Initializing Terminal..." />}>
-                      <TerminalDashboard
-                        user={user}
-                        currentCurrency={currency}
-                        onCurrencyChange={handleCurrencyChange}
-                        config={config}
-                        pricingData={pricingData}
-                        marketLive={marketLive}
-                        onSignOut={handleSignOut}
-                        onGoToHome={handleGoToHome}
-                        onGoToPricing={handleGoToHomePricing}
-                        onOpenRenewal={() => setIsRenewalOpen(true)}
-                        onUpdateUser={handleSaveUser}
-                        onOpenAuth={() => setIsAuthOpen(true)}
-                        onOpenLegal={navigateLegal}
-                        initialToast={terminalToast}
-                        lang={lang}
-                      />
-                    </Suspense>
-                  )}
+                  <Suspense fallback={<DashboardSkeleton label="Initializing Terminal..." />}>
+                    <TerminalDashboard
+                      user={user}
+                      currentCurrency={currency}
+                      onCurrencyChange={handleCurrencyChange}
+                      config={config}
+                      pricingData={pricingData}
+                      marketLive={marketLive}
+                      onSignOut={handleSignOut}
+                      onGoToHome={handleGoToHome}
+                      onGoToPricing={handleGoToHomePricing}
+                      onOpenRenewal={() => setIsRenewalOpen(true)}
+                      onUpdateUser={handleSaveUser}
+                      onOpenAuth={() => setIsAuthOpen(true)}
+                      onOpenLegal={navigateLegal}
+                      initialToast={terminalToast}
+                      lang={lang}
+                    />
+                  </Suspense>
 
                   {/* Saved Properties (Read-Only) */}
                   {Array.isArray(user.savedAnalyses) && user.savedAnalyses.length > 0 && (
@@ -3375,7 +3239,7 @@ function AppContent() {
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={exportingHistoryId === item.id || isPlanExpiredLocked}
+                                      disabled={exportingHistoryId === item.id}
                                       onClick={() => {
                                         setExportingHistoryId(item.id);
                                         void exportAnalysisPdfFromServer(item.id)
@@ -3387,9 +3251,7 @@ function AppContent() {
                                     >
                                       <Download className="w-3.5 h-3.5" />
                                       <span>
-                                        {isPlanExpiredLocked
-                                          ? 'Renew to export'
-                                          : exportingHistoryId === item.id
+                                        {exportingHistoryId === item.id
                                           ? 'Exporting...'
                                           : 'Export PDF'}
                                       </span>
@@ -3443,7 +3305,7 @@ function AppContent() {
                                           </button>
                                           <button
                                             type="button"
-                                            disabled={exportingHistoryId === item.id || isPlanExpiredLocked}
+                                            disabled={exportingHistoryId === item.id}
                                             onClick={() => {
                                               setExportingHistoryId(item.id);
                                               void exportAnalysisPdfFromServer(item.id)
@@ -3453,9 +3315,7 @@ function AppContent() {
                                             }}
                                             className="px-3 py-1.5 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] cursor-pointer disabled:opacity-60"
                                           >
-                                            {isPlanExpiredLocked
-                                              ? 'Renew to export'
-                                              : exportingHistoryId === item.id
+                                            {exportingHistoryId === item.id
                                               ? 'Exporting...'
                                               : 'Export PDF'}
                                           </button>
@@ -4515,7 +4375,7 @@ function AppContent() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={exportingHistoryId === viewingHistoryItem.id || isUserPlanExpiredLocked(user)}
+                  disabled={exportingHistoryId === viewingHistoryItem.id}
                   onClick={() => {
                     setExportingHistoryId(viewingHistoryItem.id);
                     void exportAnalysisPdfFromServer(viewingHistoryItem.id)
@@ -4525,9 +4385,7 @@ function AppContent() {
                   }}
                   className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:brightness-110 text-black font-bold text-xs font-mono cursor-pointer min-h-[44px] disabled:opacity-60"
                 >
-                  {isUserPlanExpiredLocked(user)
-                    ? 'Plan expired - Renew to export'
-                    : exportingHistoryId === viewingHistoryItem.id
+                  {exportingHistoryId === viewingHistoryItem.id
                     ? 'Exporting...'
                     : 'Export PDF'}
                 </button>

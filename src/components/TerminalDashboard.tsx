@@ -5132,11 +5132,15 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'analyze'}
                   onClick={() => { setActiveTab('analyze'); setMobileSidebarOpen(false); }}
+                  className={isAccountLocked ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <Calculator className="w-4 h-4" />
                     <span>{isAr ? 'تحليل عقار جديد' : 'Analyze New Property'}</span>
                   </span>
+                  {isAccountLocked && (
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'analyze' ? 'text-black' : 'text-[#D4AF37]'}`} />
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
@@ -5144,11 +5148,15 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'fileanalyze'}
                   onClick={() => { setActiveTab('fileanalyze'); setMobileSidebarOpen(false); }}
+                  className={isAccountLocked ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <FileUp className="w-4 h-4" />
                     <span>{isAr ? 'تحليل صورة / PDF' : 'Analyze Image / PDF'}</span>
                   </span>
+                  {isAccountLocked && (
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'fileanalyze' ? 'text-black' : 'text-[#D4AF37]'}`} />
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
@@ -5156,11 +5164,15 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'studio'}
                   onClick={() => { setActiveTab('studio'); setMobileSidebarOpen(false); }}
+                  className={isAccountLocked ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <Sparkles className="w-4 h-4" />
                     <span>{isAr ? 'استوديو العقار الذكي' : 'AI Property Studio'}</span>
                   </span>
+                  {isAccountLocked && (
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'studio' ? 'text-black' : 'text-[#D4AF37]'}`} />
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
@@ -5168,6 +5180,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'dealfinder'}
                   onClick={() => { setActiveTab('dealfinder'); setMobileSidebarOpen(false); }}
+                  className={!canDealFinder ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <Radar className="w-4 h-4" />
@@ -5183,6 +5196,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'forecast'}
                   onClick={() => { setActiveTab('forecast'); setMobileSidebarOpen(false); }}
+                  className={!canMarketForecast ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <TrendingUp className="w-4 h-4" />
@@ -5198,6 +5212,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'duediligence'}
                   onClick={() => { setActiveTab('duediligence'); setMobileSidebarOpen(false); }}
+                  className={!canDueDiligence ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <ShieldCheck className="w-4 h-4" />
@@ -5213,6 +5228,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'optimizer'}
                   onClick={() => { setActiveTab('optimizer'); setMobileSidebarOpen(false); }}
+                  className={!canPortfolioOptimizer ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <PieChart className="w-4 h-4" />
@@ -5228,6 +5244,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'advisor'}
                   onClick={() => { setActiveTab('advisor'); setMobileSidebarOpen(false); }}
+                  className={!canInstitutionalAdvisor ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <Bot className="w-4 h-4" />
@@ -5243,11 +5260,15 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'comparator'}
                   onClick={() => { setActiveTab('comparator'); setMobileSidebarOpen(false); }}
+                  className={isAccountLocked ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <Scale className="w-4 h-4" />
                     <span>{isAr ? 'مقارن السيناريوهات' : 'Scenario Comparator'}</span>
                   </span>
+                  {isAccountLocked && (
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'comparator' ? 'text-black' : 'text-[#D4AF37]'}`} />
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
@@ -5255,11 +5276,15 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'workspace'}
                   onClick={() => { setActiveTab('workspace'); setMobileSidebarOpen(false); }}
+                  className={isAccountLocked ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <Users className="w-4 h-4" />
                     <span>{isAr ? 'مساحة عمل المؤسسات' : 'Enterprise Workspace'}</span>
                   </span>
+                  {isAccountLocked && (
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'workspace' ? 'text-black' : 'text-[#D4AF37]'}`} />
+                  )}
                 </SidebarMenuButton>
               </SidebarMenuItem>
 
@@ -5279,6 +5304,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 <SidebarMenuButton
                   isActive={activeTab === 'portfolio'}
                   onClick={() => { setActiveTab('portfolio'); setMobileSidebarOpen(false); }}
+                  className={!canPortfolioAgg ? 'opacity-60' : undefined}
                 >
                   <span className="flex items-center gap-3">
                     <Briefcase className="w-4 h-4" />
@@ -5424,6 +5450,24 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </span>
                 </div>
               </div>
+
+              {isAccountLocked && (
+                <div className="p-4 rounded-2xl bg-amber-950/35 border border-[#D4AF37]/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <Lock className="w-4 h-4 text-[#D4AF37] shrink-0 mt-0.5" />
+                    <div className="text-xs font-mono font-bold text-[#D4AF37]">
+                      {isAr ? 'انتهت الباقة - وضع المعاينة للقراءة فقط. جدد للمتابعة.' : 'Plan expired - Read-only preview. Renew to run new analyses.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGoToPricing}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] text-black font-bold text-xs font-mono uppercase tracking-wider cursor-pointer shrink-0"
+                  >
+                    {isAr ? 'اشترك / جدد' : 'Subscribe / Renew'}
+                  </button>
+                </div>
+              )}
 
               {isCreditsOnlyMode && (
                 <div className="p-3.5 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono tabular-nums">
@@ -5625,6 +5669,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h3>
 
                   {/* Property Name, Country & Searchable City Combobox */}
+                  <fieldset disabled={isAccountLocked} className={`space-y-5 ${isAccountLocked ? 'opacity-65' : ''}`}>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label htmlFor="td-asset-title" className="text-xs font-mono text-zinc-400 block mb-1 uppercase">
@@ -6363,6 +6408,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       </div>
                     )}
                   </div>
+                  </fieldset>
 
                   {/* Pre-Run Input Sanity / Outlier Warnings */}
                   {preRunWarnings.length > 0 && (
@@ -10418,7 +10464,25 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
           {/* TAB 1I: SCENARIO COMPARATOR */}
           {activeTab === 'comparator' && (
-            <div className="max-w-6xl mx-auto">
+            <div className="max-w-6xl mx-auto space-y-4">
+              {isAccountLocked && (
+                <div className="p-4 rounded-2xl bg-amber-950/35 border border-[#D4AF37]/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <Lock className="w-4 h-4 text-[#D4AF37] shrink-0 mt-0.5" />
+                    <span className="text-xs font-mono font-bold text-[#D4AF37]">
+                      {isAr ? 'انتهت الباقة - وضع المعاينة للقراءة فقط. جدد للمتابعة.' : 'Plan expired - Read-only preview. Renew to compare new scenarios.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGoToPricing}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] text-black font-bold text-xs font-mono uppercase tracking-wider cursor-pointer shrink-0"
+                  >
+                    {isAr ? 'اشترك / جدد' : 'Subscribe / Renew'}
+                  </button>
+                </div>
+              )}
+              <fieldset disabled={isAccountLocked} className={isAccountLocked ? 'opacity-65' : undefined}>
               <Suspense fallback={<TabSkeleton />}>
               <ScenarioComparatorTab
                 userEmail={user.email}
@@ -10439,12 +10503,31 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 }}
               />
               </Suspense>
+              </fieldset>
             </div>
           )}
 
           {/* TAB 1J: ENTERPRISE WORKSPACE */}
           {activeTab === 'workspace' && (
-            <div className="max-w-6xl mx-auto">
+            <div className="max-w-6xl mx-auto space-y-4">
+              {isAccountLocked && (
+                <div className="p-4 rounded-2xl bg-amber-950/35 border border-[#D4AF37]/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <Lock className="w-4 h-4 text-[#D4AF37] shrink-0 mt-0.5" />
+                    <span className="text-xs font-mono font-bold text-[#D4AF37]">
+                      {isAr ? 'انتهت الباقة - وضع المعاينة للقراءة فقط. جدد للمتابعة.' : 'Plan expired - Read-only preview. Renew to edit workspace.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onGoToPricing}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] text-black font-bold text-xs font-mono uppercase tracking-wider cursor-pointer shrink-0"
+                  >
+                    {isAr ? 'اشترك / جدد' : 'Subscribe / Renew'}
+                  </button>
+                </div>
+              )}
+              <fieldset disabled={isAccountLocked} className={isAccountLocked ? 'opacity-65' : undefined}>
               <Suspense fallback={<TabSkeleton />}>
               <EnterpriseWorkspaceTab
                 userEmail={user.email}
@@ -10454,6 +10537,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 isInstitutional={license.planKey === 'institutional'}
               />
               </Suspense>
+              </fieldset>
             </div>
           )}
 
@@ -10637,16 +10721,29 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                           <div className="flex items-center gap-2">
                             <button
-                              disabled={isAccountLocked || exportingPdfKey !== null}
-                              onClick={() => handleExportPDF(item.property, `saved:${item.id}`)}
-                              className="p-2.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
-                              title="Export PDF Memo (PROFESSIONAL / SOVEREIGN)"
+                              disabled={exportingPdfKey !== null}
+                              onClick={async () => {
+                                const key = `saved:${item.id}`;
+                                setExportingPdfKey(key);
+                                try {
+                                  const { exportAnalysisPdfFromServer } = await import('../utils/pdfExport');
+                                  const filename = await exportAnalysisPdfFromServer(item.id);
+                                  showToast(`Exported PDF: ${filename}`);
+                                } catch (err: any) {
+                                  showToast(err?.message || 'Unable to export saved PDF.');
+                                } finally {
+                                  setExportingPdfKey(null);
+                                }
+                              }}
+                              className="px-2.5 py-2 rounded-lg text-[#D4AF37] hover:text-white bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 border border-[#D4AF37]/30 transition cursor-pointer min-h-[44px] flex items-center justify-center gap-1.5 text-[11px] font-mono disabled:opacity-40 disabled:cursor-not-allowed"
+                              title="Export PDF"
                             >
                               {exportingPdfKey === `saved:${item.id}` ? (
-                                <Loader2 className="w-4 h-4 animate-spin text-[#D4AF37]" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
                               ) : (
-                                <Download className="w-4 h-4" />
+                                <Download className="w-3.5 h-3.5" />
                               )}
+                              <span>{exportingPdfKey === `saved:${item.id}` ? 'Exporting...' : 'Export PDF'}</span>
                             </button>
                             <button
                               onClick={() => handleDeleteSaved(item.id)}

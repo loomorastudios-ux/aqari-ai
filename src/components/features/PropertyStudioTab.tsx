@@ -160,6 +160,11 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
   };
 
   const handleGenerate = async (useAiEnhance: boolean) => {
+    if (isAccountLocked) {
+      setError('Plan expired - Renew to continue.');
+      onOpenRenewal?.();
+      return;
+    }
     const matchedCity = findCityEntry(city, cityId);
     if (!matchedCity) {
       setCityError('City not found, please select from list');

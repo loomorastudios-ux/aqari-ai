@@ -2735,9 +2735,7 @@ function ensureCreditsForAction(user: ServerUserRecord, cost: number) {
         error: lock.error || 'No credits remaining or license expired.',
         code: lock.enterpriseUnconfigured
           ? 'ENTERPRISE_CONTRACT_LIMIT_UNSET'
-          : lock.reason === 'expired'
-          ? 'LICENSE_EXPIRED'
-          : 'NO_ANALYSES_LEFT',
+          : 'PLAN_EXPIRED',
         analyses_left: 0,
         analysesLeft: 0,
         plan_analyses_left: 0,
@@ -12338,7 +12336,7 @@ export default async function handler(req: any, res: any) {
             status: lockState.status,
             analyses_left: lockState.analysesLeft,
             error: lockState.error || 'No credits left or subscription expired. Upgrade to continue.',
-            code: lockState.reason === 'expired' ? 'LICENSE_EXPIRED' : 'CREDITS_EXHAUSTED',
+            code: 'PLAN_EXPIRED',
           });
         }
         const featurePlanKey = getEffectiveFeaturePlanKey(userRecord);
@@ -13150,32 +13148,46 @@ export default async function handler(req: any, res: any) {
         const quotas = resolveEffectiveQuotas(userRecord);
         const featurePlanKey = getEffectiveFeaturePlanKey(userRecord);
 
-        if (lockState.locked) {
+        const reportKind = String(body?.reportKind || '').trim().toLowerCase();
+        const hasSavedAnalysisId = Boolean(
+          getQueryParam(req, url, 'analysisId') ||
+            getQueryParam(req, url, 'id') ||
+            body?.analysisId ||
+            body?.id
+        );
+        const isSavedAnalysisExport =
+          hasSavedAnalysisId && (!reportKind || reportKind === 'analysis' || reportKind === 'saved');
+
+        // Always allow expired/exhausted users to export PDF of their OWN saved analyses.
+        // Only block admin-locked accounts for saved exports; enforce plan/expiry on new/custom reports.
+        if (userRecord.admin_locked) {
           return res.status(403).json({
             success: false,
-            error: lockState.error || 'Account is currently locked',
+            error: userRecord.admin_lock_reason || 'Account locked by Admin.',
             locked: true,
           });
         }
-        if (license.isExpired) {
-          return res.status(403).json({
-            success: false,
-            error: 'Your 30-day plan expired. Buy a plan to unlock exports.',
-            code: 'LICENSE_EXPIRED',
-          });
-        }
-        if (!canUseFeature(featurePlanKey, 'pdfExport')) {
-          return res.status(403).json({
-            success: false,
-            error: getUpgradeMessage('pdfExport'),
-            code: 'FEATURE_LOCKED',
-            feature: 'pdfExport',
-          });
+        if (!isSavedAnalysisExport) {
+          if (lockState.locked || license.isExpired) {
+            return res.status(403).json({
+              success: false,
+              error: lockState.error || 'Your plan expired. Renew to continue.',
+              code: 'PLAN_EXPIRED',
+              locked: true,
+            });
+          }
+          if (!canUseFeature(featurePlanKey, 'pdfExport')) {
+            return res.status(403).json({
+              success: false,
+              error: getUpgradeMessage('pdfExport'),
+              code: 'FEATURE_LOCKED',
+              feature: 'pdfExport',
+            });
+          }
         }
 
         const branding = quotas.whiteLabelEnabled ? userRecord.branding || null : null;
         const isWatermarked = license.planKey === 'free';
-        const reportKind = String(body?.reportKind || '').trim().toLowerCase();
 
         if (reportKind === 'memorandum' && body?.memorandumInput && typeof body.memorandumInput === 'object') {
           const inp = body.memorandumInput;
@@ -18791,6 +18803,18 @@ Return JSON with:
         }
         const { user: hydratedDb } = await readUserFromDbStatus(email);
         const userRecord = hydratedDb || (await getOrCreateServerUser(email));
+        const scLockState = evaluateLockState(userRecord);
+        if (scLockState.locked) {
+          return res.status(403).json({
+            success: false,
+            locked: true,
+            reason: scLockState.reason,
+            status: scLockState.status,
+            analyses_left: scLockState.analysesLeft,
+            error: scLockState.error || 'Plan expired - Renew to continue.',
+            code: 'PLAN_EXPIRED',
+          });
+        }
         const license = await computeServerLicenseStatus(userRecord);
         const quotas = resolveEffectiveQuotas(userRecord);
         const planCfg = PLAN_DEFINITIONS[license.planKey];
@@ -18988,6 +19012,18 @@ Return JSON with:
         }
 
         if (req.method === 'POST') {
+          const wsLockState = evaluateLockState(userRecord);
+          if (wsLockState.locked) {
+            return res.status(403).json({
+              success: false,
+              locked: true,
+              reason: wsLockState.reason,
+              status: wsLockState.status,
+              analyses_left: wsLockState.analysesLeft,
+              error: wsLockState.error || 'Plan expired - Renew to continue.',
+              code: 'PLAN_EXPIRED',
+            });
+          }
           const subAction = String(body.subAction || '').toLowerCase();
           const nowIso = new Date().toISOString();
 
