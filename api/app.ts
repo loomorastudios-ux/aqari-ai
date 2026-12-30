@@ -7233,83 +7233,129 @@ export default async function handler(req: any, res: any) {
         const requestId = String(body.requestId || body.id || '').trim();
 
         const paymentId = `ent_pay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        const origin = getEnv('APP_URL') || 'https://aqari-ai-rho.vercel.app';
-        let checkoutUrl = `${origin}/?enterprise_payment=${encodeURIComponent(paymentId)}&email=${encodeURIComponent(targetEmail)}&amount=${encodeURIComponent(String(amount))}&currency=${encodeURIComponent(currency)}`;
-        let paddleTxnId: string | null = null;
-        let paddleWarning: string | null = null;
-
-        // Create Paddle non-catalog one-time transaction via server PADDLE_API_KEY (no manual Paddle product needed)
+        const currencyCode = currency === 'USD' ? 'USD' : currency;
+        const unitCents = String(Math.round(amount * 100));
+        const productName = (org ? `AQARI Enterprise Custom (${org})` : 'AQARI Enterprise Custom').slice(0, 120);
+        const priceDescription = `${plan} — ${pieces} analyses, ${days} days access`.slice(0, 500);
         const customPriceId = String(body.priceId || body.paddlePriceId || '').trim();
         const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
-        if (paddleKey) {
-          try {
-            const paddleEnvInfo = resolvePaddleEnv();
-            const unitCents = String(Math.max(100, Math.round(amount * 100)));
-            const itemsPayload = customPriceId
-              ? [{ price_id: customPriceId, quantity: 1 }]
-              : [
-                  {
-                    quantity: 1,
-                    price: {
-                      description: `${plan} — ${pieces} analyses, ${days} days access`,
-                      name: plan.slice(0, 120),
-                      unit_price: {
-                        amount: unitCents,
-                        currency_code: currency === 'USD' ? 'USD' : currency,
-                      },
-                      product: {
-                        name: `AQARI ${plan}`.slice(0, 120),
-                        description: note.slice(0, 300),
-                        tax_category: 'standard',
-                      },
-                    },
-                  },
-                ];
-            const pRes = await fetch(`${paddleEnvInfo.baseUrl}/transactions`, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${paddleKey}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                items: itemsPayload,
-                collection_mode: 'automatic',
-                custom_data: {
-                  type: 'custom_enterprise_payment',
-                  paymentId,
-                  email: targetEmail,
-                  org,
-                  plan,
-                  pieces,
-                  days,
-                  amount,
-                  requestId,
-                },
-              }),
-            });
-            const pData: any = await pRes.json().catch(() => ({}));
-            if (pRes.ok) {
-              paddleTxnId = String(pData?.data?.id || '') || null;
-              const txnUrl = pData?.data?.checkout?.url;
-              if (typeof txnUrl === 'string' && txnUrl.startsWith('http')) {
-                checkoutUrl = txnUrl;
-              }
-            } else {
-              paddleWarning = String(pData?.error?.detail || pData?.error?.code || `Paddle HTTP ${pRes.status}`);
-            }
-          } catch (pErr: any) {
-            paddleWarning = String(pErr?.message || 'Paddle API unreachable');
-          }
-        } else {
-          paddleWarning = 'PADDLE_API_KEY not configured on server; sent direct reference link.';
+
+        if (!paddleKey) {
+          console.error('[createCustomEnterprisePayment] Paddle API key missing', {
+            hasPaddleApiKey: false,
+            mode: customPriceId ? 'catalog_price_id' : 'non_catalog_price',
+            amountCents: unitCents,
+            currency: currencyCode,
+          });
+          return res.status(502).json({
+            ok: false,
+            error: 'PADDLE: missing_api_key PADDLE_API_KEY is not configured on the server',
+          });
         }
 
-        // Auto-send payment link directly inside this client's Messages thread + notification
+        const paddleEnvInfo = resolvePaddleEnv();
+        const itemsPayload = customPriceId
+          ? [{ price_id: customPriceId, quantity: 1 }]
+          : [
+              {
+                quantity: 1,
+                price: {
+                  description: priceDescription,
+                  unit_price: {
+                    amount: unitCents,
+                    currency_code: currencyCode,
+                  },
+                  product: {
+                    name: productName,
+                    tax_category: 'standard',
+                  },
+                },
+              },
+            ];
+
+        const paddleRequestPayload = {
+          items: itemsPayload,
+          collection_mode: 'automatic',
+          custom_data: {
+            type: 'custom_enterprise_payment',
+            paymentId,
+            email: targetEmail,
+            org,
+            plan,
+            pieces,
+            days,
+            amount,
+            requestId,
+          },
+        };
+
+        console.log(
+          '[createCustomEnterprisePayment] Paddle request:',
+          JSON.stringify({
+            env: paddleEnvInfo.normalized,
+            endpoint: `${paddleEnvInfo.baseUrl}/transactions`,
+            mode: customPriceId ? 'catalog_price_id' : 'non_catalog_price',
+            amountCents: unitCents,
+            currency: currencyCode,
+            quantity: 1,
+            productName: customPriceId ? customPriceId : productName,
+          })
+        );
+
+        let checkoutUrl = '';
+        let paddleTxnId: string | null = null;
+        try {
+          const pRes = await fetch(`${paddleEnvInfo.baseUrl}/transactions`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${paddleKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(paddleRequestPayload),
+          });
+          const pData: any = await pRes.json().catch(() => ({}));
+          console.log(
+            '[createCustomEnterprisePayment] Paddle response:',
+            JSON.stringify({
+              status: pRes.status,
+              ok: pRes.ok,
+              body: pData,
+            })
+          );
+
+          if (!pRes.ok) {
+            const pCode = String(pData?.error?.code || pRes.status);
+            const pDetail = String(pData?.error?.detail || pData?.error?.type || `HTTP ${pRes.status}`);
+            return res.status(502).json({
+              ok: false,
+              error: `PADDLE: ${pCode} ${pDetail}`.trim(),
+            });
+          }
+
+          paddleTxnId = String(pData?.data?.id || '') || null;
+          const txnUrl = pData?.data?.checkout?.url;
+          if (typeof txnUrl !== 'string' || !/^https?:\/\//i.test(txnUrl)) {
+            return res.status(502).json({
+              ok: false,
+              error:
+                'PADDLE: missing_checkout_url Transaction created without checkout.url (check Default Payment Link in Paddle Dashboard)',
+            });
+          }
+          checkoutUrl = txnUrl;
+        } catch (pErr: any) {
+          console.error('[createCustomEnterprisePayment] Paddle fetch error:', String(pErr?.message || pErr));
+          return res.status(502).json({
+            ok: false,
+            error: `PADDLE: network_error ${String(pErr?.message || 'Paddle API unreachable')}`.trim(),
+          });
+        }
+
+        // Auto-send real Paddle payment link directly inside this client's Messages thread + notification
         const thread = await getAnalystThreadFromDb(targetEmail);
         const nowMsg = Date.now();
         const chatText = [
           `Enterprise Custom Package Ready${org ? ` — ${org}` : ''}`,
-          `Plan: ${plan} | Analyses: ${pieces} | Duration: ${days} days | Amount: ${currency} ${amount}`,
+          `Plan: ${plan} | Analyses: ${pieces} | Duration: ${days} days | Amount: ${currencyCode} ${amount}`,
           `Payment Link: ${checkoutUrl}`,
           note ? `Notes: ${note}` : '',
         ]
@@ -7338,7 +7384,7 @@ export default async function handler(req: any, res: any) {
         await createNotificationInDb({
           user_email: targetEmail,
           type: 'enterprise_payment',
-          title: `Enterprise Payment Link Ready (${currency} ${amount})`,
+          title: `Enterprise Payment Link Ready (${currencyCode} ${amount})`,
           body: `${plan}: ${pieces} analyses, ${days} days. Open Messages to complete payment.`,
           link: '/app?tab=messages',
         }).catch(() => {});
@@ -7347,7 +7393,7 @@ export default async function handler(req: any, res: any) {
           action: 'createCustomEnterprisePayment',
           adminEmail: adminAuth.email,
           targetEmail,
-          reason: `Created Enterprise payment link (${plan}, ${currency} ${amount}, ${pieces} pieces, ${days}d) and sent to client Messages`,
+          reason: `Created Enterprise payment link (${plan}, ${currencyCode} ${amount}, ${pieces} pieces, ${days}d) and sent to client Messages`,
           details: {
             paymentId,
             paddleTxnId,
@@ -7357,9 +7403,8 @@ export default async function handler(req: any, res: any) {
             pieces,
             days,
             amount,
-            currency,
+            currency: currencyCode,
             checkoutUrl,
-            paddleWarning,
             via: adminAuth.via,
           },
           ip: getClientIp(req),
@@ -7369,25 +7414,9 @@ export default async function handler(req: any, res: any) {
 
         return res.status(200).json({
           ok: true,
-          success: true,
-          paymentId,
-          paddleTxnId,
-          id: paymentId,
-          email: targetEmail,
-          org,
-          plan,
-          pieces,
-          days,
-          amount,
-          currency,
-          note,
-          status: 'pending',
-          sentToChat: true,
-          paddleWarning,
+          url: checkoutUrl,
           checkoutUrl,
-          paymentUrl: checkoutUrl,
-          link: checkoutUrl,
-          created_at: new Date().toISOString(),
+          paymentLink: checkoutUrl,
         });
       }
 
