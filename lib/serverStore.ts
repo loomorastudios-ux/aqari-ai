@@ -376,6 +376,7 @@ export interface AnalystThreadRecord {
     timestamp: number | string;
     is_read?: boolean;
     read_at?: string | null;
+    status?: 'read' | 'unread';
     archived_at?: string | null;
     attachedAnalysis?: any;
     attachedAnalysisId?: string;
@@ -468,6 +469,7 @@ export interface FeedbackRecord {
   analysisId: string | null;
   is_read?: boolean;
   read_at?: string | null;
+  status?: 'read' | 'unread';
   archived_at?: string | null;
 }
 
@@ -2883,49 +2885,180 @@ export async function appendFeedbackToDb(entry: {
   return record;
 }
 
+function normalizeDedupeText(val: unknown): string {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function toDedupeDateKey(val: unknown): string {
+  if (val === null || val === undefined || val === '') return '';
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return new Date(val).toISOString().slice(0, 10);
+  }
+  const str = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : '';
+}
+
+function buildFeedbackDedupeKey(item: FeedbackRecord): string {
+  const email = normalizeEmail(item.email || item.userEmail || '');
+  const text = normalizeDedupeText(item.message);
+  const dateKey = toDedupeDateKey(item.created_at || item.timestamp);
+  return `${email}|${text}|${dateKey}`;
+}
+
+function buildThreadMsgDedupeKey(m: any): string {
+  const sender = String(m?.sender || '').toLowerCase();
+  const text = normalizeDedupeText(m?.text);
+  const dateKey = toDedupeDateKey(m?.timestamp);
+  return `${sender}|${text}|${dateKey}`;
+}
+
+function dedupeFeedbackRecords(records: FeedbackRecord[]): FeedbackRecord[] {
+  const map = new Map<string, FeedbackRecord>();
+  for (const raw of records) {
+    if (!raw || !raw.id || !raw.message || (raw as any).source === 'messages') continue;
+    const normalized: FeedbackRecord = {
+      ...raw,
+      source: 'feedback' as const,
+      read_at: raw.read_at || null,
+      is_read: Boolean(raw.read_at),
+      status: raw.read_at ? 'read' : 'unread',
+      archived_at: raw.archived_at || null,
+    };
+    const key = buildFeedbackDedupeKey(normalized);
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, normalized);
+      continue;
+    }
+    const mergedReadAt = existing.read_at || normalized.read_at || null;
+    const mergedArchivedAt = existing.archived_at || normalized.archived_at || null;
+    const newer =
+      (Date.parse(normalized.created_at || normalized.timestamp || '') || 0) >=
+      (Date.parse(existing.created_at || existing.timestamp || '') || 0)
+        ? normalized
+        : existing;
+    map.set(key, {
+      ...newer,
+      source: 'feedback' as const,
+      read_at: mergedReadAt,
+      is_read: Boolean(mergedReadAt),
+      status: mergedReadAt ? 'read' : 'unread',
+      archived_at: mergedArchivedAt,
+    });
+  }
+  return Array.from(map.values()).sort(
+    (a, b) =>
+      (Date.parse(b.created_at || b.timestamp || '') || 0) -
+      (Date.parse(a.created_at || a.timestamp || '') || 0)
+  );
+}
+
+export function dedupeThreadMessages(
+  messages: AnalystThreadRecord['messages']
+): AnalystThreadRecord['messages'] {
+  const list = Array.isArray(messages) ? messages : [];
+  const map = new Map<string, AnalystThreadRecord['messages'][number]>();
+  for (const m of list) {
+    if (!m) continue;
+    const readAt = m.read_at || null;
+    const normalized: AnalystThreadRecord['messages'][number] = {
+      ...m,
+      source: 'messages' as const,
+      read_at: readAt,
+      is_read: Boolean(readAt),
+      status: readAt ? 'read' : 'unread',
+    };
+    const key = buildThreadMsgDedupeKey(normalized);
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, normalized);
+      continue;
+    }
+    const mergedReadAt = existing.read_at || normalized.read_at || null;
+    map.set(key, {
+      ...existing,
+      ...normalized,
+      source: 'messages' as const,
+      read_at: mergedReadAt,
+      is_read: Boolean(mergedReadAt),
+      status: mergedReadAt ? 'read' : 'unread',
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    const ta = typeof a.timestamp === 'number' ? a.timestamp : Date.parse(String(a.timestamp || '')) || 0;
+    const tb = typeof b.timestamp === 'number' ? b.timestamp : Date.parse(String(b.timestamp || '')) || 0;
+    return ta - tb;
+  });
+}
+
 export async function getFeedbackListFromDb(limit = 50): Promise<FeedbackRecord[]> {
   const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
   return withRedis(async (redis) => {
     const rawItems = await redis.lrange(FEEDBACK_LIST_KEY, 0, 499);
-    return (Array.isArray(rawItems) ? rawItems : [])
+    const parsed = (Array.isArray(rawItems) ? rawItems : [])
       .map((item) => safeParseJson<FeedbackRecord>(item))
-      .filter(
-        (x): x is FeedbackRecord =>
-          Boolean(x && x.id && x.message && (x as any).source !== 'messages')
-      )
-      .map((x) => ({
-        ...x,
-        source: 'feedback' as const,
-        is_read: Boolean(x.is_read || x.read_at),
-        read_at: x.read_at || null,
-        archived_at: x.archived_at || null,
-      }))
-      .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
-      .slice(0, safeLimit);
+      .filter((x): x is FeedbackRecord => Boolean(x && x.id && x.message && (x as any).source !== 'messages'));
+    return dedupeFeedbackRecords(parsed).slice(0, safeLimit);
   });
 }
 
 export async function updateFeedbackMetaInDb(
   id: string,
-  patch: { read_at?: string | null; archived_at?: string | null; markAllRead?: boolean }
-): Promise<{ ok: boolean; updatedCount: number }> {
+  patch: { read_at?: string | null; archived_at?: string | null; markAllRead?: boolean; email?: string }
+): Promise<{ ok: boolean; updatedCount: number; unreadCount: number; unread_count: number }> {
   const targetId = String(id || '').trim();
+  const targetEmail = normalizeEmail(patch.email || '');
   const nowIso = new Date().toISOString();
   return withRedis(async (redis) => {
     const rawItems = await redis.lrange(FEEDBACK_LIST_KEY, 0, 499);
     const items = (Array.isArray(rawItems) ? rawItems : [])
       .map((item) => safeParseJson<FeedbackRecord>(item))
       .filter((x): x is FeedbackRecord => Boolean(x && x.id));
+
+    // Collect dedupe keys for any matched id so ALL duplicate copies get updated together
+    const matchedDedupeKeys = new Set<string>();
+    if (targetId && targetId !== 'all') {
+      for (const item of items) {
+        if (item.id === targetId) {
+          matchedDedupeKeys.add(buildFeedbackDedupeKey(item));
+        }
+      }
+    }
+
     let updatedCount = 0;
     const next = items.map((item) => {
+      const itemEmail = normalizeEmail(item.email || item.userEmail || '');
+      const itemKey = buildFeedbackDedupeKey(item);
+      const matchesIdOrDup =
+        Boolean(targetId && targetId !== 'all') &&
+        (item.id === targetId || matchedDedupeKeys.has(itemKey));
+      const matchesEmail = Boolean(targetEmail && !targetId && itemEmail === targetEmail);
+
       if (patch.markAllRead) {
         if (!item.read_at) {
           updatedCount += 1;
-          return { ...item, source: 'feedback' as const, is_read: true, read_at: nowIso };
+          return {
+            ...item,
+            source: 'feedback' as const,
+            is_read: true,
+            read_at: patch.read_at || nowIso,
+            status: 'read' as const,
+          };
         }
-        return item;
+        return {
+          ...item,
+          source: 'feedback' as const,
+          is_read: true,
+          status: 'read' as const,
+        };
       }
-      if (targetId && item.id === targetId) {
+
+      if (matchesIdOrDup || matchesEmail) {
         updatedCount += 1;
         const nextReadAt = patch.read_at !== undefined ? patch.read_at : item.read_at || null;
         const nextArchivedAt =
@@ -2935,11 +3068,13 @@ export async function updateFeedbackMetaInDb(
           source: 'feedback' as const,
           is_read: Boolean(nextReadAt),
           read_at: nextReadAt,
+          status: (nextReadAt ? 'read' : 'unread') as 'read' | 'unread',
           archived_at: nextArchivedAt,
         };
       }
       return item;
     });
+
     if (updatedCount > 0) {
       const tx = redis.multi();
       tx.del(FEEDBACK_LIST_KEY);
@@ -2948,8 +3083,26 @@ export async function updateFeedbackMetaInDb(
       }
       await tx.exec();
     }
-    return { ok: true, updatedCount };
+
+    const dedupedAfter = dedupeFeedbackRecords(next);
+    const unreadCount = dedupedAfter.filter((x) => !x.archived_at && !x.read_at).length;
+    return { ok: true, updatedCount, unreadCount, unread_count: unreadCount };
   });
+}
+
+export async function findThreadEmailByMessageIdFromDb(messageId: string): Promise<string | null> {
+  const needle = String(messageId || '').trim();
+  if (!needle) return null;
+  const map = await getAnalystThreadsMapFromDb();
+  for (const [email, thread] of Object.entries(map || {})) {
+    if (!thread) continue;
+    const normEmail = normalizeEmail(thread.email || email);
+    if (normEmail && normEmail === normalizeEmail(needle)) return normEmail;
+    if (Array.isArray(thread.messages) && thread.messages.some((m) => m && m.id === needle)) {
+      return normEmail;
+    }
+  }
+  return null;
 }
 
 export async function updateThreadMetaInDb(
@@ -2966,22 +3119,42 @@ export async function updateThreadMetaInDb(
     : patch.archived_at !== undefined
     ? patch.archived_at
     : thread.archived_at ?? null;
+
+  const dedupedMsgs = dedupeThreadMessages(thread.messages);
+  const nextMessages = dedupedMsgs.map((m) => {
+    if (patch.markRead) {
+      const msgReadAt = m.read_at || nowIso;
+      return {
+        ...m,
+        source: 'messages' as const,
+        is_read: true,
+        read_at: msgReadAt,
+        status: 'read' as const,
+      };
+    }
+    return { ...m, source: 'messages' as const };
+  });
+
+  const unreadForAdmin = patch.markRead
+    ? 0
+    : nextMessages.filter((m) => m.sender === 'client' && !m.read_at).length;
+
   const updated: AnalystThreadRecord = {
     ...thread,
     email,
     source: 'messages',
     read_at: nextReadAt,
     archived_at: nextArchivedAt,
-    unreadForAdmin: patch.markRead ? 0 : thread.unreadForAdmin,
-    status: nextArchivedAt ? 'Archived' : thread.status === 'Archived' ? 'Open' : thread.status,
+    unreadForAdmin,
+    status: nextArchivedAt
+      ? 'Archived'
+      : patch.markRead && thread.status === 'Open'
+      ? 'Replied'
+      : thread.status === 'Archived'
+      ? 'Open'
+      : thread.status,
     updatedAt: Date.now(),
-    messages: Array.isArray(thread.messages)
-      ? thread.messages.map((m) =>
-          patch.markRead && m.sender === 'client'
-            ? { ...m, source: 'messages' as const, is_read: true, read_at: m.read_at || nowIso }
-            : { ...m, source: 'messages' as const }
-        )
-      : [],
+    messages: nextMessages,
   };
   await saveAnalystThreadToDb(updated);
   return updated;
@@ -2996,18 +3169,33 @@ export async function markClientThreadReadInDb(
   const thread = await getAnalystThreadFromDb(email);
   const nowIso = new Date().toISOString();
   const targetMsgId = String(messageId || '').trim();
-  const nextMessages = (Array.isArray(thread.messages) ? thread.messages : []).map((m) => {
-    if (m.sender !== 'admin') return m;
-    if (!targetMsgId || m.id === targetMsgId) {
-      return { ...m, source: 'messages' as const, is_read: true, read_at: m.read_at || nowIso };
+  const dedupedMsgs = dedupeThreadMessages(thread.messages);
+
+  // If a specific messageId is provided, still mark ALL admin messages in this thread read
+  // so thread unread count reliably persists at 0 across 60s polls and refreshes.
+  const matchedKeys = new Set<string>();
+  if (targetMsgId) {
+    for (const m of dedupedMsgs) {
+      if (m.id === targetMsgId) {
+        matchedKeys.add(buildThreadMsgDedupeKey(m));
+      }
+    }
+  }
+
+  const nextMessages = dedupedMsgs.map((m) => {
+    if (m.sender === 'admin' || (targetMsgId && (m.id === targetMsgId || matchedKeys.has(buildThreadMsgDedupeKey(m))))) {
+      const msgReadAt = m.read_at || nowIso;
+      return { ...m, source: 'messages' as const, is_read: true, read_at: msgReadAt, status: 'read' as const };
     }
     return m;
   });
-  const remainingUnread = nextMessages.filter((m) => m.sender === 'admin' && !m.is_read).length;
+
+  const remainingUnread = nextMessages.filter((m) => m.sender === 'admin' && !m.read_at).length;
   const updated: AnalystThreadRecord = {
     ...thread,
     email,
     source: 'messages',
+    read_at: thread.read_at || nowIso,
     unreadForClient: remainingUnread,
     messages: nextMessages,
     updatedAt: Date.now(),
@@ -4120,6 +4308,29 @@ export async function updateDiscountRecordInDb(
     }
   });
   return updated;
+}
+
+export async function deleteDiscountRecordFromDb(codeOrId: string): Promise<DiscountRecord | null> {
+  const key = String(codeOrId || '').trim().toUpperCase();
+  if (!key) return null;
+  let removed: DiscountRecord | null = null;
+  await withRedis(async (redis) => {
+    const raw = await redis.get<string>(DISCOUNTS_LIST_KEY);
+    const parsed = safeParseJson<DiscountRecord[]>(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    const next = list.filter((d) => {
+      const match =
+        d.id.toUpperCase() === key ||
+        d.code.toUpperCase() === key ||
+        String(d.paddle_discount_id || '').toUpperCase() === key;
+      if (match && !removed) removed = d;
+      return !match;
+    });
+    if (removed) {
+      await redis.set(DISCOUNTS_LIST_KEY, JSON.stringify(next));
+    }
+  });
+  return removed;
 }
 
 export interface BenchmarkChangeLogEntry {

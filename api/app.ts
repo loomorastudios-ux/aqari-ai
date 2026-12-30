@@ -91,12 +91,15 @@ import {
   updateFeedbackMetaInDb,
   updateThreadMetaInDb,
   markClientThreadReadInDb,
+  dedupeThreadMessages,
+  findThreadEmailByMessageIdFromDb,
   appendOrderRecordToDb,
   getOrdersListFromDb,
   hasOrderTxnInDb,
   getDiscountsListFromDb,
   saveDiscountRecordToDb,
   updateDiscountRecordInDb,
+  deleteDiscountRecordFromDb,
   appendBenchmarkChangeLogToDb,
   getBenchmarkChangeLogFromDb,
   saveAuditReportToDb,
@@ -2064,6 +2067,16 @@ function createDefaultPricingConfig(): StoredPricingConfig {
 
 function normalizeEmail(email: string): string {
   return (email || '').trim().toLowerCase();
+}
+
+function normalizeAsciiDigits(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  return String(val)
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/\u066B/g, '.')
+    .replace(/[\u066C,]/g, '')
+    .trim();
 }
 
 function normalizeOrderId(raw: string): string {
@@ -5592,9 +5605,14 @@ async function computeAdminStatsWithCache(): Promise<AdminStatsPayload> {
       )
   ).length;
 
-  const unreadInbox = Object.values(analystThreadsMap || {}).filter(
-    (t: any) => t && (Number(t.unreadForAdmin || 0) > 0 || String(t.status || '') === 'Open')
-  ).length;
+  const unreadInbox = Object.values(analystThreadsMap || {}).filter((t: any) => {
+    if (!t || t.source === 'feedback' || t.archived_at) return false;
+    const msgs = Array.isArray(t.messages) ? dedupeThreadMessages(t.messages) : [];
+    if (msgs.length > 0) {
+      return msgs.some((m: any) => m && m.sender === 'client' && !m.read_at);
+    }
+    return Number(t.unreadForAdmin || 0) > 0 && !t.read_at;
+  }).length;
 
   const snapshot: AdminStatsPayload = {
     totalUsers,
@@ -5879,7 +5897,9 @@ export default async function handler(req: any, res: any) {
             'getOrders',
             'createDiscount',
             'listDiscounts',
+            'disableDiscount',
             'deactivateDiscount',
+            'deleteDiscount',
             'validateDiscount',
             'updateBenchmarksNow',
             'getBenchmarkChangeLog',
@@ -6212,13 +6232,17 @@ export default async function handler(req: any, res: any) {
           });
         }
         const thread = await getAnalystThreadFromDb(ownEmail);
+        const dedupedMsgs = dedupeThreadMessages(Array.isArray(thread?.messages) ? thread.messages : []);
+        const clientUnread = dedupedMsgs.filter((m: any) => m && m.sender === 'admin' && !m.read_at).length;
         return res.status(200).json({
           ok: true,
           success: true,
           email: ownEmail,
           adminEmail: 'loomorastudios@gmail.com',
-          unreadCount: Number(thread?.unreadForClient || 0),
-          messages: Array.isArray(thread?.messages) ? thread.messages : [],
+          read_at: thread?.read_at || null,
+          unreadCount: clientUnread,
+          unread_count: clientUnread,
+          messages: dedupedMsgs,
         });
       }
 
@@ -7125,31 +7149,80 @@ export default async function handler(req: any, res: any) {
           });
         }
         const body = parsedBody || {};
-        const targetEmail = String(body.email || body.customerEmail || body.user_email || '').trim().toLowerCase();
-        const rawAmount = Number(body.amount ?? body.price ?? body.total ?? 0);
-        const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) / 100 : 0;
-        const currency = String(body.currency || 'USD').trim().toUpperCase().slice(0, 6);
-        const org = String(body.org || body.organization || body.company || '').trim();
-        const plan = String(body.plan || body.planName || (org ? `Enterprise Custom (${org})` : 'Enterprise Custom')).trim();
-        const pieces = Math.max(1, Number(body.pieces ?? body.analyses ?? 100) || 100);
-        const days = Math.max(1, Number(body.days ?? body.durationDays ?? 365) || 365);
-        const note = String(body.note || body.description || `Custom Enterprise Package: ${plan}`).trim();
-        const requestId = String(body.requestId || body.id || '').trim();
+        console.log('[createCustomEnterprisePayment] received keys:', Object.keys(body));
 
-        if (!targetEmail || !targetEmail.includes('@')) {
+        const rawEmailField =
+          body.email ?? body.customerEmail ?? body.clientEmail ?? body.user_email ?? '';
+        const targetEmail = String(rawEmailField).trim().toLowerCase();
+        if (!targetEmail) {
           return res.status(400).json({
             ok: false,
             success: false,
-            error: 'Valid customer email is required.',
+            error: 'Missing required field: email (accepted keys: email, customerEmail, clientEmail).',
+            missingField: 'email',
           });
         }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Invalid field: email must be a valid email address.',
+            missingField: 'email',
+          });
+        }
+
+        const rawPriceInput = body.price ?? body.amount ?? body.total;
+        const normalizedPriceStr = normalizeAsciiDigits(rawPriceInput);
+        if (!normalizedPriceStr) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Missing required field: price (USD amount).',
+            missingField: 'price',
+          });
+        }
+        const rawAmount = Number(normalizedPriceStr);
+        const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount * 100) / 100 : 0;
         if (amount <= 0) {
           return res.status(400).json({
             ok: false,
             success: false,
-            error: 'Valid positive price amount (USD) is required.',
+            error: 'Invalid field: price must be a positive USD number.',
+            missingField: 'price',
           });
         }
+
+        const rawPiecesInput = body.pieces ?? body.analyses;
+        const normalizedPiecesStr = normalizeAsciiDigits(rawPiecesInput);
+        const parsedPieces = normalizedPiecesStr ? Number(normalizedPiecesStr) : 100;
+        if (!Number.isFinite(parsedPieces) || parsedPieces <= 0) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Invalid field: pieces must be a positive whole number.',
+            missingField: 'pieces',
+          });
+        }
+        const pieces = Math.max(1, Math.round(parsedPieces));
+
+        const rawDaysInput = body.days ?? body.durationDays;
+        const normalizedDaysStr = normalizeAsciiDigits(rawDaysInput);
+        const parsedDays = normalizedDaysStr ? Number(normalizedDaysStr) : 365;
+        if (!Number.isFinite(parsedDays) || parsedDays <= 0) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Invalid field: days must be a positive whole number.',
+            missingField: 'days',
+          });
+        }
+        const days = Math.max(1, Math.round(parsedDays));
+
+        const currency = String(body.currency || 'USD').trim().toUpperCase().slice(0, 6);
+        const org = String(body.org || body.organization || body.company || '').trim();
+        const plan = String(body.plan || body.planName || (org ? `Enterprise Custom (${org})` : 'Enterprise Custom')).trim();
+        const note = String(body.note || body.description || `Custom Enterprise Package: ${plan}`).trim();
+        const requestId = String(body.requestId || body.id || '').trim();
 
         const paymentId = `ent_pay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const origin = getEnv('APP_URL') || 'https://aqari-ai-rho.vercel.app';
@@ -7332,25 +7405,43 @@ export default async function handler(req: any, res: any) {
         );
         const filterVal = String(getQueryParam(req, url, 'filter') || parsedBody?.filter || 'active').toLowerCase();
         const map = await getAnalystThreadsMap();
-        const threads = Object.values(map || {})
+        const normalizedThreads = Object.values(map || {})
+          .filter((t: any) => t && t.email && t.source !== 'feedback')
+          .map((t: any) => {
+            const dedupedMsgs = dedupeThreadMessages(Array.isArray(t.messages) ? t.messages : []);
+            const dbUnreadCount = dedupedMsgs.filter((m: any) => m && m.sender === 'client' && !m.read_at).length;
+            const resolvedReadAt = t.read_at || (dbUnreadCount === 0 && dedupedMsgs.length > 0 ? dedupedMsgs[dedupedMsgs.length - 1]?.read_at || null : null);
+            return {
+              ...t,
+              source: 'messages' as const,
+              read_at: resolvedReadAt,
+              status: resolvedReadAt && t.status === 'Open' ? 'Replied' : t.status,
+              unreadForAdmin: dbUnreadCount,
+              unread_count: dbUnreadCount,
+              messages: dedupedMsgs,
+            };
+          });
+        const totalUnreadThreads = normalizedThreads.filter((t: any) => !t.archived_at && Number(t.unreadForAdmin || 0) > 0).length;
+        const threads = normalizedThreads
           .filter((t: any) => {
-            if (!t || !t.email || t.source === 'feedback') return false;
             if (filterVal === 'archived') return Boolean(t.archived_at);
             if (filterVal === 'unread') return !t.archived_at && Number(t.unreadForAdmin || 0) > 0;
             if (filterVal === 'all') return true;
             return !t.archived_at;
           })
-          .map((t: any) => ({ ...t, source: 'messages' }))
           .sort((a: any, b: any) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0));
         const total = threads.length;
         const startIdx = (pageVal - 1) * limitVal;
         const slice = threads.slice(startIdx, startIdx + limitVal);
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
           source: 'messages',
           filter: filterVal,
           total,
+          unreadCount: totalUnreadThreads,
+          unread_count: totalUnreadThreads,
           page: pageVal,
           limit: limitVal,
           hasMore: startIdx + slice.length < total,
@@ -7942,10 +8033,13 @@ export default async function handler(req: any, res: any) {
           Math.max(1, Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 50) || 50)
         );
         const list = await getFeedbackListFromDb(limitVal);
+        const unreadCount = list.filter((item) => !item.archived_at && !item.read_at).length;
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           success: true,
           count: list.length,
+          unreadCount,
+          unread_count: unreadCount,
           feedback: list,
           feedbacks: list,
         });
@@ -13874,13 +13968,25 @@ export default async function handler(req: any, res: any) {
         }
         const filterVal = String(getQueryParam(req, url, 'filter') || parsedBody?.filter || 'active').toLowerCase();
         const rawList = await getFeedbackListFromDb(200).catch(() => []);
+        const unreadCount = rawList.filter((item) => !item.archived_at && !item.read_at).length;
         const list = rawList.filter((item) => {
           if (filterVal === 'archived') return Boolean(item.archived_at);
           if (filterVal === 'unread') return !item.archived_at && !item.read_at;
           if (filterVal === 'all') return true;
           return !item.archived_at;
         });
-        return res.status(200).json({ ok: true, success: true, source: 'feedback', filter: filterVal, items: list, feedback: list, count: list.length });
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          source: 'feedback',
+          filter: filterVal,
+          unreadCount,
+          unread_count: unreadCount,
+          items: list,
+          feedback: list,
+          count: list.length,
+        });
       }
 
       case 'feedbackmarkread':
@@ -13894,18 +14000,34 @@ export default async function handler(req: any, res: any) {
             ...(adminAuth.code ? { code: adminAuth.code } : {}),
           });
         }
-        const feedbackId = String(parsedBody?.id || getQueryParam(req, url, 'id') || '').trim();
-        const markAll = !feedbackId || feedbackId === 'all';
+        const feedbackId = String(
+          parsedBody?.id ||
+            parsedBody?.feedbackId ||
+            parsedBody?.messageId ||
+            parsedBody?.threadId ||
+            getQueryParam(req, url, 'id') ||
+            getQueryParam(req, url, 'feedbackId') ||
+            ''
+        ).trim();
+        const targetEmail = normalizeEmail(
+          String(parsedBody?.email || getQueryParam(req, url, 'email') || '').trim()
+        );
+        const nowIso = new Date().toISOString();
+        const markAll = (!feedbackId && !targetEmail) || feedbackId === 'all';
         const resMeta = await updateFeedbackMetaInDb(feedbackId, {
-          read_at: new Date().toISOString(),
+          email: targetEmail || undefined,
+          read_at: nowIso,
           markAllRead: markAll,
         });
         return res.status(200).json({
           ok: true,
           success: true,
-          id: feedbackId || 'all',
-          read_at: new Date().toISOString(),
+          id: feedbackId || targetEmail || 'all',
+          read_at: nowIso,
+          status: 'read',
           updatedCount: resMeta.updatedCount,
+          unreadCount: resMeta.unreadCount,
+          unread_count: resMeta.unread_count,
           read: true,
         });
       }
@@ -13916,7 +14038,9 @@ export default async function handler(req: any, res: any) {
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
         }
-        const feedbackId = String(parsedBody?.id || getQueryParam(req, url, 'id') || '').trim();
+        const feedbackId = String(
+          parsedBody?.id || parsedBody?.feedbackId || getQueryParam(req, url, 'id') || ''
+        ).trim();
         const unarchive = Boolean(parsedBody?.unarchive);
         if (!feedbackId) {
           return res.status(400).json({ ok: false, error: 'Feedback id required' });
@@ -13930,6 +14054,8 @@ export default async function handler(req: any, res: any) {
           id: feedbackId,
           archived: !unarchive,
           updatedCount: resMeta.updatedCount,
+          unreadCount: resMeta.unreadCount,
+          unread_count: resMeta.unread_count,
         });
       }
 
@@ -13937,17 +14063,65 @@ export default async function handler(req: any, res: any) {
       case 'message-mark-read': {
         const sessionEmail = await getSessionEmailFromReq(req);
         const isAdminReq = await verifyAdminCodeRequest(req, parsedBody, url).then((r) => r.ok).catch(() => false);
-        const targetEmail = normalizeEmail(String(parsedBody?.email || getQueryParam(req, url, 'email') || sessionEmail || '').trim());
-        const messageId = String(parsedBody?.messageId || parsedBody?.id || '').trim();
+        const messageId = String(
+          parsedBody?.messageId ||
+            parsedBody?.id ||
+            parsedBody?.feedbackId ||
+            getQueryParam(req, url, 'messageId') ||
+            getQueryParam(req, url, 'id') ||
+            ''
+        ).trim();
+        const threadId = String(
+          parsedBody?.threadId || getQueryParam(req, url, 'threadId') || ''
+        ).trim();
+        let targetEmail = normalizeEmail(
+          String(
+            parsedBody?.email ||
+              (threadId.includes('@') ? threadId : '') ||
+              getQueryParam(req, url, 'email') ||
+              sessionEmail ||
+              ''
+          ).trim()
+        );
         if (!targetEmail || !targetEmail.includes('@')) {
-          return res.status(400).json({ ok: false, error: 'Valid email is required' });
+          const lookupKey = messageId || threadId;
+          if (lookupKey) {
+            const foundEmail = await findThreadEmailByMessageIdFromDb(lookupKey).catch(() => null);
+            if (foundEmail) targetEmail = foundEmail;
+          }
         }
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({
+            ok: false,
+            error: 'Valid email, threadId, or messageId belonging to an existing thread is required',
+          });
+        }
+        const nowIso = new Date().toISOString();
         if (isAdminReq && parsedBody?.asAdmin !== false) {
-          const updated = await updateThreadMetaInDb(targetEmail, { markRead: true });
-          return res.status(200).json({ ok: true, success: true, read_at: updated?.read_at || new Date().toISOString(), thread: updated });
+          const updated = await updateThreadMetaInDb(targetEmail, { markRead: true, read_at: nowIso });
+          const unreadForAdmin = Number(updated?.unreadForAdmin || 0);
+          return res.status(200).json({
+            ok: true,
+            success: true,
+            email: targetEmail,
+            read_at: updated?.read_at || nowIso,
+            status: 'read',
+            unreadCount: unreadForAdmin,
+            unread_count: unreadForAdmin,
+            thread: updated,
+          });
         }
         const updated = await markClientThreadReadInDb(targetEmail, messageId || undefined);
-        return res.status(200).json({ ok: true, success: true, unreadCount: Number(updated?.unreadForClient || 0) });
+        const unreadForClient = Number(updated?.unreadForClient || 0);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          email: targetEmail,
+          read_at: updated?.read_at || nowIso,
+          status: 'read',
+          unreadCount: unreadForClient,
+          unread_count: unreadForClient,
+        });
       }
 
       case 'messagearchive':
@@ -13995,17 +14169,22 @@ export default async function handler(req: any, res: any) {
           return res.status(405).json({ ok: false, error: 'Method not allowed' });
         }
         const code = String(parsedBody?.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-        const discType: 'percent' | 'flat' = String(parsedBody?.type || 'percent').toLowerCase() === 'flat' ? 'flat' : 'percent';
-        const rawAmt = Number(parsedBody?.amount ?? 0);
+        const rawType = String(parsedBody?.type || 'percent').trim().toLowerCase();
+        const discType: 'percent' | 'flat' = rawType === 'flat' ? 'flat' : 'percent';
+        const rawAmt = Number(normalizeAsciiDigits(parsedBody?.amount));
         const expires = parsedBody?.expires ? new Date(parsedBody.expires).toISOString() : null;
-        const maxUses = parsedBody?.max_uses ? Math.max(1, Math.floor(Number(parsedBody.max_uses))) : null;
+        const maxUsesNorm = normalizeAsciiDigits(parsedBody?.max_uses ?? parsedBody?.usage_limit);
+        const maxUses = maxUsesNorm ? Math.max(1, Math.floor(Number(maxUsesNorm))) : null;
         const planRestrict = parsedBody?.plan ? String(parsedBody.plan).trim() : null;
 
-        if (!code || !Number.isFinite(rawAmt) || rawAmt <= 0) {
-          return res.status(400).json({ ok: false, error: 'Valid code and positive amount are required.' });
+        if (!code) {
+          return res.status(400).json({ ok: false, error: 'Missing required field: code.' });
+        }
+        if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+          return res.status(400).json({ ok: false, error: 'Missing or invalid field: amount (must be positive).' });
         }
         if (discType === 'percent' && rawAmt > 100) {
-          return res.status(400).json({ ok: false, error: 'Percent discount cannot exceed 100%.' });
+          return res.status(400).json({ ok: false, error: 'Invalid field: percent discount cannot exceed 100%.' });
         }
 
         const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
@@ -14023,7 +14202,7 @@ export default async function handler(req: any, res: any) {
           code,
           enabled_for_checkout: true,
           ...(discType === 'flat' ? { currency_code: 'USD' } : {}),
-          ...(maxUses ? { usage_limit: maxUses } : {}),
+          ...(maxUses && Number.isFinite(maxUses) ? { usage_limit: maxUses } : {}),
           ...(expires ? { expires_at: expires } : {}),
         };
         const pRes = await fetch(`${paddleEnvInfo.baseUrl}/discounts`, {
@@ -14033,23 +14212,30 @@ export default async function handler(req: any, res: any) {
         });
         const pData: any = await pRes.json().catch(() => ({}));
         if (!pRes.ok) {
-          const exactErr = String(pData?.error?.detail || pData?.error?.code || JSON.stringify(pData?.error || pData) || `Paddle HTTP ${pRes.status}`);
+          const exactErr = String(
+            pData?.error?.detail ||
+              pData?.error?.code ||
+              JSON.stringify(pData?.error || pData) ||
+              `Paddle HTTP ${pRes.status}`
+          );
           return res.status(pRes.status >= 400 ? pRes.status : 400).json({
             ok: false,
             success: false,
             error: `Paddle rejected discount: ${exactErr}`,
+            paddleStatus: pRes.status,
             paddleError: pData?.error || null,
           });
         }
+        const paddleDiscountId = String(pData?.data?.id || '') || null;
         const saved = await saveDiscountRecordToDb({
           id: `dsc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          paddle_discount_id: pData?.data?.id || null,
+          paddle_discount_id: paddleDiscountId,
           code,
           type: discType,
           amount: rawAmt,
           expires,
           max_uses: maxUses,
-          used_count: 0,
+          used_count: Number(pData?.data?.times_used || 0),
           plan: planRestrict,
           active: true,
           created_at: new Date().toISOString(),
@@ -14063,7 +14249,13 @@ export default async function handler(req: any, res: any) {
           details: saved,
           ip: getClientIp(req),
         });
-        return res.status(200).json({ ok: true, success: true, discount: saved });
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          paddle_discount_id: paddleDiscountId,
+          enabled_for_checkout: true,
+          discount: saved,
+        });
       }
 
       case 'listdiscounts':
@@ -14072,38 +14264,237 @@ export default async function handler(req: any, res: any) {
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
         }
-        const discounts = await getDiscountsListFromDb().catch(() => []);
-        return res.status(200).json({ ok: true, success: true, count: discounts.length, discounts });
+        const dbDiscounts = await getDiscountsListFromDb().catch(() => []);
+        const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
+        let paddleSynced = false;
+        let paddleWarning: string | null = null;
+        const mergedByCode = new Map<string, any>();
+
+        for (const d of dbDiscounts) {
+          const codeKey = String(d.code || '').toUpperCase();
+          if (codeKey) mergedByCode.set(codeKey, { ...d, source: 'db' });
+        }
+
+        if (paddleKey) {
+          try {
+            const paddleEnvInfo = resolvePaddleEnv();
+            const pRes = await fetch(`${paddleEnvInfo.baseUrl}/discounts?per_page=100`, {
+              method: 'GET',
+              headers: { Authorization: `Bearer ${paddleKey}` },
+            });
+            const pData: any = await pRes.json().catch(() => ({}));
+            if (pRes.ok && Array.isArray(pData?.data)) {
+              paddleSynced = true;
+              for (const pd of pData.data) {
+                const pCode = String(pd?.code || pd?.id || '').toUpperCase();
+                if (!pCode) continue;
+                const existing =
+                  mergedByCode.get(pCode) ||
+                  Array.from(mergedByCode.values()).find(
+                    (x) => x.paddle_discount_id && x.paddle_discount_id === pd.id
+                  );
+                const mappedType: 'percent' | 'flat' =
+                  String(pd?.type || '').toLowerCase() === 'flat' ? 'flat' : 'percent';
+                const mappedAmt =
+                  mappedType === 'flat' ? Number(pd?.amount || 0) / 100 : Number(pd?.amount || 0);
+                const paddleActive =
+                  String(pd?.status || '').toLowerCase() === 'active' &&
+                  pd?.enabled_for_checkout !== false;
+                if (existing) {
+                  const keyToUse = String(existing.code || pCode).toUpperCase();
+                  mergedByCode.set(keyToUse, {
+                    ...existing,
+                    paddle_discount_id: pd.id || existing.paddle_discount_id,
+                    active: paddleActive,
+                    enabled_for_checkout: Boolean(pd?.enabled_for_checkout),
+                    paddle_status: pd?.status || null,
+                    used_count: Number(pd?.times_used ?? existing.used_count ?? 0),
+                    max_uses: pd?.usage_limit ?? existing.max_uses ?? null,
+                    expires: pd?.expires_at ?? existing.expires ?? null,
+                    source: 'paddle+db',
+                  });
+                } else {
+                  mergedByCode.set(pCode, {
+                    id: pd.id,
+                    paddle_discount_id: pd.id,
+                    code: pd.code || pCode,
+                    type: mappedType,
+                    amount: mappedAmt,
+                    expires: pd?.expires_at || null,
+                    max_uses: pd?.usage_limit ?? null,
+                    used_count: Number(pd?.times_used || 0),
+                    plan: null,
+                    active: paddleActive,
+                    enabled_for_checkout: Boolean(pd?.enabled_for_checkout),
+                    paddle_status: pd?.status || null,
+                    created_at: pd?.created_at || new Date().toISOString(),
+                    created_by: 'paddle',
+                    source: 'paddle',
+                  });
+                }
+              }
+            } else {
+              paddleWarning = String(pData?.error?.detail || pData?.error?.code || `Paddle HTTP ${pRes.status}`);
+            }
+          } catch (pErr: any) {
+            paddleWarning = String(pErr?.message || 'Paddle API unreachable');
+          }
+        } else {
+          paddleWarning = 'PADDLE_API_KEY not configured on server; showing local DB discounts only.';
+        }
+
+        const merged = Array.from(mergedByCode.values()).sort(
+          (a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0)
+        );
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          count: merged.length,
+          paddleSynced,
+          paddleWarning,
+          discounts: merged,
+        });
       }
 
+      case 'disablediscount':
+      case 'disable-discount':
       case 'deactivatediscount':
       case 'deactivate-discount': {
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
         }
-        const target = String(parsedBody?.code || parsedBody?.id || '').trim();
-        if (!target) return res.status(400).json({ ok: false, error: 'code or id is required' });
-        const updated = await updateDiscountRecordInDb(target, { active: false });
-        if (!updated) return res.status(404).json({ ok: false, error: 'Discount not found' });
+        const target = String(
+          parsedBody?.paddle_discount_id || parsedBody?.code || parsedBody?.id || ''
+        ).trim();
+        if (!target) return res.status(400).json({ ok: false, error: 'code, id, or paddle_discount_id is required' });
+        const dbList = await getDiscountsListFromDb().catch(() => []);
+        const keyUpper = target.toUpperCase();
+        const existingLocal = dbList.find(
+          (d) =>
+            d.id.toUpperCase() === keyUpper ||
+            d.code.toUpperCase() === keyUpper ||
+            String(d.paddle_discount_id || '').toUpperCase() === keyUpper
+        );
+        const paddleId =
+          String(parsedBody?.paddle_discount_id || existingLocal?.paddle_discount_id || '').trim() ||
+          (target.startsWith('dsc_') ? target : '');
         const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
-        if (paddleKey && updated.paddle_discount_id) {
+        let paddleWarning: string | null = null;
+
+        if (paddleKey && paddleId) {
           const paddleEnvInfo = resolvePaddleEnv();
-          await fetch(`${paddleEnvInfo.baseUrl}/discounts/${encodeURIComponent(updated.paddle_discount_id)}`, {
+          const pRes = await fetch(`${paddleEnvInfo.baseUrl}/discounts/${encodeURIComponent(paddleId)}`, {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${paddleKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled_for_checkout: false }),
+          });
+          const pData: any = await pRes.json().catch(() => ({}));
+          if (!pRes.ok) {
+            const exactErr = String(
+              pData?.error?.detail || pData?.error?.code || `Paddle HTTP ${pRes.status}`
+            );
+            return res.status(pRes.status >= 400 ? pRes.status : 400).json({
+              ok: false,
+              success: false,
+              error: `Paddle disable failed: ${exactErr}`,
+              paddleError: pData?.error || null,
+            });
+          }
+        } else if (!paddleKey) {
+          paddleWarning = 'PADDLE_API_KEY not configured on server; disabled locally only.';
+        }
+
+        const updated = existingLocal
+          ? await updateDiscountRecordInDb(existingLocal.code, { active: false })
+          : null;
+        if (!updated && !paddleId) {
+          return res.status(404).json({ ok: false, error: 'Discount not found' });
+        }
+        await recordAdminAuditLogEverywhere({
+          action: 'discount_disabled',
+          adminEmail: adminAuth.email,
+          targetEmail: `discount:${updated?.code || target}`,
+          reason: `Disabled discount ${updated?.code || target}`,
+          details: { code: updated?.code || target, paddle_discount_id: paddleId || null },
+          ip: getClientIp(req),
+        });
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          paddle_discount_id: paddleId || null,
+          enabled_for_checkout: false,
+          paddleWarning,
+          discount: updated || { id: paddleId, code: target, active: false, enabled_for_checkout: false },
+        });
+      }
+
+      case 'deletediscount':
+      case 'delete-discount': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
+        }
+        const target = String(
+          parsedBody?.paddle_discount_id || parsedBody?.code || parsedBody?.id || ''
+        ).trim();
+        if (!target) return res.status(400).json({ ok: false, error: 'code, id, or paddle_discount_id is required' });
+        const dbList = await getDiscountsListFromDb().catch(() => []);
+        const keyUpper = target.toUpperCase();
+        const existingLocal = dbList.find(
+          (d) =>
+            d.id.toUpperCase() === keyUpper ||
+            d.code.toUpperCase() === keyUpper ||
+            String(d.paddle_discount_id || '').toUpperCase() === keyUpper
+        );
+        const paddleId =
+          String(parsedBody?.paddle_discount_id || existingLocal?.paddle_discount_id || '').trim() ||
+          (target.startsWith('dsc_') ? target : '');
+        const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
+        let paddleArchived = false;
+        let paddleWarning: string | null = null;
+
+        if (paddleKey && paddleId) {
+          const paddleEnvInfo = resolvePaddleEnv();
+          const pRes = await fetch(`${paddleEnvInfo.baseUrl}/discounts/${encodeURIComponent(paddleId)}`, {
             method: 'PATCH',
             headers: { Authorization: `Bearer ${paddleKey}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ status: 'archived', enabled_for_checkout: false }),
-          }).catch(() => {});
+          });
+          const pData: any = await pRes.json().catch(() => ({}));
+          if (!pRes.ok) {
+            paddleWarning = String(pData?.error?.detail || pData?.error?.code || `Paddle HTTP ${pRes.status}`);
+          } else {
+            paddleArchived = true;
+          }
+        } else if (!paddleKey) {
+          paddleWarning = 'PADDLE_API_KEY not configured on server; removed from local DB only.';
+        }
+
+        const removed = await deleteDiscountRecordFromDb(existingLocal?.code || target);
+        if (!removed && !paddleArchived) {
+          return res.status(404).json({
+            ok: false,
+            error: paddleWarning || 'Discount not found',
+          });
         }
         await recordAdminAuditLogEverywhere({
-          action: 'discount_deactivated',
+          action: 'discount_deleted',
           adminEmail: adminAuth.email,
-          targetEmail: `discount:${updated.code}`,
-          reason: `Deactivated discount ${updated.code}`,
-          details: { code: updated.code, paddle_discount_id: updated.paddle_discount_id },
+          targetEmail: `discount:${removed?.code || target}`,
+          reason: `Archived in Paddle & deleted discount ${removed?.code || target}`,
+          details: { code: removed?.code || target, paddle_discount_id: paddleId || null, paddleArchived },
           ip: getClientIp(req),
         });
-        return res.status(200).json({ ok: true, success: true, discount: updated });
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          deleted: true,
+          code: removed?.code || target,
+          paddle_discount_id: paddleId || null,
+          paddleArchived,
+          paddleWarning,
+        });
       }
 
       case 'validatediscount':
@@ -19461,7 +19852,9 @@ Return JSON with:
             'getOrders',
             'createDiscount',
             'listDiscounts',
+            'disableDiscount',
             'deactivateDiscount',
+            'deleteDiscount',
             'validateDiscount',
             'updateBenchmarksNow',
             'getBenchmarkChangeLog',

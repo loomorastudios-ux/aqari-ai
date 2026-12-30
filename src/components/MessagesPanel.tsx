@@ -8,6 +8,8 @@ interface ChatMessage {
   text: string;
   timestamp: string;
   is_read?: boolean;
+  read_at?: string | null;
+  status?: 'read' | 'unread';
   source?: 'thread' | 'notification';
 }
 
@@ -43,7 +45,20 @@ function mergeMessagesById(prev: ChatMessage[], incoming: ChatMessage[]): ChatMe
   for (const m of incoming) {
     if (!m?.id) continue;
     const existing = byId.get(m.id);
-    byId.set(m.id, existing ? { ...existing, ...m, is_read: existing.is_read || m.is_read } : m);
+    byId.set(
+      m.id,
+      existing
+        ? {
+            ...existing,
+            ...m,
+            read_at: existing.read_at || m.read_at || null,
+            is_read: Boolean(existing.read_at || m.read_at || existing.is_read || m.is_read),
+          }
+        : {
+            ...m,
+            is_read: Boolean(m.read_at || m.is_read),
+          }
+    );
   }
   return Array.from(byId.values()).sort((a, b) => {
     const ta = new Date(a.timestamp).getTime() || 0;
@@ -95,7 +110,7 @@ export const MessagesPanel: React.FC<MessagesPanelProps> = ({
           for (const m of list) {
             incoming.push({ ...m, source: 'thread' });
           }
-          threadUnread = Number(data.unreadCount || 0);
+          threadUnread = Number(data.unread_count ?? data.unreadCount ?? 0);
         }
       }
 
@@ -198,13 +213,13 @@ export const MessagesPanel: React.FC<MessagesPanelProps> = ({
       })
         .then((r) => r.json())
         .then((d) => {
-          if (typeof d?.unreadCount === 'number') {
-            onUnreadChange?.(d.unreadCount);
+          const serverUnread = d?.unread_count ?? d?.unreadCount;
+          if (typeof serverUnread === 'number') {
+            onUnreadChange?.(serverUnread);
           }
         })
         .catch(() => {});
     }
-    onUnreadChange?.(0);
   };
 
   const cardContent = (
@@ -266,7 +281,7 @@ export const MessagesPanel: React.FC<MessagesPanelProps> = ({
         ) : (
           messages.map((m) => {
             const isMine = m.sender === 'client';
-            const isRead = Boolean(m.is_read || markedReadIds.has(m.id));
+            const isRead = Boolean(m.read_at || m.status === 'read' || m.is_read || markedReadIds.has(m.id));
             return (
               <div
                 key={m.id}

@@ -394,6 +394,7 @@ export async function getPaddleClient(override?: {
           displayMode: 'overlay',
           theme: 'dark',
           locale: 'en',
+          showAddDiscounts: true,
         },
       },
     })
@@ -415,6 +416,7 @@ export async function getPaddleClient(override?: {
                   displayMode: 'overlay',
                   theme: 'dark',
                   locale: 'en',
+                  showAddDiscounts: true,
                 },
               },
             });
@@ -682,6 +684,7 @@ async function openServerTransactionCheckout(session: ServerCheckoutSession): Pr
         displayMode: 'overlay',
         theme: 'dark',
         locale: 'en',
+        showAddDiscounts: true,
       },
     });
   } catch (openErr: any) {
