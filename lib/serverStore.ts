@@ -3631,8 +3631,20 @@ export async function claimOneTimeNonce(nonce: string, ttlSec = 900): Promise<bo
 // =========================================================================
 
 const LIVE_CITY_BENCHMARKS_KEY = 'aqari:benchmarks:live:v1';
+const BENCHMARKS_META_KEY = 'aqari:benchmarks:meta:v1';
 const AI_RESEARCH_QUEUE_KEY = 'aqari:benchmarks:ai_queue:v1';
 const AI_RESEARCH_META_KEY = 'aqari:benchmarks:last_research:v1';
+const LAST_DAILY_AUDIT_RUN_KEY = 'aqari:audit:last_cron_run_at:v1';
+const SECURITY_SEEN_IDS_KEY = 'aqari:security_seen_ids:v1';
+const SECURITY_SEEN_BEFORE_KEY = 'aqari:security_seen_before:v1';
+const BENCHMARK_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface BenchmarksMetaRecord {
+  last_updated_at: string;
+  next_update_at: string;
+  updated_by: string;
+  stale?: boolean;
+}
 
 export interface AiResearchQueueItem {
   id: string;
@@ -3702,32 +3714,116 @@ export interface SearchedCityEstimateRecord {
   cached?: boolean;
 }
 
-const BENCHMARKS_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-let cachedLiveCityBenchmarks: { expiresAt: number; data: CityBenchmarkRecord[] } | null = null;
-
 export function invalidateLiveCityBenchmarksCache(): void {
-  cachedLiveCityBenchmarks = null;
+  // No-op: benchmarks are always read directly from DB/Redis so deploys/instances never serve stale memory copies.
+}
+
+function buildSeedBenchmarksMap(): Record<string, Partial<CityBenchmarkRecord>> {
+  const seed: Record<string, Partial<CityBenchmarkRecord>> = {};
+  for (const b of BENCHMARKS) {
+    seed[normalizeBenchmarkText(b.city)] = {
+      ...b,
+      pricePerSqmUSD: Math.max(1, Math.round(Number(b.pricePerSqmUSD) || 0)),
+      stale: false,
+      status: 'Live',
+    };
+  }
+  return seed;
+}
+
+export async function getBenchmarksMetaFromDb(): Promise<BenchmarksMetaRecord> {
+  const fallbackLastIso = `${BENCHMARK_SOURCE_DATE}T00:00:00.000Z`;
+  const fallbackLastMs = Date.parse(fallbackLastIso) || Date.now();
+  const fallbackMeta: BenchmarksMetaRecord = {
+    last_updated_at: new Date(fallbackLastMs).toISOString(),
+    next_update_at: new Date(fallbackLastMs + BENCHMARK_INTERVAL_MS).toISOString(),
+    updated_by: 'seed:default',
+    stale: false,
+  };
+  try {
+    return await withRedis(async (redis) => {
+      const raw = await redis.get<string>(BENCHMARKS_META_KEY);
+      const parsed = safeParseJson<Partial<BenchmarksMetaRecord>>(raw);
+      if (parsed && typeof parsed.last_updated_at === 'string' && parsed.last_updated_at.trim()) {
+        const lastMs = Date.parse(parsed.last_updated_at) || fallbackLastMs;
+        const nextMs =
+          parsed.next_update_at && Number.isFinite(Date.parse(parsed.next_update_at))
+            ? Date.parse(parsed.next_update_at)
+            : lastMs + BENCHMARK_INTERVAL_MS;
+        return {
+          last_updated_at: new Date(lastMs).toISOString(),
+          next_update_at: new Date(nextMs).toISOString(),
+          updated_by: String(parsed.updated_by || 'admin').trim() || 'admin',
+          stale: Boolean(parsed.stale),
+        };
+      }
+      // Seed meta ONLY if DB is empty (SET NX prevents overwriting newer data from concurrent requests)
+      await redis.set(BENCHMARKS_META_KEY, JSON.stringify(fallbackMeta), { nx: true });
+      const confirmRaw = await redis.get<string>(BENCHMARKS_META_KEY);
+      const confirm = safeParseJson<BenchmarksMetaRecord>(confirmRaw);
+      return confirm && confirm.last_updated_at ? confirm : fallbackMeta;
+    });
+  } catch {
+    return fallbackMeta;
+  }
+}
+
+export async function saveBenchmarksMetaToDb(patch: {
+  last_updated_at?: string;
+  next_update_at?: string;
+  updated_by?: string;
+  stale?: boolean;
+}): Promise<BenchmarksMetaRecord> {
+  const prev = await getBenchmarksMetaFromDb();
+  const nowMs = Date.now();
+  const lastIso =
+    patch.last_updated_at && Number.isFinite(Date.parse(patch.last_updated_at))
+      ? new Date(Date.parse(patch.last_updated_at)).toISOString()
+      : new Date(nowMs).toISOString();
+  const lastMs = Date.parse(lastIso);
+  const nextIso =
+    patch.next_update_at && Number.isFinite(Date.parse(patch.next_update_at))
+      ? new Date(Date.parse(patch.next_update_at)).toISOString()
+      : new Date(lastMs + BENCHMARK_INTERVAL_MS).toISOString();
+  const next: BenchmarksMetaRecord = {
+    last_updated_at: lastIso,
+    next_update_at: nextIso,
+    updated_by: String(patch.updated_by || prev.updated_by || 'admin').trim() || 'admin',
+    stale: patch.stale !== undefined ? Boolean(patch.stale) : Boolean(prev.stale),
+  };
+  await withRedis(async (redis) => {
+    await redis.set(BENCHMARKS_META_KEY, JSON.stringify(next));
+  });
+  return next;
 }
 
 export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord[]> {
-  if (cachedLiveCityBenchmarks && cachedLiveCityBenchmarks.expiresAt > Date.now()) {
-    return cachedLiveCityBenchmarks.data.map((b) => ({ ...b }));
-  }
-
   let overrides: Record<string, Partial<CityBenchmarkRecord>> = {};
   try {
     overrides = await withRedis(async (redis) => {
       const raw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
       const parsed = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(raw);
-      return parsed && typeof parsed === 'object' ? parsed : {};
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+        return parsed;
+      }
+      // Seed defaults ONLY when DB is completely empty (SET NX guarantees newer DB data is never overwritten)
+      const seed = buildSeedBenchmarksMap();
+      await redis.set(LIVE_CITY_BENCHMARKS_KEY, JSON.stringify(seed), { nx: true });
+      const confirmRaw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
+      const confirm = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(confirmRaw);
+      return confirm && typeof confirm === 'object' && Object.keys(confirm).length > 0 ? confirm : seed;
     });
   } catch {
     overrides = {};
   }
 
-  const result: CityBenchmarkRecord[] = BENCHMARKS.map((base) => {
+  return BENCHMARKS.map((base) => {
     const ov = overrides[normalizeBenchmarkText(base.city)];
-    if (!ov || typeof ov !== 'object') return { ...base };
+    if (!ov || typeof ov !== 'object') return { ...base, stale: false };
+    const rawPrice = Number(ov.pricePerSqmUSD);
+    const hasValidDbPrice = Number.isFinite(rawPrice) && rawPrice > 0;
+    const safePricePerSqmUSD = hasValidDbPrice ? Math.round(rawPrice) : base.pricePerSqmUSD;
+    const isStale = Boolean(ov.stale) || !hasValidDbPrice;
     return {
       ...base,
       ...ov,
@@ -3735,6 +3831,7 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
       country: base.country,
       countryCode: base.countryCode,
       countryIso3: base.countryIso3,
+      pricePerSqmUSD: safePricePerSqmUSD,
       avgRentYield:
         typeof ov.grossYield === 'number' && Number.isFinite(ov.grossYield)
           ? ov.grossYield
@@ -3750,18 +3847,45 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
       sourceDate: ov.lastUpdated || ov.sourceDate || base.sourceDate,
       lastUpdated: ov.lastUpdated || base.lastUpdated,
       confidence: ov.confidence === 'Estimated' ? 'Estimated' : 'Verified',
+      stale: isStale,
       status:
         ov.status === 'Pending Review' || ov.status === 'Needs Review'
           ? ov.status
           : 'Live',
     };
   });
+}
 
-  cachedLiveCityBenchmarks = {
-    expiresAt: Date.now() + BENCHMARKS_CACHE_TTL_MS,
-    data: result,
-  };
-  return result.map((b) => ({ ...b }));
+export async function markBenchmarksStaleInDb(cityNames?: string[]): Promise<CityBenchmarkRecord[]> {
+  let overrides: Record<string, Partial<CityBenchmarkRecord>> = {};
+  await withRedis(async (redis) => {
+    const raw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
+    const parsed = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(raw);
+    overrides = parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0
+      ? parsed
+      : buildSeedBenchmarksMap();
+    const targetSet =
+      Array.isArray(cityNames) && cityNames.length > 0
+        ? new Set(cityNames.map((c) => normalizeBenchmarkText(c)))
+        : null;
+    for (const base of BENCHMARKS) {
+      const key = normalizeBenchmarkText(base.city);
+      if (targetSet && !targetSet.has(key)) continue;
+      const prev = overrides[key] || {};
+      const prevPrice = Number(prev.pricePerSqmUSD);
+      const safePrice = Number.isFinite(prevPrice) && prevPrice > 0 ? Math.round(prevPrice) : base.pricePerSqmUSD;
+      overrides[key] = {
+        ...base,
+        ...prev,
+        pricePerSqmUSD: safePrice,
+        source: prev.source || prev.sourceName || base.source,
+        sourceName: prev.sourceName || prev.source || base.sourceName,
+        stale: true,
+      };
+    }
+    await redis.set(LIVE_CITY_BENCHMARKS_KEY, JSON.stringify(overrides));
+  });
+  return getLiveCityBenchmarksFromDb();
 }
 
 export async function saveLiveCityBenchmarkInDb(
@@ -3775,10 +3899,12 @@ export async function saveLiveCityBenchmarkInDb(
     overrides = await withRedis(async (redis) => {
       const raw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
       const parsed = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(raw);
-      return parsed && typeof parsed === 'object' ? parsed : {};
+      return parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0
+        ? parsed
+        : buildSeedBenchmarksMap();
     });
   } catch {
-    overrides = {};
+    overrides = buildSeedBenchmarksMap();
   }
 
   const base = BENCHMARKS.find((b) => normalizeBenchmarkText(b.city) === key);
@@ -3786,14 +3912,27 @@ export async function saveLiveCityBenchmarkInDb(
     throw new Error(`Unknown verified city benchmark: ${cityName}`);
   }
   const prev = overrides[key] || {};
+  const prevPrice = Number(prev.pricePerSqmUSD);
+  const safePrevPrice = Number.isFinite(prevPrice) && prevPrice > 0 ? Math.round(prevPrice) : base.pricePerSqmUSD;
+
+  // Never allow $0, negative, or NaN pricePerSqmUSD — keep previous real value + mark stale
+  const hasIncomingPrice = patch.pricePerSqmUSD !== undefined && patch.pricePerSqmUSD !== null;
+  const incomingPriceNum = Number(patch.pricePerSqmUSD);
+  const incomingPriceValid = hasIncomingPrice && Number.isFinite(incomingPriceNum) && incomingPriceNum > 0;
+  const nextPricePerSqmUSD = incomingPriceValid ? Math.round(incomingPriceNum) : safePrevPrice;
+  const nextStale = hasIncomingPrice && !incomingPriceValid ? true : Boolean(patch.stale ?? false);
+
   const nextDate =
     typeof patch.lastUpdated === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.lastUpdated.trim())
       ? patch.lastUpdated.trim()
       : todayISO;
 
   const mergedCity: Partial<CityBenchmarkRecord> = {
+    ...base,
     ...prev,
     ...patch,
+    pricePerSqmUSD: nextPricePerSqmUSD,
+    stale: nextStale,
     lastUpdated: nextDate,
     sourceDate: nextDate,
     ...(patch.source ? { sourceName: patch.source } : {}),
@@ -3805,7 +3944,6 @@ export async function saveLiveCityBenchmarkInDb(
   await withRedis(async (redis) => {
     await redis.set(LIVE_CITY_BENCHMARKS_KEY, JSON.stringify(overrides));
   });
-  invalidateLiveCityBenchmarksCache();
 
   const benchmarks = await getLiveCityBenchmarksFromDb();
   const updated = benchmarks.find((b) => normalizeBenchmarkText(b.city) === key) || {
@@ -3932,7 +4070,8 @@ export async function createNotificationInDb(input: {
   title: string;
   body?: string;
   link?: string;
-}): Promise<AppNotificationRecord> {
+  dedupeKey?: string;
+}): Promise<AppNotificationRecord & { deduped?: boolean }> {
   const rawTarget = String(input.user_email || '').trim().toLowerCase();
   const targetEmail =
     !rawTarget || rawTarget === 'all' || rawTarget === '*'
@@ -3949,7 +4088,21 @@ export async function createNotificationInDb(input: {
     created_at: new Date().toISOString(),
   };
 
+  const cleanDedupe = String(input.dedupeKey || '').trim();
+  let wasDeduped = false;
+
   await withRedis(async (redis) => {
+    if (cleanDedupe) {
+      const dedupeRedisKey = `aqari:notifications:v1:dedupe:${cleanDedupe}`;
+      const claimed = await redis.set(dedupeRedisKey, record.id, {
+        nx: true,
+        ex: 60 * 24 * 60 * 60,
+      });
+      if (!claimed) {
+        wasDeduped = true;
+        return;
+      }
+    }
     const bucketKey = getNotifyBucketKey(targetEmail);
     const raw = await redis.get<string>(bucketKey);
     const existing = safeParseJson<AppNotificationRecord[]>(raw);
@@ -3961,7 +4114,7 @@ export async function createNotificationInDb(input: {
     });
   });
 
-  return record;
+  return wasDeduped ? { ...record, deduped: true } : record;
 }
 
 export async function getNotificationsFromDb(params: {
@@ -4370,6 +4523,7 @@ export async function getBenchmarkChangeLogFromDb(limit = 100): Promise<Benchmar
 
 export interface FullAuditReportRecord {
   id: string;
+  created_at?: string;
   started_at: string;
   finished_at: string;
   summary: { total: number; pass: number; warn: number; fail: number };
@@ -4379,14 +4533,54 @@ export interface FullAuditReportRecord {
   hidden_from_security?: boolean;
 }
 
+export async function getLastDailyAuditRunAtFromDb(): Promise<string | null> {
+  try {
+    return await withRedis(async (redis) => {
+      const val = await redis.get<string>(LAST_DAILY_AUDIT_RUN_KEY);
+      return typeof val === 'string' && val.trim() ? val.trim() : null;
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLastDailyAuditRunAtToDb(iso: string): Promise<void> {
+  const safeIso = Number.isFinite(Date.parse(iso)) ? new Date(Date.parse(iso)).toISOString() : new Date().toISOString();
+  await withRedis(async (redis) => {
+    await redis.set(LAST_DAILY_AUDIT_RUN_KEY, safeIso);
+  });
+}
+
+export async function getSecuritySeenStateFromDb(): Promise<{ seenIds: Set<string>; seenBeforeMs: number }> {
+  try {
+    return await withRedis(async (redis) => {
+      const [rawIds, rawBefore] = await Promise.all([
+        redis.smembers(SECURITY_SEEN_IDS_KEY),
+        redis.get<string>(SECURITY_SEEN_BEFORE_KEY),
+      ]);
+      const seenIds = new Set<string>(Array.isArray(rawIds) ? rawIds.map((x) => String(x)) : []);
+      const seenBeforeMs = rawBefore && Number.isFinite(Date.parse(rawBefore)) ? Date.parse(rawBefore) : 0;
+      return { seenIds, seenBeforeMs };
+    });
+  } catch {
+    return { seenIds: new Set<string>(), seenBeforeMs: 0 };
+  }
+}
+
 export async function saveAuditReportToDb(report: FullAuditReportRecord): Promise<FullAuditReportRecord> {
+  const normalized: FullAuditReportRecord = {
+    ...report,
+    created_at: report.created_at || report.finished_at || new Date().toISOString(),
+    seen_at: report.seen_at ?? null,
+    hidden_from_security: Boolean(report.hidden_from_security),
+  };
   await withRedis(async (redis) => {
     const tx = redis.multi();
-    tx.lpush(AUDIT_REPORTS_LIST_KEY, JSON.stringify(report));
+    tx.lpush(AUDIT_REPORTS_LIST_KEY, JSON.stringify(normalized));
     tx.ltrim(AUDIT_REPORTS_LIST_KEY, 0, 99);
     await tx.exec();
   });
-  return report;
+  return normalized;
 }
 
 export async function getAuditReportsFromDb(limit = 50): Promise<FullAuditReportRecord[]> {
@@ -4395,11 +4589,17 @@ export async function getAuditReportsFromDb(limit = 50): Promise<FullAuditReport
     const rawItems = await redis.lrange(AUDIT_REPORTS_LIST_KEY, 0, safeLimit - 1);
     return (Array.isArray(rawItems) ? rawItems : [])
       .map((x) => safeParseJson<FullAuditReportRecord>(x))
-      .filter((x): x is FullAuditReportRecord => Boolean(x && x.id));
+      .filter((x): x is FullAuditReportRecord => Boolean(x && x.id))
+      .map((r) => ({
+        ...r,
+        created_at: r.created_at || r.finished_at || r.started_at,
+        seen_at: r.seen_at || null,
+        hidden_from_security: Boolean(r.hidden_from_security || r.seen_at),
+      }));
   });
 }
 
-export async function markAuditReportSeenInDb(reportId: string): Promise<boolean> {
+export async function markAuditReportSeenInDb(reportId: string): Promise<{ updated: boolean; seen_at: string }> {
   const target = String(reportId || '').trim();
   const nowIso = new Date().toISOString();
   return withRedis(async (redis) => {
@@ -4425,7 +4625,18 @@ export async function markAuditReportSeenInDb(reportId: string): Promise<boolean
       }
       await tx.exec();
     }
-    return changed;
+    // Permanently track seen IDs (even for log-derived security alerts or empty audit reports list)
+    if (!target || target === 'all') {
+      await redis.set(SECURITY_SEEN_BEFORE_KEY, nowIso);
+      for (const r of list) {
+        await redis.sadd(SECURITY_SEEN_IDS_KEY, r.id);
+      }
+      changed = true;
+    } else {
+      await redis.sadd(SECURITY_SEEN_IDS_KEY, target);
+      changed = true;
+    }
+    return { updated: changed, seen_at: nowIso };
   });
 }
 

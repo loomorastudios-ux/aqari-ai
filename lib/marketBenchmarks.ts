@@ -48,6 +48,7 @@ export interface CityBenchmarkRecord {
   lastUpdated: string;
   confidence: BenchmarkDataConfidence;
   status: BenchmarkStatus;
+  stale?: boolean;
   currency: string;
 }
 

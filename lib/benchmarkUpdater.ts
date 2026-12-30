@@ -427,20 +427,24 @@ export async function reviewAiBenchmarkQueueItem(params: {
   const todayISO = todayIsoDate();
 
   const applyQueueItemToLive = async (item: AiResearchQueueItem) => {
+    const validIncomingPrice =
+      typeof item.newValues.pricePerSqmUSD === 'number' &&
+      Number.isFinite(item.newValues.pricePerSqmUSD) &&
+      item.newValues.pricePerSqmUSD > 0;
     const patch: Partial<CityBenchmarkRecord> = {
-      ...(typeof item.newValues.pricePerSqmUSD === 'number'
-        ? { pricePerSqmUSD: item.newValues.pricePerSqmUSD }
-        : {}),
-      ...(typeof item.newValues.grossYield === 'number'
+      ...(validIncomingPrice
+        ? { pricePerSqmUSD: Math.round(item.newValues.pricePerSqmUSD as number), stale: false }
+        : { stale: true }),
+      ...(typeof item.newValues.grossYield === 'number' && Number.isFinite(item.newValues.grossYield) && item.newValues.grossYield > 0
         ? {
             grossYield: item.newValues.grossYield,
             avgRentYield: item.newValues.grossYield,
           }
         : {}),
-      ...(typeof item.newValues.avgCapRate === 'number'
+      ...(typeof item.newValues.avgCapRate === 'number' && Number.isFinite(item.newValues.avgCapRate) && item.newValues.avgCapRate > 0
         ? { avgCapRate: item.newValues.avgCapRate }
         : {}),
-      ...(typeof item.newValues.transferTax === 'number'
+      ...(typeof item.newValues.transferTax === 'number' && Number.isFinite(item.newValues.transferTax) && item.newValues.transferTax >= 0
         ? { transferTax: item.newValues.transferTax }
         : {}),
       ...(item.newValues.capitalGainsTax
@@ -535,8 +539,19 @@ export async function editLiveCityBenchmark(params: {
   cityBenchmarks: CityBenchmarkRecord[];
   queue: AiResearchQueueItem[];
 }> {
+  const safePatch = { ...params.patch };
+  if (safePatch.pricePerSqmUSD !== undefined) {
+    const pNum = Number(safePatch.pricePerSqmUSD);
+    if (!Number.isFinite(pNum) || pNum <= 0) {
+      delete safePatch.pricePerSqmUSD;
+      safePatch.stale = true;
+    } else {
+      safePatch.pricePerSqmUSD = Math.round(pNum);
+      safePatch.stale = false;
+    }
+  }
   const { updated, benchmarks } = await saveLiveCityBenchmarkInDb(params.city, {
-    ...params.patch,
+    ...safePatch,
     lastUpdated: todayIsoDate(),
     sourceDate: todayIsoDate(),
     confidence: 'Verified',

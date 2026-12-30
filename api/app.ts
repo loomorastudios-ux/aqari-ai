@@ -81,6 +81,10 @@ import {
   clearRateLimitKey,
   claimOneTimeNonce,
   getLiveCityBenchmarksFromDb,
+  getBenchmarksMetaFromDb,
+  saveBenchmarksMetaToDb,
+  markBenchmarksStaleInDb,
+  saveLiveCityBenchmarkInDb,
   getAiResearchQueueFromDb,
   getAiResearchMetaFromDb,
   createNotificationInDb,
@@ -105,6 +109,8 @@ import {
   saveAuditReportToDb,
   getAuditReportsFromDb,
   markAuditReportSeenInDb,
+  getSecuritySeenStateFromDb,
+  getLastDailyAuditRunAtFromDb,
   clearClientMaintenanceNotificationsInDb,
   getUserFeatureUsageFromDb,
   incrementUserFeatureUsageInDb,
@@ -5886,7 +5892,9 @@ export default async function handler(req: any, res: any) {
             'feedbackMarkRead',
             'feedbackList',
             'securityAlerts',
+            'markSecuritySeen',
             'benchmarksStatus',
+            'getBenchmarks',
             'auditLog',
             'runFullAudit',
             'getAuditReports',
@@ -8173,19 +8181,41 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'getbenchmarks':
+      case 'get-benchmarks':
       case 'getmarketbenchmarks': {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
-        const benchmarks = await getMarketBenchmarksFromDb();
-        const cityBenchmarks = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+        const [benchmarks, cityBenchmarks, meta] = await Promise.all([
+          getMarketBenchmarksFromDb(),
+          getLiveCityBenchmarksFromDb(),
+          getBenchmarksMetaFromDb(),
+        ]);
+        const overdue = Date.now() > Date.parse(meta.next_update_at);
+        if (overdue) {
+          await createNotificationInDb({
+            user_email: 'loomorastudios@gmail.com',
+            type: 'benchmark_overdue',
+            title: 'Benchmarks Overdue (>7 days)',
+            body: `Last updated ${meta.last_updated_at.slice(0, 10)}. Please refresh benchmarks.`,
+            link: '/admin',
+            dedupeKey: `benchmark_overdue:${meta.last_updated_at}`,
+          }).catch(() => {});
+        }
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
+          ok: true,
           success: true,
           isLivePrice: false,
-          benchmarkLabel: `Benchmark - ${BENCHMARK_SOURCE_DATE}`,
+          benchmarkLabel: `Benchmark - ${meta.last_updated_at.slice(0, 10)}`,
           sourceName: BENCHMARK_SOURCE_NAME,
-          sourceDate: BENCHMARK_SOURCE_DATE,
+          sourceDate: meta.last_updated_at.slice(0, 10),
+          meta,
+          last_updated_at: meta.last_updated_at,
+          next_update_at: meta.next_update_at,
+          updated_by: meta.updated_by,
+          overdue,
           benchmarks,
           cityBenchmarks,
         });
@@ -8295,6 +8325,11 @@ export default async function handler(req: any, res: any) {
         };
 
         const saved = await upsertMarketBenchmarkInDb(record);
+        await saveBenchmarksMetaToDb({
+          last_updated_at: new Date().toISOString(),
+          updated_by: adminAuth.user.email,
+          stale: false,
+        }).catch(() => {});
 
         await logAdminAction({
           adminEmail: adminAuth.user.email,
@@ -8438,6 +8473,11 @@ export default async function handler(req: any, res: any) {
 
         const edited = await editLiveCityBenchmark({ city: cityName, patch });
         const adminEmail = adminAuth.email || getConfiguredAdminEmail() || 'admin@aqari.local';
+        const savedMeta = await saveBenchmarksMetaToDb({
+          last_updated_at: new Date().toISOString(),
+          updated_by: adminEmail,
+          stale: false,
+        });
         await logAdminAction({
           adminEmail,
           targetEmail: `cityBenchmark:${edited.updated.city}`,
@@ -8448,6 +8488,10 @@ export default async function handler(req: any, res: any) {
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           success: true,
+          meta: savedMeta,
+          last_updated_at: savedMeta.last_updated_at,
+          next_update_at: savedMeta.next_update_at,
+          updated_by: savedMeta.updated_by,
           updated: edited.updated,
           cityBenchmarks: edited.cityBenchmarks,
           queue: edited.queue,
@@ -8484,6 +8528,14 @@ export default async function handler(req: any, res: any) {
           id: parsedBody?.id,
           adminEmail,
         });
+        let savedMeta = null;
+        if (outcome.approvedCities && outcome.approvedCities.length > 0) {
+          savedMeta = await saveBenchmarksMetaToDb({
+            last_updated_at: new Date().toISOString(),
+            updated_by: adminEmail,
+            stale: false,
+          });
+        }
         await logAdminAction({
           adminEmail,
           targetEmail: `benchmarks:review:${decision}`,
@@ -8497,7 +8549,17 @@ export default async function handler(req: any, res: any) {
           ip: getClientIp(req),
         }).catch(() => {});
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
-        return res.status(200).json(outcome);
+        return res.status(200).json({
+          ...outcome,
+          ...(savedMeta
+            ? {
+                meta: savedMeta,
+                last_updated_at: savedMeta.last_updated_at,
+                next_update_at: savedMeta.next_update_at,
+                updated_by: savedMeta.updated_by,
+              }
+            : {}),
+        });
       }
 
       case 'searchcitybenchmark': {
@@ -14529,7 +14591,41 @@ export default async function handler(req: any, res: any) {
         }
         const beforeList = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
         const result = await runAiBenchmarkResearch({ force: true });
-        const afterList = result.liveBenchmarks || beforeList;
+        const nowIso = new Date().toISOString();
+        let afterList = beforeList;
+
+        if (result.unavailable) {
+          // Fetch failed: keep previous real positive values + original sources and mark stale (never $0)
+          afterList = await markBenchmarksStaleInDb().catch(() => beforeList);
+        } else {
+          // Write any validated positive pricePerSqmUSD candidates into DB first (never $0, never invent)
+          for (const qItem of result.queue || []) {
+            const p = qItem?.newValues?.pricePerSqmUSD;
+            if (typeof p === 'number' && Number.isFinite(p) && p > 0 && qItem.newValues.source && !qItem.suspiciousChange) {
+              await saveLiveCityBenchmarkInDb(qItem.city, {
+                pricePerSqmUSD: Math.round(p),
+                source: qItem.newValues.source,
+                sourceName: qItem.newValues.source,
+                ...(qItem.newValues.sourceUrl ? { sourceUrl: qItem.newValues.sourceUrl } : {}),
+                stale: false,
+                lastUpdated: nowIso.slice(0, 10),
+                sourceDate: nowIso.slice(0, 10),
+              }).catch(() => {});
+            } else {
+              // Keep previous real positive value for any city without a verified new price
+              await markBenchmarksStaleInDb([qItem.city]).catch(() => {});
+            }
+          }
+          afterList = await getLiveCityBenchmarksFromDb().catch(() => beforeList);
+        }
+
+        // Manual update by admin ALWAYS counts as last update and resets the 7-day timer in DB FIRST
+        const savedMeta = await saveBenchmarksMetaToDb({
+          last_updated_at: nowIso,
+          updated_by: adminAuth.email,
+          stale: Boolean(result.unavailable),
+        });
+
         const changes: Array<{ city: string; field: string; old: any; new: any; source: string }> = [];
         for (const after of afterList) {
           const prev = beforeList.find((b) => b.city.toLowerCase() === after.city.toLowerCase());
@@ -14552,31 +14648,52 @@ export default async function handler(req: any, res: any) {
                 old: (prev as any)[f],
                 new: (after as any)[f],
                 source: after.sourceName || 'Verified Benchmark',
-                date: new Date().toISOString(),
+                date: nowIso,
               };
               changes.push(entry);
               await appendBenchmarkChangeLogToDb(entry).catch(() => {});
             }
           }
         }
+
         await recordAdminAuditLogEverywhere({
           action: 'benchmark_update',
           adminEmail: adminAuth.email,
           targetEmail: 'system:benchmarks',
           reason: result.unavailable
-            ? 'Benchmark refresh kept previous verified data (source unavailable)'
-            : `Updated benchmarks (${changes.length} field changes)`,
-          details: { unavailable: result.unavailable, queued: result.queue.length, changesCount: changes.length },
+            ? 'Manual benchmark refresh kept previous verified prices (marked stale); 7-day timer reset'
+            : `Updated benchmarks (${changes.length} field changes); 7-day timer reset`,
+          details: { unavailable: result.unavailable, queued: result.queue.length, changesCount: changes.length, meta: savedMeta },
           ip: getClientIp(req),
         });
+
+        // Notify ONCE per cycle after update with exact next update date
+        const nextDateStr = savedMeta.next_update_at.slice(0, 10);
         await createNotificationInDb({
           user_email: 'loomorastudios@gmail.com',
           type: 'benchmark_update',
-          title: result.unavailable ? 'Benchmarks refresh warning' : `Benchmarks refreshed (${result.queue.length} queued)`,
-          body: result.message,
+          title: result.unavailable ? 'Benchmarks Kept (Stale Warning)' : 'Benchmarks Updated',
+          body: `Next update in 7 days on ${nextDateStr}`,
           link: '/admin',
+          dedupeKey: `benchmark_updated:${savedMeta.last_updated_at}`,
         }).catch(() => {});
-        return res.status(200).json({ ...result, changesCount: changes.length, changes });
+
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ...result,
+          ok: true,
+          success: true,
+          meta: savedMeta,
+          last_updated_at: savedMeta.last_updated_at,
+          next_update_at: savedMeta.next_update_at,
+          updated_by: savedMeta.updated_by,
+          overdue: false,
+          benchmarks: afterList,
+          cityBenchmarks: afterList,
+          liveBenchmarks: afterList,
+          changesCount: changes.length,
+          changes,
+        });
       }
 
       case 'getbenchmarkchangelog':
@@ -14595,19 +14712,42 @@ export default async function handler(req: any, res: any) {
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
         }
-        const reports = await getAuditReportsFromDb(50).catch(() => []);
-        return res.status(200).json({ ok: true, success: true, reports, count: reports.length });
+        const [reports, lastCronRunAt] = await Promise.all([
+          getAuditReportsFromDb(50).catch(() => []),
+          getLastDailyAuditRunAtFromDb(),
+        ]);
+        const nextCronRunAt = lastCronRunAt
+          ? new Date(Date.parse(lastCronRunAt) + 24 * 60 * 60 * 1000).toISOString()
+          : null;
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          reports,
+          count: reports.length,
+          lastCronRunAt,
+          nextCronRunAt,
+        });
       }
 
+      case 'marksecurityseen':
+      case 'mark-security-seen':
       case 'markauditseen':
       case 'mark-audit-seen': {
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
         }
-        const reportId = String(parsedBody?.id || getQueryParam(req, url, 'id') || 'all').trim();
-        const updated = await markAuditReportSeenInDb(reportId);
-        return res.status(200).json({ ok: true, success: true, id: reportId, hidden_from_security: true, updated });
+        const reportId = String(parsedBody?.id || parsedBody?.reportId || getQueryParam(req, url, 'id') || 'all').trim();
+        const resultMeta = await markAuditReportSeenInDb(reportId);
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          id: reportId,
+          seen_at: resultMeta.seen_at,
+          hidden_from_security: true,
+          updated: resultMeta.updated,
+        });
       }
 
       case 'securityalerts':
@@ -14621,13 +14761,47 @@ export default async function handler(req: any, res: any) {
             ...(adminAuth.code ? { code: adminAuth.code } : {}),
           });
         }
-        const logs = await getAdminAuditLogsFromDb(100).catch(() => []);
-        const alerts = (Array.isArray(logs) ? logs : []).filter((l: any) =>
-          /security|fail|lock|unauth|invalid|fraud|webhook-security/i.test(
+        const [logs, reports, seenState] = await Promise.all([
+          getAdminAuditLogsFromDb(100).catch(() => []),
+          getAuditReportsFromDb(50).catch(() => []),
+          getSecuritySeenStateFromDb(),
+        ]);
+
+        // Unseen audit reports ONLY (permanently removed once seen_at is set in DB)
+        const unseenReports = reports
+          .filter((r) => !r.seen_at && !r.hidden_from_security && !seenState.seenIds.has(r.id))
+          .map((r) => ({
+            id: r.id,
+            source: 'audit_report',
+            created_at: r.created_at || r.finished_at,
+            seen_at: null,
+            summary: r.summary,
+            triggered_by: r.triggered_by,
+          }));
+
+        // Unseen security log alerts ONLY
+        const unseenLogAlerts = (Array.isArray(logs) ? logs : []).filter((l: any) => {
+          const isSec = /security|fail|lock|unauth|invalid|fraud|webhook-security/i.test(
             `${l?.action || ''} ${l?.reason || ''} ${JSON.stringify(l?.details || {})}`
-          )
-        );
-        return res.status(200).json({ ok: true, success: true, alerts, count: alerts.length });
+          );
+          if (!isSec) return false;
+          const id = String(l?.id || '');
+          if (id && seenState.seenIds.has(id)) return false;
+          const ts = Date.parse(String(l?.timestamp || l?.created_at || '')) || 0;
+          if (seenState.seenBeforeMs > 0 && ts > 0 && ts <= seenState.seenBeforeMs) return false;
+          return true;
+        });
+
+        const combined = [...unseenReports, ...unseenLogAlerts];
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          unseenOnly: true,
+          reports: unseenReports,
+          alerts: combined,
+          count: combined.length,
+        });
       }
 
       case 'benchmarksstatus':
@@ -14641,14 +14815,35 @@ export default async function handler(req: any, res: any) {
             ...(adminAuth.code ? { code: adminAuth.code } : {}),
           });
         }
-        const list = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+        const [list, meta] = await Promise.all([
+          getLiveCityBenchmarksFromDb(),
+          getBenchmarksMetaFromDb(),
+        ]);
+        const overdue = Date.now() > Date.parse(meta.next_update_at);
+        if (overdue) {
+          await createNotificationInDb({
+            user_email: 'loomorastudios@gmail.com',
+            type: 'benchmark_overdue',
+            title: 'Benchmarks Overdue (>7 days)',
+            body: `Last updated ${meta.last_updated_at.slice(0, 10)}. Please refresh benchmarks.`,
+            link: '/admin',
+            dedupeKey: `benchmark_overdue:${meta.last_updated_at}`,
+          }).catch(() => {});
+        }
         const dates = list.map((b) => String(b.lastUpdated || b.sourceDate || '')).filter(Boolean).sort();
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
           count: list.length,
           oldest: dates[0] || null,
           newest: dates[dates.length - 1] || null,
+          meta,
+          last_updated_at: meta.last_updated_at,
+          next_update_at: meta.next_update_at,
+          updated_by: meta.updated_by,
+          overdue,
+          staleCount: list.filter((b) => Boolean(b.stale)).length,
           cacheTtlDays: 7,
         });
       }
@@ -14895,6 +15090,7 @@ export default async function handler(req: any, res: any) {
         const finished_at = new Date().toISOString();
         const reportRecord = {
           id: `aud_rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          created_at: finished_at,
           started_at,
           finished_at,
           summary: { total: checks.length, ...summary },
@@ -14903,6 +15099,7 @@ export default async function handler(req: any, res: any) {
           seen_at: null,
           hidden_from_security: false,
         };
+        // Manual full audit saves report to DB ONLY — does NOT reset the 24h server cron timer!
         await saveAuditReportToDb(reportRecord).catch(() => {});
 
         return res.status(200).json({
@@ -19841,7 +20038,9 @@ Return JSON with:
             'feedbackMarkRead',
             'feedbackList',
             'securityAlerts',
+            'markSecuritySeen',
             'benchmarksStatus',
+            'getBenchmarks',
             'auditLog',
             'runFullAudit',
             'getAuditReports',

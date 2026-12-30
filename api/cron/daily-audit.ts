@@ -9,6 +9,8 @@ import {
   getOrdersListFromDb,
   getEnterpriseInquiriesFromDb,
   saveAuditReportToDb,
+  getLastDailyAuditRunAtFromDb,
+  saveLastDailyAuditRunAtToDb,
   appendAdminAuditLogToDb,
   createNotificationInDb,
   clearClientMaintenanceNotificationsInDb,
@@ -45,6 +47,23 @@ export default async function handler(req: any, res: any) {
       const adminAuth = await requireAdmin(req);
       if (!adminAuth.ok) {
         return res.status(401).json({ ok: false, success: false, error: 'unauthorized' });
+      }
+    }
+
+    const DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
+    const force = req?.query?.force === 'true' || req?.body?.force === true;
+    const lastRunIso = await getLastDailyAuditRunAtFromDb();
+    if (!force && lastRunIso) {
+      const lastRunMs = Date.parse(lastRunIso);
+      if (Number.isFinite(lastRunMs) && Date.now() - lastRunMs < DAILY_INTERVAL_MS) {
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          skipped: true,
+          lastRunAt: lastRunIso,
+          nextRunAt: new Date(lastRunMs + DAILY_INTERVAL_MS).toISOString(),
+          message: 'Daily 24h security audit already ran within the last 24 hours.',
+        });
       }
     }
 
@@ -119,6 +138,7 @@ export default async function handler(req: any, res: any) {
     const finished_at = new Date().toISOString();
     const report = {
       id: `aud_rep_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      created_at: finished_at,
       started_at,
       finished_at,
       summary: { total: checks.length, ...counts },
@@ -128,6 +148,8 @@ export default async function handler(req: any, res: any) {
       hidden_from_security: false,
     };
     await saveAuditReportToDb(report);
+    // Only the 24h server cron updates LAST_DAILY_AUDIT_RUN_KEY (manual audits never reset this timer)
+    await saveLastDailyAuditRunAtToDb(finished_at);
 
     await appendAdminAuditLogToDb({
       action: 'auto_maintenance_audit',
