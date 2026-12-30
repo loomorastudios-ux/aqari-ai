@@ -115,6 +115,9 @@ import {
   getUserFeatureUsageFromDb,
   incrementUserFeatureUsageInDb,
   TRACKED_FEATURES,
+  getClientIdForEmail,
+  isClientIdFormat,
+  resolveEmailByIdentifierFromDb,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -160,6 +163,8 @@ import {
   isValidPaddlePriceId,
   getMissingServerEnvDiagnostics,
   PADDLE_QUANTITY_LOCK_MESSAGE,
+  ensurePaddleCustomerId,
+  enforcePaddlePriceQuantityOne,
 } from '../lib/paddle.js';
 import { dispatchEmail, buildEmailLoginLinkEmail } from '../lib/mailer.js';
 import {
@@ -1833,6 +1838,7 @@ interface PersistedLastResults {
 
 interface ServerUserRecord {
   userId?: string;
+  client_id?: string;
   email: string;
   name: string;
   plan: PlanKey;
@@ -5857,6 +5863,8 @@ export default async function handler(req: any, res: any) {
             'admin-add-entitlement',
             'admin-approve-enterprise',
             'admin-reject-enterprise',
+            'admin-enterprise-reply',
+            'adminEnterpriseReply',
             'adminGetEnterpriseRequests',
             'adminGetInbox',
             'adminGetUsers',
@@ -6392,7 +6400,26 @@ export default async function handler(req: any, res: any) {
             error: adminAuth.error,
           });
         }
-        const allUsers = await getAllUsersFromAppDb();
+        const allUsersRaw = await getAllUsersFromAppDb();
+        const searchQ = String(
+          getQueryParam(req, url, 'query') ||
+            getQueryParam(req, url, 'q') ||
+            parsedBody?.query ||
+            parsedBody?.q ||
+            ''
+        )
+          .trim()
+          .toLowerCase();
+        const allUsers = searchQ
+          ? allUsersRaw.filter((u: any) => {
+              const cid = String(u.client_id || getClientIdForEmail(u.email)).toLowerCase();
+              return (
+                String(u.email || '').toLowerCase().includes(searchQ) ||
+                String(u.name || '').toLowerCase().includes(searchQ) ||
+                cid.includes(searchQ)
+              );
+            })
+          : allUsersRaw;
         const now = Date.now();
         const page = Math.max(Number(getQueryParam(req, url, 'page') || parsedBody?.page || 1) || 1, 1);
         const limit = Math.min(Math.max(Number(getQueryParam(req, url, 'limit') || parsedBody?.limit || 20) || 20, 1), 100);
@@ -6422,6 +6449,7 @@ export default async function handler(req: any, res: any) {
               pk === 'free' || !endMs ? null : Math.max(0, Math.ceil((endMs - now) / (24 * 60 * 60 * 1000)));
             const usage = await getUserFeatureUsageFromDb(u.email).catch(() => null);
             return {
+              client_id: u.client_id || getClientIdForEmail(u.email),
               email: u.email,
               name: u.name || u.email.split('@')[0],
               plan_id: planId,
@@ -7159,22 +7187,33 @@ export default async function handler(req: any, res: any) {
         const body = parsedBody || {};
         console.log('[createCustomEnterprisePayment] received keys:', Object.keys(body));
 
-        const rawEmailField =
-          body.email ?? body.customerEmail ?? body.clientEmail ?? body.user_email ?? '';
-        const targetEmail = String(rawEmailField).trim().toLowerCase();
-        if (!targetEmail) {
+        const rawIdentifierField =
+          body.email ??
+          body.customerEmail ??
+          body.clientEmail ??
+          body.clientId ??
+          body.client_id ??
+          body.user_email ??
+          '';
+        const rawIdentifier = String(rawIdentifierField).trim();
+        if (!rawIdentifier) {
           return res.status(400).json({
             ok: false,
             success: false,
-            error: 'Missing required field: email (accepted keys: email, customerEmail, clientEmail).',
+            error:
+              'Missing required field: email or client_id (accepted keys: email, customerEmail, clientEmail, clientId, client_id).',
             missingField: 'email',
           });
         }
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+        const resolvedTarget = await resolveEmailByIdentifierFromDb(rawIdentifier);
+        const targetEmail = resolvedTarget || (rawIdentifier.includes('@') ? rawIdentifier.toLowerCase() : '');
+        if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
           return res.status(400).json({
             ok: false,
             success: false,
-            error: 'Invalid field: email must be a valid email address.',
+            error: isClientIdFormat(rawIdentifier)
+              ? `No user found for Client ID ${rawIdentifier.toUpperCase()}.`
+              : 'Invalid field: email must be a valid email address or existing Client ID (AQ-XXXXXX).',
             missingField: 'email',
           });
         }
@@ -7254,6 +7293,13 @@ export default async function handler(req: any, res: any) {
         }
 
         const paddleEnvInfo = resolvePaddleEnv();
+        const [customerId] = await Promise.all([
+          ensurePaddleCustomerId(targetEmail, paddleEnvInfo.baseUrl, paddleKey),
+          customPriceId
+            ? enforcePaddlePriceQuantityOne(customPriceId, paddleEnvInfo.baseUrl, paddleKey)
+            : Promise.resolve(true),
+        ]);
+
         const itemsPayload = customPriceId
           ? [{ price_id: customPriceId, quantity: 1 }]
           : [
@@ -7261,6 +7307,10 @@ export default async function handler(req: any, res: any) {
                 quantity: 1,
                 price: {
                   description: priceDescription,
+                  quantity: {
+                    minimum: 1,
+                    maximum: 1,
+                  },
                   unit_price: {
                     amount: unitCents,
                     currency_code: currencyCode,
@@ -7275,6 +7325,7 @@ export default async function handler(req: any, res: any) {
 
         const paddleRequestPayload = {
           items: itemsPayload,
+          ...(customerId ? { customer_id: customerId } : {}),
           collection_mode: 'automatic',
           custom_data: {
             type: 'custom_enterprise_payment',
@@ -7298,6 +7349,8 @@ export default async function handler(req: any, res: any) {
             amountCents: unitCents,
             currency: currencyCode,
             quantity: 1,
+            quantityLocked: true,
+            emailPrefilled: Boolean(customerId),
             productName: customPriceId ? customPriceId : productName,
           })
         );
@@ -7420,6 +7473,127 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'admin-enterprise-reply':
+      case 'adminenterprisereply': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const body = parsedBody || {};
+        const rawTarget = String(
+          body.email ??
+            body.customerEmail ??
+            body.clientEmail ??
+            body.clientId ??
+            body.client_id ??
+            body.user_email ??
+            ''
+        ).trim();
+        if (!rawTarget) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Missing required field: email or client_id.',
+          });
+        }
+        const resolvedEmail = await resolveEmailByIdentifierFromDb(rawTarget);
+        const targetEmail = resolvedEmail || (rawTarget.includes('@') ? rawTarget.toLowerCase() : '');
+        if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: isClientIdFormat(rawTarget)
+              ? `No user found for Client ID ${rawTarget.toUpperCase()}.`
+              : 'Valid email or existing Client ID (AQ-XXXXXX) is required.',
+          });
+        }
+
+        const rawPaymentLink = String(body.paymentLink ?? body.url ?? body.checkoutUrl ?? '').trim();
+        if (rawPaymentLink && !/^https?:\/\//i.test(rawPaymentLink)) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Payment link must be a valid http(s) URL.',
+          });
+        }
+        const rawText = String(body.message ?? body.text ?? body.note ?? '').trim();
+        if (!rawText && !rawPaymentLink) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Message text or paymentLink is required.',
+          });
+        }
+
+        const composedText = [
+          rawText,
+          rawPaymentLink && !rawText.includes(rawPaymentLink) ? `Payment Link: ${rawPaymentLink}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const thread = await getAnalystThreadFromDb(targetEmail);
+        const nowMsg = Date.now();
+        const messageId = `msg_ent_reply_${nowMsg}_${Math.random().toString(36).slice(2, 6)}`;
+        const msgObj = {
+          id: messageId,
+          source: 'messages' as const,
+          sender: 'admin' as const,
+          senderEmail: adminAuth.email,
+          to: targetEmail,
+          text: composedText,
+          ...(rawPaymentLink ? { paymentLink: rawPaymentLink } : {}),
+          timestamp: new Date(nowMsg).toISOString(),
+          is_read: false,
+          read_at: null,
+        };
+        thread.source = 'messages';
+        thread.status = 'Replied';
+        thread.archived_at = null;
+        thread.updatedAt = nowMsg;
+        thread.unreadForClient = Number(thread.unreadForClient || 0) + 1;
+        thread.messages = [...(thread.messages || []), msgObj].slice(-200);
+        await saveAnalystThreadToDb(thread);
+
+        await createNotificationInDb({
+          user_email: targetEmail,
+          type: 'enterprise_payment',
+          title: rawPaymentLink ? 'Enterprise Payment Link Sent' : 'Enterprise Team Reply',
+          body: composedText.slice(0, 180),
+          link: '/app?tab=messages',
+        }).catch(() => {});
+
+        await recordAdminAuditLogEverywhere({
+          action: 'admin-enterprise-reply',
+          adminEmail: adminAuth.email,
+          targetEmail,
+          reason: rawPaymentLink ? 'Sent Enterprise payment link to client Messages' : 'Replied to Enterprise client',
+          details: {
+            messageId,
+            hasPaymentLink: Boolean(rawPaymentLink),
+            via: adminAuth.via,
+          },
+          ip: getClientIp(req),
+        });
+
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          email: targetEmail,
+          sentToChat: true,
+          messageId,
+        });
+      }
+
       case 'admingetinbox':
       case 'admin-get-inbox': {
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
@@ -7519,12 +7693,15 @@ export default async function handler(req: any, res: any) {
         );
         const allUsers = await getAllUsersFromAppDb();
         const filtered = queryText
-          ? allUsers.filter(
-              (u) =>
+          ? allUsers.filter((u) => {
+              const cid = String(u?.client_id || getClientIdForEmail(u?.email || '')).toLowerCase();
+              return (
                 String(u?.email || '').toLowerCase().includes(queryText) ||
                 String(u?.name || '').toLowerCase().includes(queryText) ||
-                String(u?.plan || '').toLowerCase().includes(queryText)
-            )
+                String(u?.plan || '').toLowerCase().includes(queryText) ||
+                cid.includes(queryText)
+              );
+            })
           : allUsers;
         const total = filtered.length;
         const totalPages = Math.max(1, Math.ceil(total / limitVal));
@@ -7538,6 +7715,7 @@ export default async function handler(req: any, res: any) {
             const license = await computeServerLicenseStatus(u);
             const lock = evaluateLockState(u);
             return {
+              client_id: u.client_id || getClientIdForEmail(u.email),
               email: u.email,
               name: u.name,
               plan: planKey,
@@ -7674,11 +7852,19 @@ export default async function handler(req: any, res: any) {
         if (req.method !== 'POST') {
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
-        const targetEmail = normalizeEmail(String(parsedBody?.email || ''));
+        const rawActivateTarget = String(
+          parsedBody?.email || parsedBody?.clientId || parsedBody?.client_id || ''
+        ).trim();
+        const resolvedActivateEmail = await resolveEmailByIdentifierFromDb(rawActivateTarget);
+        const targetEmail =
+          resolvedActivateEmail ||
+          (rawActivateTarget.includes('@') ? normalizeEmail(rawActivateTarget) : '');
         if (!targetEmail || !targetEmail.includes('@')) {
           return res.status(400).json({
             success: false,
-            error: 'Valid target email is required.',
+            error: isClientIdFormat(rawActivateTarget)
+              ? `No user found for Client ID ${rawActivateTarget.toUpperCase()}.`
+              : 'Valid target email or existing Client ID (AQ-XXXXXX) is required.',
           });
         }
         const hasReasonField = parsedBody?.reason !== undefined;
@@ -8965,6 +9151,7 @@ export default async function handler(req: any, res: any) {
           success: true,
           authenticated: true,
           userId: resolvedUserId,
+          client_id: dbUser.client_id || getClientIdForEmail(dbUser.email),
           email: dbUser.email,
           login_email: dbUser.email,
           payment_provider: dbUser.payment_provider || 'paddle',
@@ -9510,7 +9697,9 @@ export default async function handler(req: any, res: any) {
           if (!isPaid) {
             return res.status(200).json({
               success: false,
-              error: `Transaction is not completed yet (status: ${txnData.status || 'pending'})`,
+              unpaid: true,
+              status: txnStatus || 'draft',
+              error: 'لم يكتمل الدفع بعد',
             });
           }
 
@@ -19504,14 +19693,22 @@ Return JSON with:
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const body = parsedBody || {};
-        const targetEmail = normalizeEmail(body.email || body.login_email || body.userEmail);
+        const rawVerifyTarget = String(
+          body.email || body.login_email || body.userEmail || body.clientId || body.client_id || ''
+        ).trim();
+        const resolvedVerifyEmail = await resolveEmailByIdentifierFromDb(rawVerifyTarget);
+        const targetEmail =
+          resolvedVerifyEmail ||
+          (rawVerifyTarget.includes('@') ? normalizeEmail(rawVerifyTarget) : '');
         const orderId = normalizeOrderId(
           String(body.transaction_id || body.transactionId || body.order_id || body.orderId || '').trim()
         );
         if (!targetEmail || !targetEmail.includes('@') || !orderId) {
           return res.status(400).json({
             success: false,
-            error: 'Valid target email and transaction_id / order_id are required.',
+            error: isClientIdFormat(rawVerifyTarget)
+              ? `No user found for Client ID ${rawVerifyTarget.toUpperCase()}.`
+              : 'Valid target email (or Client ID AQ-XXXXXX) and transaction_id / order_id are required.',
           });
         }
 
@@ -20048,6 +20245,8 @@ Return JSON with:
             'admin-add-entitlement',
             'admin-approve-enterprise',
             'admin-reject-enterprise',
+            'admin-enterprise-reply',
+            'adminEnterpriseReply',
             'adminGetEnterpriseRequests',
             'adminGetInbox',
             'adminGetUsers',

@@ -454,6 +454,7 @@ function AppContent() {
   });
   const [verifyState, setVerifyState] = useState<'verifying' | 'activated' | 'error'>('verifying');
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [verifyUnpaid, setVerifyUnpaid] = useState<boolean>(false);
   const [checkoutUrlOrderId, setCheckoutUrlOrderId] = useState<string | null>(null);
   const [manualOrderId, setManualOrderId] = useState<string>('');
   const [verifiedSummary, setVerifiedSummary] = useState<{
@@ -1010,6 +1011,7 @@ function AppContent() {
   const runAutoVerifyCheckout = async (overrideOrderId?: string) => {
     setVerifyState('verifying');
     setVerifyError(null);
+    setVerifyUnpaid(false);
 
     try {
       const urlParams = new URLSearchParams(window.location.search);
@@ -1163,9 +1165,15 @@ function AppContent() {
           data?.message ||
           (rawText && !rawText.trim().startsWith('<') ? rawText.trim().slice(0, 350) : '') ||
           `Unable to verify payment (status ${verifyRes.status})`;
+      const isUnpaid = Boolean(
+        data?.unpaid ||
+          /draft|unpaid|not completed|not paid|لم يكتمل/i.test(String(realError))
+      );
+      setVerifyUnpaid(isUnpaid);
       setVerifyState('error');
-      setVerifyError(realError);
+      setVerifyError(isUnpaid ? 'لم يكتمل الدفع بعد' : realError);
     } catch (err: any) {
+      setVerifyUnpaid(false);
       setVerifyState('error');
       setVerifyError(err?.message || 'Unable to verify payment with server.');
     }
@@ -2215,60 +2223,77 @@ function AppContent() {
           {verifyState === 'error' && (
             <>
               <h1 className="text-2xl font-bold text-white tracking-tight">
-                Terminal Activation
+                {verifyUnpaid ? 'لم يكتمل الدفع بعد' : 'Terminal Activation'}
               </h1>
               <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-500/50 text-left text-xs font-mono text-rose-200 leading-relaxed break-words">
-                {verifyError || 'Unable to verify checkout'}
+                {verifyUnpaid ? 'لم يكتمل الدفع بعد' : verifyError || 'Unable to verify checkout'}
               </div>
-              <div className="text-[11px] font-mono text-zinc-400">
-                Order ID from URL: <span className="text-zinc-200">{checkoutUrlOrderId || 'Not found'}</span>
-              </div>
+              {checkoutUrlOrderId && (
+                <div className="text-[11px] font-mono text-zinc-400">
+                  Order ID from URL: <span className="text-zinc-200">{checkoutUrlOrderId}</span>
+                </div>
+              )}
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const cleaned = cleanPlaceholderOrderId(manualOrderId);
-                  if (!cleaned) {
-                    setVerifyError('Please enter your Paddle Transaction / Order ID (e.g. txn_123456) from your Paddle invoice.');
-                    return;
-                  }
-                  runAutoVerifyCheckout(cleaned);
-                }}
-                className="space-y-2.5 text-left p-4 rounded-2xl bg-zinc-900/80 border border-white/15"
-              >
-                <label className="block text-[11px] font-mono uppercase tracking-wider text-zinc-300 font-bold">
-                  Enter Paddle Transaction / Order ID (from invoice)
-                </label>
-                <input
-                  type="text"
-                  value={manualOrderId}
-                  onChange={(e) => setManualOrderId(e.target.value)}
-                  placeholder="Enter Paddle Transaction / Order ID (e.g. txn_123456)"
-                  className="w-full px-3.5 py-3 rounded-xl bg-black/70 border border-white/20 text-white font-mono text-sm placeholder:text-zinc-500 focus:outline-none focus:border-[#D4AF37]"
-                />
-                <button
-                  type="submit"
-                  className="w-full py-3.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs sm:text-sm font-mono uppercase tracking-wider transition cursor-pointer shadow-lg"
+              {isOwnerAdminEmail(user?.email) && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const cleaned = cleanPlaceholderOrderId(manualOrderId);
+                    if (!cleaned) {
+                      setVerifyError('Please enter your Paddle Transaction / Order ID (e.g. txn_123456) from your Paddle invoice.');
+                      return;
+                    }
+                    runAutoVerifyCheckout(cleaned);
+                  }}
+                  className="space-y-2.5 text-left p-4 rounded-2xl bg-zinc-900/80 border border-white/15"
                 >
-                  ACTIVATE WITH ORDER ID
-                </button>
-              </form>
+                  <label className="block text-[11px] font-mono uppercase tracking-wider text-zinc-300 font-bold">
+                    Enter Paddle Transaction / Order ID (from invoice)
+                  </label>
+                  <input
+                    type="text"
+                    value={manualOrderId}
+                    onChange={(e) => setManualOrderId(e.target.value)}
+                    placeholder="Enter Paddle Transaction / Order ID (e.g. txn_123456)"
+                    className="w-full px-3.5 py-3 rounded-xl bg-black/70 border border-white/20 text-white font-mono text-sm placeholder:text-zinc-500 focus:outline-none focus:border-[#D4AF37]"
+                  />
+                  <button
+                    type="submit"
+                    className="w-full py-3.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs sm:text-sm font-mono uppercase tracking-wider transition cursor-pointer shadow-lg"
+                  >
+                    ACTIVATE WITH ORDER ID
+                  </button>
+                </form>
+              )}
 
               <div className="space-y-3">
                 <button
                   type="button"
-                  onClick={() => runAutoVerifyCheckout()}
+                  onClick={() => {
+                    window.history.replaceState({}, document.title, '/pricing');
+                    setRoute('pricing');
+                    window.scrollTo(0, 0);
+                  }}
                   className="w-full py-4 px-5 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#B8860B] hover:brightness-110 text-black font-black text-sm font-mono uppercase tracking-wider transition cursor-pointer shadow-lg min-h-[52px]"
                 >
-                  Try Again
+                  {lang === 'ar' || verifyUnpaid ? 'العودة إلى الباقات / Back to Pricing' : 'Back to Pricing'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => runAutoVerifyCheckout('LAST')}
+                  onClick={() => runAutoVerifyCheckout()}
                   className="w-full py-3 px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-200 font-bold text-xs font-mono uppercase tracking-wider transition cursor-pointer"
                 >
-                  Use Last Order From Webhook Logs
+                  {lang === 'ar' ? 'إعادة المحاولة / Try Again' : 'Try Again'}
                 </button>
+                {isOwnerAdminEmail(user?.email) && (
+                  <button
+                    type="button"
+                    onClick={() => runAutoVerifyCheckout('LAST')}
+                    className="w-full py-3 px-4 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-200 font-bold text-xs font-mono uppercase tracking-wider transition cursor-pointer"
+                  >
+                    Use Last Order From Webhook Logs
+                  </button>
+                )}
               </div>
             </>
           )}

@@ -120,6 +120,7 @@ export interface PersistedLastResults {
 
 export interface ServerUserRecord {
   userId?: string;
+  client_id?: string;
   email: string;
   name: string;
   plan: PlanKey;
@@ -603,6 +604,22 @@ export function getUserIdForEmail(rawEmail: string): string {
   return 'usr_' + crypto.createHash('sha256').update(email).digest('hex').slice(0, 16);
 }
 
+export function getClientIdForEmail(rawEmail: string): string {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return '';
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const hash = crypto.createHash('sha256').update(`aqari-client:${email}`).digest();
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += alphabet[hash[i] % alphabet.length];
+  }
+  return `AQ-${code}`;
+}
+
+export function isClientIdFormat(value: string): boolean {
+  return /^AQ-[A-Z0-9]{6}$/i.test(String(value || '').trim());
+}
+
 function userKey(email: string): string {
   return `user:${normalizeEmail(email)}`;
 }
@@ -613,6 +630,10 @@ function legacyUserKey(email: string): string {
 
 function userIdLookupKey(userId: string): string {
   return `user:byId:${String(userId || '').trim()}`;
+}
+
+function clientIdLookupKey(clientId: string): string {
+  return `user:byClientId:${String(clientId || '').trim().toUpperCase()}`;
 }
 
 function creditsKey(userId: string): string {
@@ -939,11 +960,17 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
   const apiCallsToday =
     apiCallsDay === todayUtc ? Math.max(0, Number(raw?.api_calls_today || 0)) : 0;
 
+  const resolvedClientId =
+    typeof raw?.client_id === 'string' && isClientIdFormat(raw.client_id)
+      ? raw.client_id.trim().toUpperCase()
+      : getClientIdForEmail(email);
+
   return {
     userId:
       typeof raw?.userId === 'string' && raw.userId.trim()
         ? raw.userId.trim()
         : getUserIdForEmail(email),
+    client_id: resolvedClientId,
     email,
     name: raw?.name || email.split('@')[0],
     plan,
@@ -1061,6 +1088,29 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
 // 3. CORE USER CRUD (user:{email}, user:byId:{userId}, credits:{userId})
 // =========================================================================
 
+export async function resolveEmailByIdentifierFromDb(input: string): Promise<string> {
+  const clean = String(input || '').trim();
+  if (!clean) return '';
+  if (clean.includes('@')) return normalizeEmail(clean);
+  if (isClientIdFormat(clean)) {
+    const cid = clean.toUpperCase();
+    const mapped = await withRedis((redis) => redis.get<string>(clientIdLookupKey(cid)));
+    if (mapped && String(mapped).includes('@')) {
+      return normalizeEmail(String(mapped));
+    }
+    // Backfill lookup for existing users created before client_id indexing
+    const allUsers = await getAllServerUsersFromDb();
+    const found = allUsers.find((u) => String(u.client_id || '').toUpperCase() === cid);
+    if (found?.email) {
+      await withRedis((redis) => redis.set(clientIdLookupKey(cid), normalizeEmail(found.email))).catch(() => {});
+      return normalizeEmail(found.email);
+    }
+    return '';
+  }
+  const emailRaw = await withRedis((redis) => redis.get<string>(userIdLookupKey(clean)));
+  return normalizeEmail(String(emailRaw || ''));
+}
+
 async function resolveEmailByUserId(userIdOrEmail: string): Promise<{ email: string; userId: string }> {
   const clean = String(userIdOrEmail || '').trim();
   if (!clean) return { email: '', userId: '' };
@@ -1068,9 +1118,8 @@ async function resolveEmailByUserId(userIdOrEmail: string): Promise<{ email: str
     const email = normalizeEmail(clean);
     return { email, userId: getUserIdForEmail(email) };
   }
-  const emailRaw = await withRedis((redis) => redis.get<string>(userIdLookupKey(clean)));
-  const email = normalizeEmail(String(emailRaw || ''));
-  return { email, userId: clean };
+  const email = await resolveEmailByIdentifierFromDb(clean);
+  return { email, userId: email ? getUserIdForEmail(email) : clean };
 }
 
 export async function getUser(userIdOrEmail: string): Promise<ServerUserRecord | null> {
@@ -1117,12 +1166,17 @@ export async function saveUser(
   }
   const hydrated = hydrateUserRecord({ ...user, updated_at: Date.now() }, email);
   const uid = hydrated.userId || getUserIdForEmail(email);
+  const cid = hydrated.client_id && isClientIdFormat(hydrated.client_id)
+    ? hydrated.client_id.toUpperCase()
+    : getClientIdForEmail(email);
   hydrated.userId = uid;
+  hydrated.client_id = cid;
 
   await withRedis(async (redis) => {
     const tx = redis.multi();
     tx.set(userKey(email), JSON.stringify(hydrated));
     tx.set(userIdLookupKey(uid), email);
+    tx.set(clientIdLookupKey(cid), email);
     tx.sadd(USERS_INDEX_KEY, email);
     if (options?.syncCredits !== false) {
       tx.set(creditsKey(uid), String(Math.max(0, Number(hydrated.analyses_left ?? 0))));
@@ -1937,6 +1991,7 @@ export type AdminUserFilter = 'all' | 'paid' | 'free' | 'expired' | 'active';
 
 export interface AdminUserSummary {
   email: string;
+  client_id: string;
   name: string;
   plan: string;
   planKey: PlanKey;
@@ -2011,6 +2066,10 @@ function projectAdminUserSummary(u: ServerUserRecord, now = Date.now()): AdminUs
 
   return {
     email: normalizeEmail(u.email),
+    client_id:
+      u.client_id && isClientIdFormat(u.client_id)
+        ? u.client_id.toUpperCase()
+        : getClientIdForEmail(u.email),
     name: String(u.name || normalizeEmail(u.email).split('@')[0]),
     plan: PLANS[pk].displayName,
     planKey: pk,
@@ -2062,8 +2121,11 @@ export async function searchAdminUsers(params?: {
   const projected = allUsers.map((u) => projectAdminUserSummary(u, now));
 
   const filtered = projected.filter((u) => {
-    if (rawQuery && !u.email.toLowerCase().includes(rawQuery)) {
-      return false;
+    if (rawQuery) {
+      const matchEmail = u.email.toLowerCase().includes(rawQuery);
+      const matchName = u.name.toLowerCase().includes(rawQuery);
+      const matchClientId = String(u.client_id || '').toLowerCase().includes(rawQuery);
+      if (!matchEmail && !matchName && !matchClientId) return false;
     }
     if (filter === 'paid') return u.planKey !== 'free';
     if (filter === 'free') return u.planKey === 'free';

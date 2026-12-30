@@ -684,6 +684,85 @@ export function validatePaddleServerCredentials():
   };
 }
 
+const lockedPriceIdsCache = new Set<string>();
+
+export async function ensurePaddleCustomerId(
+  email: string,
+  baseUrl: string,
+  apiKey: string
+): Promise<string | null> {
+  const normEmail = String(email || '').trim().toLowerCase();
+  if (!normEmail || !normEmail.includes('@') || !apiKey) return null;
+  try {
+    const getRes = await fetch(`${baseUrl}/customers?email=${encodeURIComponent(normEmail)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+      },
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(8000)
+        : undefined,
+    });
+    if (getRes.ok) {
+      const getJson: any = await getRes.json().catch(() => null);
+      const foundId = getJson?.data?.[0]?.id;
+      if (typeof foundId === 'string' && foundId.startsWith('ctm_')) return foundId;
+    }
+    const postRes = await fetch(`${baseUrl}/customers`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(8000)
+        : undefined,
+      body: JSON.stringify({ email: normEmail }),
+    });
+    const postJson: any = await postRes.json().catch(() => null);
+    const createdId = postJson?.data?.id;
+    if (postRes.ok && typeof createdId === 'string' && createdId.startsWith('ctm_')) {
+      return createdId;
+    }
+    // If Paddle says customer already exists, re-parse conflict message or fallback null
+    const errDetail = String(postJson?.error?.detail || '');
+    const match = errDetail.match(/ctm_[a-z0-9]+/i);
+    if (match) return match[0];
+  } catch {}
+  return null;
+}
+
+export async function enforcePaddlePriceQuantityOne(
+  priceId: string,
+  baseUrl: string,
+  apiKey: string
+): Promise<boolean> {
+  const pid = String(priceId || '').trim();
+  if (!pid || !apiKey) return false;
+  if (lockedPriceIdsCache.has(pid)) return true;
+  try {
+    const res = await fetch(`${baseUrl}/prices/${encodeURIComponent(pid)}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(8000)
+        : undefined,
+      body: JSON.stringify({ quantity: { minimum: 1, maximum: 1 } }),
+    });
+    if (res.ok) {
+      lockedPriceIdsCache.add(pid);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export async function createPaddleServerTransaction(params: {
   priceId: string;
   email: string;
@@ -696,6 +775,13 @@ export async function createPaddleServerTransaction(params: {
   | { ok: true; transactionId: string; checkoutUrl: string }
   | { ok: false; status: number; code?: string | null; detail?: string; raw?: any }
 > {
+  // Enforce quantity minimum=1, maximum=1 on the Paddle price itself (not UI only)
+  // and resolve/create Paddle customer_id so checkout prefills customer email.
+  const [, customerId] = await Promise.all([
+    enforcePaddlePriceQuantityOne(params.priceId, params.baseUrl, params.apiKey),
+    ensurePaddleCustomerId(params.email, params.baseUrl, params.apiKey),
+  ]);
+
   let paddleTxnRes: Response;
   let paddleRawText = '';
   try {
@@ -710,8 +796,9 @@ export async function createPaddleServerTransaction(params: {
         ? AbortSignal.timeout(15000)
         : undefined,
       body: JSON.stringify({
-        // SECURITY: Quantity is hardcoded to 1 on server; customer & customData bound server-side
+        // SECURITY: Quantity is hardcoded to 1 on server & locked 1..1 on Paddle price; customer_id prefills email
         items: [{ price_id: params.priceId, quantity: 1 }],
+        ...(customerId ? { customer_id: customerId } : {}),
         custom_data: {
           ...params.customData,
           email: params.email,
