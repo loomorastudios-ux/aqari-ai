@@ -53,6 +53,23 @@ export interface AnalystMessage {
   deadline?: string | null;
   pdfSummary?: string | null;
   attachmentPdfNote?: string;
+  type?: 'text' | 'payment_link';
+  paymentLink?: string | null;
+  payment_data?: {
+    price?: number;
+    pieces?: number;
+    days?: number;
+    org?: string;
+    url: string;
+    currency?: string;
+    expires?: string | null;
+    txn_id?: string | null;
+  } | null;
+  idempotencyKey?: string | null;
+  txn_id?: string | null;
+  is_read?: boolean;
+  read_at?: string | null;
+  status?: 'read' | 'unread';
 }
 
 export interface AnalystThread {
@@ -556,6 +573,7 @@ export interface MarketMatrixRow {
   flag: string;
   basePriceSqMUSD: number;
   avgGrossYield: number;
+  avgCapRate?: number;
   transferTaxPct: number;
   foreignOwnership: string;
   capitalGainsTax: string;
@@ -567,6 +585,7 @@ export interface MarketMatrixRow {
   sourceUrl?: string;
   updatedDate?: string;
   confidence?: 'Verified' | 'Estimated';
+  verified?: boolean;
   dataType?: 'Actual' | 'Estimated' | 'Demo';
   taxSource?: string;
   taxVerifiedDate?: string;

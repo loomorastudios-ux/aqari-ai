@@ -77,6 +77,8 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchedCity, setSearchedCity] = useState<SearchCityResultState | null>(null);
 
+  const [cachedSearchedMap, setCachedSearchedMap] = useState<Map<string, SearchCityResultState>>(() => new Map());
+
   const verifiedCityLookup = useMemo(() => {
     const map = new Map<string, MarketMatrixRow>();
     for (const row of matrixData) {
@@ -103,21 +105,28 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
     setShowSuggestions(false);
     setHighlightedIdx(-1);
 
-    const verifiedRow = verifiedCityLookup.get(clean.toLowerCase());
+    const key = clean.toLowerCase();
+    const verifiedRow = verifiedCityLookup.get(key);
     if (verifiedRow) {
       setSearchError(null);
+      const isRowVerified = verifiedRow.verified !== false && verifiedRow.confidence !== 'Estimated';
       setSearchedCity({
         available: true,
-        isVerified: true,
-        confidence: 'Verified',
-        confidencePct: 95,
-        label: 'Verified Official Market Data',
+        isVerified: isRowVerified,
+        confidence: isRowVerified ? 'Verified' : 'Estimated',
+        confidencePct: isRowVerified ? 95 : 68,
+        label: isRowVerified
+          ? `Verified • ${verifiedRow.updatedDate || BENCHMARK_SOURCE_DATE}`
+          : `Estimate • ${verifiedRow.updatedDate || BENCHMARK_SOURCE_DATE}`,
         city: verifiedRow.city,
         country: verifiedRow.country,
         currency: currentCurrency,
         pricePerSqmUSD: verifiedRow.basePriceSqMUSD,
         grossYield: verifiedRow.avgGrossYield,
-        avgCapRate: Number((verifiedRow.avgGrossYield * 0.82).toFixed(2)),
+        avgCapRate:
+          typeof verifiedRow.avgCapRate === 'number' && verifiedRow.avgCapRate > 0
+            ? verifiedRow.avgCapRate
+            : Number((verifiedRow.avgGrossYield * 0.84).toFixed(2)),
         transferTax: verifiedRow.transferTaxPct,
         capitalGainsTax: verifiedRow.capitalGainsTax,
         goldenVisa: verifiedRow.goldenVisaUSD
@@ -130,24 +139,35 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
       return;
     }
 
+    const memHit = cachedSearchedMap.get(key);
+    if (memHit) {
+      setSearchError(null);
+      setSearchedCity(memHit);
+      return;
+    }
+
     setSearchingCity(true);
     setSearchError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 30_000);
     try {
       const res = await fetch('/api/app?action=searchCityBenchmark', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ city: clean }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.available) {
+        let nextResult: SearchCityResultState | null = null;
         if (data.isVerified && data.benchmark) {
           const b = data.benchmark;
-          setSearchedCity({
+          nextResult = {
             available: true,
             isVerified: true,
             confidence: 'Verified',
             confidencePct: data.confidencePct ?? 95,
-            label: data.label || 'Verified Official Market Data',
+            label: data.label || `Verified • ${b.lastUpdated || BENCHMARK_SOURCE_DATE}`,
             city: b.city,
             country: b.country,
             currency: b.currency,
@@ -160,11 +180,11 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             source: b.source,
             sourceUrl: b.sourceUrl,
             lastUpdated: b.lastUpdated,
-          });
+          };
         } else if (data.estimate) {
           const est = data.estimate;
           const updatedDate = est.lastUpdated || BENCHMARK_SOURCE_DATE;
-          setSearchedCity({
+          nextResult = {
             available: true,
             isVerified: false,
             confidence: 'Estimated',
@@ -172,7 +192,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             label:
               data.label ||
               est.label ||
-              `Estimated - Public Sources + AI, Updated: ${updatedDate}`,
+              `Estimate • Public Sources + AI (${updatedDate})`,
             city: est.city,
             country: est.country,
             currency: est.currency,
@@ -182,8 +202,16 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             transferTax: est.transferTax,
             capitalGainsTax: est.capitalGainsTax,
             goldenVisa: est.goldenVisa,
-            source: est.source || 'Public Sources + Gemini AI',
+            source: est.source || 'Public Sources + AI Estimate',
             lastUpdated: updatedDate,
+          };
+        }
+        if (nextResult) {
+          setSearchedCity(nextResult);
+          setCachedSearchedMap((prev) => {
+            const copy = new Map(prev);
+            copy.set(key, nextResult as SearchCityResultState);
+            return copy;
           });
         }
       } else {
@@ -196,11 +224,18 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
               : 'Could not retrieve estimate for that city.')
         );
       }
-    } catch {
+    } catch (err: any) {
       setSearchError(
-        isAr ? 'خطأ في الاتصال أثناء البحث عن المدينة.' : 'Network error querying city benchmark.'
+        err?.name === 'AbortError'
+          ? isAr
+            ? 'انتهى وقت البحث (30 ثانية). حاول مرة أخرى أو اختر مدينة من القائمة الموثّقة.'
+            : 'City research timed out (30s max). Try again or pick a verified hub.'
+          : isAr
+          ? 'خطأ في الاتصال أثناء البحث عن المدينة.'
+          : 'Network error querying city benchmark.'
       );
     } finally {
+      window.clearTimeout(timeoutId);
       setSearchingCity(false);
     }
   };
@@ -234,8 +269,8 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           </h2>
           <p className="text-zinc-400 text-sm mt-1 max-w-xl">
             {isAr
-              ? 'قارن أسعار المتر المربع، التضخم، ضرائب النقل، وبرامج الإقامة الذهبية عبر 10 أسواق موثّقة أو ابحث عن أي مدينة عالمية.'
-              : 'Compare acquisition valuations per square meter, World Bank CPI inflation, transfer tax penalties, and sovereign frameworks across 10 verified financial hubs.'}
+              ? `قارن أسعار المتر المربع، التضخم، ضرائب النقل، وبرامج الإقامة الذهبية عبر ${matrixData.length} أسواق موثّقة أو ابحث عن أي مدينة عالمية.`
+              : `Compare acquisition valuations per square meter, World Bank CPI inflation, transfer tax penalties, and sovereign frameworks across ${matrixData.length} verified financial hubs.`}
           </p>
         </div>
 
@@ -256,7 +291,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             style={{ fontVariantNumeric: 'tabular-nums' }}
             className="text-xs font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-1.5 rounded-xl"
           >
-            10 Verified Cities • Base: <strong className="text-[#D4AF37]">{currentCurrency}</strong>
+            {matrixData.length} Verified Cities • Base: <strong className="text-[#D4AF37]">{currentCurrency}</strong>
           </div>
         </div>
       </div>
@@ -372,6 +407,17 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             </span>
           </Button>
         </form>
+
+        {searchingCity && (
+          <div className="text-xs font-mono text-[#D4AF37] bg-[#D4AF37]/10 border border-[#D4AF37]/30 px-3 py-2 rounded-xl flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-[#D4AF37] animate-pulse shrink-0" />
+            <span>
+              {isAr
+                ? 'جارٍ البحث عن بيانات المدينة وحفظها في قاعدة البيانات (بحد أقصى 30 ثانية)...'
+                : 'Researching city benchmark and saving to database (max 30s)...'}
+            </span>
+          </div>
+        )}
 
         {searchError && (
           <div className="text-xs font-mono text-amber-300 bg-amber-500/10 border border-amber-500/30 px-3 py-2 rounded-xl">

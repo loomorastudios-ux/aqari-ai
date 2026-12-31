@@ -22,6 +22,8 @@ import {
   getCancellationLogsFromDb,
   getAnalystThreadFromDb,
   saveAnalystThreadToDb,
+  upsertThreadMessageInDb,
+  resolveEmailByIdentifierFromDb,
   getAnalystThreadsMapFromDb,
   getWhiteGloveRequestsFromDb,
   saveWhiteGloveRequestsToDb,
@@ -2011,52 +2013,76 @@ export default async function handler(req: any, res: any) {
           return res.status(405).json({ error: 'Method not allowed' });
         }
         const body = req.body || {};
-        const targetEmail = String(body.email || '').trim().toLowerCase();
+        const rawTarget = String(body.email || body.clientEmail || body.clientId || body.client_id || '').trim();
+        const resolvedEmail = rawTarget ? await resolveEmailByIdentifierFromDb(rawTarget) : null;
+        const targetEmail = (resolvedEmail || rawTarget).trim().toLowerCase();
         const text = String(body.message || body.text || '').trim().slice(0, 3000);
         if (!targetEmail || !targetEmail.includes('@') || !text) {
-          return res.status(400).json({ success: false, error: 'Client email and reply message are required' });
+          return res.status(400).json({ success: false, error: 'Client email (or Client ID) and reply message are required' });
         }
 
-        const thread = await getAnalystThreadFromDb(targetEmail);
         const now = Date.now();
+        const rawPaymentLink = String(body.paymentLink || body.url || body.checkoutUrl || '').trim();
+        const isPaymentLink = /^https?:\/\//i.test(rawPaymentLink);
+        const explicitIdem = String(body.idempotencyKey || body.txn_id || body.txnId || '').trim() || undefined;
         const msg = {
           id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          source: 'messages' as const,
           sender: 'admin' as const,
           senderEmail: sessionEmail,
+          to: targetEmail,
           text,
+          type: isPaymentLink ? ('payment_link' as const) : ('text' as const),
+          ...(isPaymentLink
+            ? {
+                paymentLink: rawPaymentLink,
+                payment_data: {
+                  url: rawPaymentLink,
+                  ...(Number.isFinite(Number(body.price)) ? { price: Number(body.price) } : {}),
+                  ...(Number.isFinite(Number(body.pieces)) ? { pieces: Number(body.pieces) } : {}),
+                  ...(Number.isFinite(Number(body.days)) ? { days: Number(body.days) } : {}),
+                  ...(body.org ? { org: String(body.org) } : {}),
+                },
+              }
+            : {}),
+          ...(explicitIdem ? { idempotencyKey: explicitIdem } : {}),
           timestamp: new Date(now).toISOString(),
+          is_read: false,
+          read_at: null,
+          status: 'unread' as const,
           attachedAnalysisTitle: body.attachedAnalysisTitle || undefined,
           attachedAnalysisSummary: body.attachedAnalysisSummary || undefined,
           attachmentPdfNote: body.attachmentPdfNote || undefined,
         };
-        thread.status = 'Replied';
-        thread.updatedAt = now;
-        thread.unreadForAdmin = 0;
-        thread.unreadForClient = Number(thread.unreadForClient || 0) + 1;
-        thread.messages = [...(thread.messages || []), msg].slice(-200);
-        await saveAnalystThreadToDb(thread);
+        const { thread, reused } = await upsertThreadMessageInDb(targetEmail, msg, {
+          status: 'Replied',
+          markAdminRead: true,
+        });
 
         await logAdminAction({
           adminEmail: sessionEmail,
           targetEmail,
           action: 'analyst-reply',
-          details: `Replied to analyst thread (${text.length} chars)`,
+          details: `Replied to analyst thread (${text.length} chars${reused ? ', idempotent reuse' : ''})`,
           ip: clientIp,
         });
 
-        const delivery = await dispatchEmail({
-          to: targetEmail,
-          subject: 'AQARI Analyst Desk: Analyst replied to your question',
-          text: `Your AQARI Sovereign Analyst replied:\n\n${text}\n\nOpen your AQARI Terminal Analyst Desk to view the full thread: ${PRODUCTION_URL}/app`,
-          html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Analyst Replied to Your Question</h2><p style="white-space:pre-wrap;line-height:1.6;">${text.replace(/</g, '&lt;')}</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Open AQARI Analyst Desk &rarr;</a></div>`,
-          type: 'analyst_reply',
-        });
+        const delivery = reused
+          ? { success: true, status: 'reused', to: targetEmail }
+          : await dispatchEmail({
+              to: targetEmail,
+              subject: 'AQARI Analyst Desk: Analyst replied to your question',
+              text: `Your AQARI Sovereign Analyst replied:\n\n${text}\n\nOpen your AQARI Terminal Analyst Desk to view the full thread: ${PRODUCTION_URL}/app`,
+              html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Analyst Replied to Your Question</h2><p style="white-space:pre-wrap;line-height:1.6;">${text.replace(/</g, '&lt;')}</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Open AQARI Analyst Desk &rarr;</a></div>`,
+              type: 'analyst_reply',
+            });
 
         return res.status(200).json({
           success: true,
           thread,
+          reused,
           delivery,
-          message: 'Reply sent to client',
+          message: reused ? 'Existing message updated (no duplicate)' : 'Reply sent to client',
         });
       }
 

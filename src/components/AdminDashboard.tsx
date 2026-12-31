@@ -633,10 +633,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const openAnalystThread = async (email: string) => {
     setSelectedThreadEmail(email);
     setAnalystAdminMsg(null);
+    setAnalystThreads((prev) =>
+      prev.map((t) => (t.email.toLowerCase() === email.toLowerCase() ? { ...t, unreadForAdmin: 0 } : t))
+    );
     try {
-      const res = await fetch(`/api/admin?action=analyst-thread&email=${encodeURIComponent(email)}`, {
-        credentials: 'include',
-      });
+      const [res] = await Promise.all([
+        fetch(`/api/admin?action=analyst-thread&email=${encodeURIComponent(email)}`, {
+          credentials: 'include',
+        }),
+        fetch('/api/app?action=messageMarkRead', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ email, asAdmin: true }),
+        }).catch(() => null),
+      ]);
       if (res.ok) {
         const data = await res.json();
         if (data?.thread) setActiveThread(data.thread);
@@ -2451,33 +2462,66 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   )}
 
                   <div className="max-h-72 overflow-y-auto space-y-2.5 p-3 rounded-xl bg-black/50 border border-white/10">
-                    {(activeThread.messages || []).map((m) => (
-                      <div
-                        key={m.id}
-                        className={`flex flex-col ${m.sender === 'admin' ? 'items-end' : 'items-start'}`}
-                      >
+                    {(activeThread.messages || []).map((m) => {
+                      const isRead = Boolean(m.read_at || m.status === 'read' || m.is_read);
+                      const isPayCard = m.type === 'payment_link' && Boolean(m.payment_data?.url || m.paymentLink);
+                      const payUrl = m.payment_data?.url || m.paymentLink || '';
+                      return (
                         <div
-                          className={`max-w-[85%] rounded-xl px-3 py-2 text-xs font-mono space-y-1 ${
-                            m.sender === 'admin'
-                              ? 'bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-white'
-                              : 'bg-zinc-900 border border-white/15 text-zinc-200'
-                          }`}
+                          key={m.id}
+                          className={`flex flex-col ${m.sender === 'admin' ? 'items-end' : 'items-start'}`}
                         >
-                          <div className="text-[10px] text-zinc-400 font-bold">
-                            {m.sender === 'admin' ? 'Analyst (You)' : activeThread.email} •{' '}
-                            {new Date(m.timestamp).toLocaleString('en-US')}
-                          </div>
-                          {m.attachedAnalysisTitle && (
-                            <div className="text-[10px] text-[#D4AF37]">
-                              Attached: {m.attachedAnalysisTitle} {m.attachedAnalysisSummary ? `(${m.attachedAnalysisSummary})` : ''}
+                          <div
+                            className={`max-w-[85%] rounded-xl px-3 py-2 text-xs font-mono space-y-1 ${
+                              isPayCard
+                                ? 'bg-[#171207] border border-[#D4AF37]/60 text-white'
+                                : m.sender === 'admin'
+                                ? 'bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-white'
+                                : 'bg-zinc-900 border border-white/15 text-zinc-200'
+                            }`}
+                          >
+                            <div className="text-[10px] text-zinc-400 font-bold flex items-center justify-between gap-2">
+                              <span>
+                                {m.sender === 'admin' ? 'Admin (You)' : activeThread.email} •{' '}
+                                {new Date(m.timestamp).toLocaleString('en-US')}
+                              </span>
+                              {m.sender === 'admin' && (
+                                <span className={isRead ? 'text-emerald-400' : 'text-zinc-500'}>
+                                  {isRead ? '✓✓ Read' : '✓✓ Delivered'}
+                                </span>
+                              )}
                             </div>
-                          )}
-                          {m.replyByDate && <div className="text-[10px] text-amber-300">Requested reply by: {m.replyByDate}</div>}
-                          {m.attachmentPdfNote && <div className="text-[10px] text-emerald-300">PDF/Memo Ref: {m.attachmentPdfNote}</div>}
-                          <div className="whitespace-pre-wrap">{m.text}</div>
+                            {m.attachedAnalysisTitle && (
+                              <div className="text-[10px] text-[#D4AF37]">
+                                Attached: {m.attachedAnalysisTitle} {m.attachedAnalysisSummary ? `(${m.attachedAnalysisSummary})` : ''}
+                              </div>
+                            )}
+                            {m.replyByDate && <div className="text-[10px] text-amber-300">Requested reply by: {m.replyByDate}</div>}
+                            {m.attachmentPdfNote && <div className="text-[10px] text-emerald-300">PDF/Memo Ref: {m.attachmentPdfNote}</div>}
+                            {isPayCard ? (
+                              <div className="space-y-1.5 pt-0.5">
+                                <div className="text-[10px] text-[#D4AF37] uppercase tracking-wider font-bold">
+                                  Custom Payment Link Card
+                                </div>
+                                <div className="whitespace-pre-wrap text-white font-semibold">{m.text}</div>
+                                {payUrl && (
+                                  <a
+                                    href={payUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-block px-3 py-1 rounded-lg bg-[#D4AF37] text-black font-bold text-[10px] hover:bg-[#E5C158]"
+                                  >
+                                    Open Checkout ↗
+                                  </a>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="whitespace-pre-wrap">{m.text}</div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <div className="space-y-2.5 text-xs font-mono">

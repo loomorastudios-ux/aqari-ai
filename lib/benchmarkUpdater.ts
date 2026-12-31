@@ -17,6 +17,7 @@ import {
   saveAiResearchMetaToDb,
   saveAiResearchQueueToDb,
   saveLiveCityBenchmarkInDb,
+  saveResearchedCityBenchmarkInDb,
   saveSearchedCityEstimateInDb,
   type AiResearchMetaRecord,
   type AiResearchQueueItem,
@@ -681,12 +682,29 @@ export async function searchAnyCityBenchmark(params: {
 
   let parsedEst: any = null;
   const activeSearchTestFn = isTestOverrideAllowed() ? citySearchAiTestOverride : null;
+  const runWithTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('CITY_RESEARCH_TIMEOUT')), ms);
+      promise.then(
+        (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        (e) => {
+          clearTimeout(timer);
+          reject(e);
+        }
+      );
+    });
   try {
     if (params.disableAi) {
       throw new Error('AI disabled');
     }
     if (activeSearchTestFn) {
-      const testOut = await activeSearchTestFn({ city: rawCity, country: rawCountry, prompt });
+      const testOut = await runWithTimeout(
+        activeSearchTestFn({ city: rawCity, country: rawCountry, prompt }),
+        28000
+      );
       parsedEst = extractJsonArrayOrObject(testOut);
     } else {
       const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
@@ -702,45 +720,48 @@ export async function searchAnyCityBenchmark(params: {
           },
         },
       });
-      const response = await ai.models.generateContent({
-        model: AI_RESEARCH_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You estimate residential property market benchmarks from public statistics (Numbeo, Global Property Guide, World Bank). Return conservative estimates strictly in JSON. Never claim Verified or Official Registry status.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              city: { type: Type.STRING },
-              country: { type: Type.STRING },
-              currency: { type: Type.STRING },
-              pricePerSqmUSD: { type: Type.NUMBER },
-              grossYield: { type: Type.NUMBER },
-              avgCapRate: { type: Type.NUMBER },
-              transferTax: { type: Type.NUMBER },
-              capitalGainsTax: { type: Type.STRING },
-              goldenVisa: { type: Type.STRING },
-              rentalGrowthYoY: { type: Type.NUMBER },
-              source: { type: Type.STRING },
-              confidencePct: { type: Type.NUMBER },
+      const response = await runWithTimeout(
+        ai.models.generateContent({
+          model: AI_RESEARCH_MODEL,
+          contents: prompt,
+          config: {
+            systemInstruction:
+              'You estimate residential property market benchmarks from public statistics (Numbeo, Global Property Guide, World Bank). Return conservative estimates strictly in JSON. Never claim Verified or Official Registry status.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                city: { type: Type.STRING },
+                country: { type: Type.STRING },
+                currency: { type: Type.STRING },
+                pricePerSqmUSD: { type: Type.NUMBER },
+                grossYield: { type: Type.NUMBER },
+                avgCapRate: { type: Type.NUMBER },
+                transferTax: { type: Type.NUMBER },
+                capitalGainsTax: { type: Type.STRING },
+                goldenVisa: { type: Type.STRING },
+                rentalGrowthYoY: { type: Type.NUMBER },
+                source: { type: Type.STRING },
+                confidencePct: { type: Type.NUMBER },
+              },
+              required: ['city', 'country', 'pricePerSqmUSD', 'grossYield', 'avgCapRate'],
             },
-            required: ['city', 'country', 'pricePerSqmUSD', 'grossYield', 'avgCapRate'],
           },
-        },
-      });
+        }),
+        28000
+      );
       parsedEst = extractJsonArrayOrObject((response.text ?? '').trim());
     }
   } catch {
     parsedEst = null;
   }
 
-  if (!parsedEst || !Number.isFinite(Number(parsedEst.pricePerSqmUSD))) {
+  if (!parsedEst || !Number.isFinite(Number(parsedEst.pricePerSqmUSD)) || Number(parsedEst.pricePerSqmUSD) <= 0) {
     return {
       success: false,
       available: false,
       isVerified: false,
-      message: `Public + AI benchmark estimate temporarily unavailable for ${rawCity}. Enter your local price and rent manually or pick one of the 10 verified cities.`,
+      message: `Public + AI benchmark estimate temporarily unavailable for ${rawCity} (max 30s lookup). Enter your local price and rent manually or pick one of the 100 verified cities.`,
     };
   }
 
@@ -773,7 +794,7 @@ export async function searchAnyCityBenchmark(params: {
     updatedAt: now,
     confidence: 'Estimated',
     confidencePct,
-    label: `Estimated - Public Sources + AI, Updated: ${todayISO}`,
+    label: `Estimate • Public Sources + AI (Updated: ${todayISO})`,
     cached: false,
   };
 
@@ -781,7 +802,24 @@ export async function searchAnyCityBenchmark(params: {
     expiresAt: now + SEARCH_CITY_CACHE_TTL_MS,
     record: estimateRecord,
   });
-  await saveSearchedCityEstimateInDb(rawCity, estimateRecord).catch(() => {});
+  await Promise.all([
+    saveSearchedCityEstimateInDb(rawCity, estimateRecord).catch(() => {}),
+    saveResearchedCityBenchmarkInDb({
+      city: estimateRecord.city,
+      country: estimateRecord.country,
+      currency: estimateRecord.currency,
+      pricePerSqmUSD: estimateRecord.pricePerSqmUSD,
+      grossYield: estimateRecord.grossYield,
+      avgCapRate: estimateRecord.avgCapRate,
+      transferTax: estimateRecord.transferTax,
+      capitalGainsTax: estimateRecord.capitalGainsTax,
+      goldenVisa: estimateRecord.goldenVisa,
+      rentalGrowthYoY: estimateRecord.rentalGrowthYoY,
+      source: estimateRecord.source,
+      lastUpdated: estimateRecord.lastUpdated,
+      confidence: 'Estimated',
+    }).catch(() => {}),
+  ]);
 
   return {
     success: true,

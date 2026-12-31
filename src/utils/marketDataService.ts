@@ -199,6 +199,10 @@ export function mapLiveCitiesToMatrix(live: LiveMarketResponse): MarketMatrixRow
       flag: c.flag,
       basePriceSqMUSD: c.price_per_m2,
       avgGrossYield: c.gross_yield,
+      avgCapRate:
+        typeof c.avg_cap_rate === 'number' && Number.isFinite(c.avg_cap_rate) && c.avg_cap_rate > 0
+          ? c.avg_cap_rate
+          : base?.avgCapRate,
       transferTaxPct: c.transfer_tax,
       foreignOwnership: c.foreign_ownership || base?.foreignOwnership || '100% Freehold Open',
       capitalGainsTax: c.capital_gains_tax,
@@ -210,6 +214,7 @@ export function mapLiveCitiesToMatrix(live: LiveMarketResponse): MarketMatrixRow
       sourceUrl: c.source_url || base?.sourceUrl,
       updatedDate,
       confidence,
+      verified: confidence === 'Verified' && Boolean(c.source_url || base?.sourceUrl),
       dataType: (c.data_type as 'Actual' | 'Estimated' | 'Demo') || (confidence === 'Verified' ? 'Actual' : 'Estimated'),
       taxSource: base?.taxSource || `${c.country} Tax & Land Registry`,
       taxVerifiedDate: updatedDate,

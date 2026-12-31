@@ -387,6 +387,19 @@ export interface AnalystThreadRecord {
     deadline?: string | null;
     pdfSummary?: string | null;
     paymentLink?: string | null;
+    type?: 'text' | 'payment_link';
+    idempotencyKey?: string | null;
+    txn_id?: string | null;
+    payment_data?: {
+      price?: number;
+      pieces?: number;
+      days?: number;
+      org?: string;
+      url: string;
+      currency?: string;
+      expires?: string | null;
+      txn_id?: string | null;
+    } | null;
   }>;
 }
 
@@ -2972,8 +2985,52 @@ function buildFeedbackDedupeKey(item: FeedbackRecord): string {
   return `${email}|${text}|${dateKey}`;
 }
 
+export function extractPaymentTxnId(rawUrl?: string | null, explicit?: string | null): string | null {
+  const cleanExp = String(explicit || '').trim();
+  if (cleanExp) return cleanExp;
+  const urlStr = String(rawUrl || '').trim();
+  if (!urlStr) return null;
+  const m = urlStr.match(/(?:_ptxn=|\/txn_|transaction_id=)(txn_[a-zA-Z0-9]+)/i) || urlStr.match(/\b(txn_[a-zA-Z0-9]{10,})\b/i);
+  return m ? m[1] : null;
+}
+
+export function isAdminOnlyAlertMessage(m: any): boolean {
+  if (!m || typeof m !== 'object') return false;
+  const typ = String(m.type || '').toLowerCase();
+  if (
+    typ === 'benchmark_overdue' ||
+    typ === 'security' ||
+    typ === 'security_audit' ||
+    typ === 'system_alert' ||
+    typ === 'admin_alert' ||
+    typ === 'benchmark_update'
+  ) {
+    return true;
+  }
+  const text = String(m.text || m.message || '').toLowerCase();
+  if (
+    text.includes('benchmark update overdue') ||
+    text.includes('market benchmarks overdue') ||
+    text.includes('security audit report') ||
+    text.includes('benchmarks overdue') ||
+    text.includes('next update in 7 days on') ||
+    (text.includes('benchmark') && text.includes('overdue') && text.includes('7 day'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function buildThreadMsgDedupeKey(m: any): string {
+  const idem = String(m?.idempotencyKey || '').trim().toLowerCase();
+  if (idem) return `idem:${idem}`;
+  const txnId = extractPaymentTxnId(m?.payment_data?.url || m?.paymentLink, m?.txn_id || m?.payment_data?.txn_id);
+  if (txnId) return `txn:${txnId.toLowerCase()}`;
   const sender = String(m?.sender || '').toLowerCase();
+  const payUrl = String(m?.payment_data?.url || m?.paymentLink || '').trim().toLowerCase();
+  if (payUrl && (m?.type === 'payment_link' || sender === 'admin')) {
+    return `pay:${sender}|${payUrl}`;
+  }
   const text = normalizeDedupeText(m?.text);
   const dateKey = toDedupeDateKey(m?.timestamp);
   return `${sender}|${text}|${dateKey}`;
@@ -3026,14 +3083,16 @@ export function dedupeThreadMessages(
   const list = Array.isArray(messages) ? messages : [];
   const map = new Map<string, AnalystThreadRecord['messages'][number]>();
   for (const m of list) {
-    if (!m) continue;
+    if (!m || isAdminOnlyAlertMessage(m)) continue;
     const readAt = m.read_at || null;
+    const resolvedTxn = extractPaymentTxnId(m.payment_data?.url || m.paymentLink, m.txn_id || m.payment_data?.txn_id);
     const normalized: AnalystThreadRecord['messages'][number] = {
       ...m,
       source: 'messages' as const,
       read_at: readAt,
       is_read: Boolean(readAt),
       status: readAt ? 'read' : 'unread',
+      ...(resolvedTxn ? { txn_id: resolvedTxn } : {}),
     };
     const key = buildThreadMsgDedupeKey(normalized);
     const existing = map.get(key);
@@ -3045,7 +3104,12 @@ export function dedupeThreadMessages(
     map.set(key, {
       ...existing,
       ...normalized,
+      id: existing.id || normalized.id,
       source: 'messages' as const,
+      payment_data: normalized.payment_data || existing.payment_data || null,
+      paymentLink: normalized.paymentLink || existing.paymentLink || null,
+      idempotencyKey: normalized.idempotencyKey || existing.idempotencyKey || null,
+      txn_id: normalized.txn_id || existing.txn_id || null,
       read_at: mergedReadAt,
       is_read: Boolean(mergedReadAt),
       status: mergedReadAt ? 'read' : 'unread',
@@ -3056,6 +3120,73 @@ export function dedupeThreadMessages(
     const tb = typeof b.timestamp === 'number' ? b.timestamp : Date.parse(String(b.timestamp || '')) || 0;
     return ta - tb;
   });
+}
+
+export async function upsertThreadMessageInDb(
+  rawEmail: string,
+  msg: AnalystThreadRecord['messages'][number],
+  opts?: {
+    status?: AnalystThreadRecord['status'];
+    markAdminRead?: boolean;
+    incrementClientUnread?: boolean;
+    incrementAdminUnread?: boolean;
+  }
+): Promise<{ thread: AnalystThreadRecord; message: AnalystThreadRecord['messages'][number]; reused: boolean }> {
+  const email = normalizeEmail(rawEmail);
+  const thread = await getAnalystThreadFromDb(email);
+  const existingDeduped = dedupeThreadMessages(thread.messages || []);
+  const incomingTxn = extractPaymentTxnId(
+    msg.payment_data?.url || msg.paymentLink,
+    msg.txn_id || msg.payment_data?.txn_id
+  );
+  const normalizedMsg: AnalystThreadRecord['messages'][number] = {
+    ...msg,
+    source: 'messages',
+    ...(incomingTxn ? { txn_id: incomingTxn } : {}),
+  };
+  const key = buildThreadMsgDedupeKey(normalizedMsg);
+  const matchIdx = existingDeduped.findIndex((m) => buildThreadMsgDedupeKey(m) === key);
+
+  let reused = false;
+  let savedMsg = normalizedMsg;
+  let nextMessages: AnalystThreadRecord['messages'];
+  if (matchIdx >= 0) {
+    reused = true;
+    const prev = existingDeduped[matchIdx];
+    const preservedReadAt = prev.read_at || normalizedMsg.read_at || null;
+    savedMsg = {
+      ...prev,
+      ...normalizedMsg,
+      id: prev.id || normalizedMsg.id,
+      source: 'messages',
+      read_at: preservedReadAt,
+      is_read: Boolean(preservedReadAt),
+      status: preservedReadAt ? 'read' : 'unread',
+      timestamp: normalizedMsg.timestamp || prev.timestamp,
+      payment_data: normalizedMsg.payment_data || prev.payment_data || null,
+      paymentLink: normalizedMsg.paymentLink || prev.paymentLink || null,
+      idempotencyKey: normalizedMsg.idempotencyKey || prev.idempotencyKey || null,
+      txn_id: normalizedMsg.txn_id || prev.txn_id || null,
+    };
+    nextMessages = existingDeduped.map((m, idx) => (idx === matchIdx ? savedMsg : m));
+  } else {
+    nextMessages = [...existingDeduped, savedMsg].slice(-200);
+  }
+
+  const now = Date.now();
+  thread.email = email;
+  thread.source = 'messages';
+  thread.archived_at = null;
+  thread.updatedAt = now;
+  if (opts?.status) thread.status = opts.status;
+  thread.messages = dedupeThreadMessages(nextMessages).slice(-200);
+  thread.unreadForAdmin = opts?.markAdminRead
+    ? 0
+    : thread.messages.filter((m) => m.sender === 'client' && !m.read_at).length;
+  thread.unreadForClient = thread.messages.filter((m) => m.sender === 'admin' && !m.read_at).length;
+
+  await saveAnalystThreadToDb(thread);
+  return { thread, message: savedMsg, reused };
 }
 
 export async function getFeedbackListFromDb(limit = 50): Promise<FeedbackRecord[]> {
@@ -3879,8 +4010,11 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
     overrides = {};
   }
 
-  return BENCHMARKS.map((base) => {
-    const ov = overrides[normalizeBenchmarkText(base.city)];
+  const baseKeys = new Set<string>();
+  const merged: CityBenchmarkRecord[] = BENCHMARKS.map((base) => {
+    const key = normalizeBenchmarkText(base.city);
+    baseKeys.add(key);
+    const ov = overrides[key];
     if (!ov || typeof ov !== 'object') return { ...base, stale: false };
     const rawPrice = Number(ov.pricePerSqmUSD);
     const hasValidDbPrice = Number.isFinite(rawPrice) && rawPrice > 0;
@@ -3916,6 +4050,126 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
           : 'Live',
     };
   });
+
+  // Also include any permanently cached researched cities stored in DB beyond the 100 static benchmarks
+  for (const [key, ov] of Object.entries(overrides)) {
+    if (baseKeys.has(key) || !ov || typeof ov !== 'object' || !ov.city) continue;
+    const rawPrice = Number(ov.pricePerSqmUSD);
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) continue;
+    const grossY = Number(ov.grossYield ?? ov.avgRentYield ?? 5.5);
+    const capR = Number(ov.avgCapRate ?? Number((grossY * 0.84).toFixed(2)));
+    const safeDate = String(ov.lastUpdated || ov.sourceDate || BENCHMARK_SOURCE_DATE).slice(0, 10);
+    merged.push({
+      country: String(ov.country || 'Global'),
+      countryCode: String(ov.countryCode || 'GL'),
+      countryIso3: String(ov.countryIso3 || 'GLB'),
+      city: String(ov.city),
+      flag: String(ov.flag || '🌍'),
+      code: String(ov.code || String(ov.city).slice(0, 3).toUpperCase()),
+      timezone: String(ov.timezone || 'UTC'),
+      pricePerSqmUSD: Math.round(rawPrice),
+      grossYield: Number.isFinite(grossY) && grossY > 0 ? Number(grossY.toFixed(2)) : 5.5,
+      avgCapRate: Number.isFinite(capR) && capR > 0 ? Number(capR.toFixed(2)) : 4.6,
+      avgRentYield: Number.isFinite(grossY) && grossY > 0 ? Number(grossY.toFixed(2)) : 5.5,
+      transferTax: Number.isFinite(Number(ov.transferTax)) ? Number(ov.transferTax) : 3.0,
+      capitalGainsTax: String(ov.capitalGainsTax || 'Verify locally'),
+      goldenVisa: String(ov.goldenVisa || 'Verify locally'),
+      goldenVisaUSD: typeof ov.goldenVisaUSD === 'number' && Number.isFinite(ov.goldenVisaUSD) ? ov.goldenVisaUSD : null,
+      rentalGrowthYoY: Number.isFinite(Number(ov.rentalGrowthYoY)) ? Number(ov.rentalGrowthYoY) : 3.5,
+      annualAppreciationPct: Number.isFinite(Number(ov.annualAppreciationPct)) ? Number(ov.annualAppreciationPct) : 3.0,
+      benchmarkInflationPct: Number.isFinite(Number(ov.benchmarkInflationPct)) ? Number(ov.benchmarkInflationPct) : 2.5,
+      foreignOwnership: String(ov.foreignOwnership || 'Verify local ownership laws'),
+      taxSource: String(ov.taxSource || ov.source || 'Public Sources'),
+      source: String(ov.source || ov.sourceName || 'Public Sources'),
+      sourceUrl: String(ov.sourceUrl || ''),
+      sourceName: String(ov.sourceName || ov.source || 'Public Sources'),
+      sourceDate: safeDate,
+      lastUpdated: safeDate,
+      confidence: ov.confidence === 'Verified' && /^https?:\/\//i.test(String(ov.sourceUrl || '')) ? 'Verified' : 'Estimated',
+      status: 'Live',
+      stale: Boolean(ov.stale),
+      currency: String(ov.currency || 'USD'),
+    });
+  }
+  return merged;
+}
+
+export async function saveResearchedCityBenchmarkInDb(record: {
+  city: string;
+  country: string;
+  currency?: string;
+  pricePerSqmUSD: number;
+  grossYield: number;
+  avgCapRate: number;
+  transferTax?: number;
+  capitalGainsTax?: string;
+  goldenVisa?: string;
+  goldenVisaUSD?: number | null;
+  rentalGrowthYoY?: number;
+  source?: string;
+  sourceUrl?: string;
+  lastUpdated?: string;
+  confidence?: 'Verified' | 'Estimated';
+}): Promise<CityBenchmarkRecord | null> {
+  const key = normalizeBenchmarkText(record.city);
+  const priceNum = Number(record.pricePerSqmUSD);
+  if (!key || !Number.isFinite(priceNum) || priceNum <= 0) return null;
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const safeDate =
+    typeof record.lastUpdated === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(record.lastUpdated.trim())
+      ? record.lastUpdated.trim()
+      : todayISO;
+  const hasUrl = /^https?:\/\//i.test(String(record.sourceUrl || '').trim());
+  const grossY = Math.max(0.5, Math.min(25, Number(record.grossYield) || 5.5));
+  const capR = Math.max(0.5, Math.min(22, Number(record.avgCapRate) || Number((grossY * 0.84).toFixed(2))));
+
+  const stored: Partial<CityBenchmarkRecord> = {
+    city: record.city.trim(),
+    country: (record.country || 'Global').trim(),
+    countryCode: 'GL',
+    countryIso3: 'GLB',
+    flag: '🌍',
+    code: record.city.trim().replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'CTY',
+    timezone: 'UTC',
+    currency: (record.currency || 'USD').trim().toUpperCase(),
+    pricePerSqmUSD: Math.round(priceNum),
+    grossYield: Number(grossY.toFixed(2)),
+    avgCapRate: Number(capR.toFixed(2)),
+    avgRentYield: Number(grossY.toFixed(2)),
+    transferTax: Math.max(0, Math.min(60, Number(record.transferTax ?? 3.0))),
+    capitalGainsTax: String(record.capitalGainsTax || 'Verify with local tax counsel'),
+    goldenVisa: String(record.goldenVisa || 'Verify locally'),
+    goldenVisaUSD: typeof record.goldenVisaUSD === 'number' && Number.isFinite(record.goldenVisaUSD) ? record.goldenVisaUSD : null,
+    rentalGrowthYoY: Number(Number(record.rentalGrowthYoY ?? 3.5).toFixed(2)),
+    annualAppreciationPct: 3.0,
+    benchmarkInflationPct: 2.5,
+    foreignOwnership: 'Verify local ownership laws',
+    taxSource: String(record.source || 'Public Sources + AI Estimate'),
+    source: String(record.source || 'Public Sources + AI Estimate'),
+    sourceName: String(record.source || 'Public Sources + AI Estimate'),
+    sourceUrl: hasUrl ? String(record.sourceUrl).trim() : '',
+    sourceDate: safeDate,
+    lastUpdated: safeDate,
+    confidence: record.confidence === 'Verified' && hasUrl ? 'Verified' : 'Estimated',
+    status: 'Live',
+    stale: false,
+  };
+
+  await withRedis(async (redis) => {
+    const raw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
+    const parsed = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(raw);
+    const map = parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0
+      ? parsed
+      : buildSeedBenchmarksMap();
+    // Never overwrite a verified base benchmark city with an estimated search
+    const existingBase = BENCHMARKS.find((b) => normalizeBenchmarkText(b.city) === key);
+    if (existingBase) return;
+    map[key] = { ...(map[key] || {}), ...stored };
+    await redis.set(LIVE_CITY_BENCHMARKS_KEY, JSON.stringify(map));
+  });
+
+  const all = await getLiveCityBenchmarksFromDb();
+  return all.find((c) => normalizeBenchmarkText(c.city) === key) || null;
 }
 
 export async function markBenchmarksStaleInDb(cityNames?: string[]): Promise<CityBenchmarkRecord[]> {
@@ -4126,6 +4380,33 @@ function getNotifyBucketKey(rawEmail: string): string {
   return `aqari:notifications:v1:user:${norm}`;
 }
 
+const ADMIN_ONLY_NOTIFY_EMAIL = 'loomorastudios@gmail.com';
+const ADMIN_ONLY_NOTIFY_TYPES = new Set([
+  'benchmark_overdue',
+  'benchmark_update',
+  'security',
+  'security_audit',
+  'system_alert',
+  'admin_alert',
+]);
+
+export function isAdminOnlyNotification(n: Partial<AppNotificationRecord> | null | undefined): boolean {
+  if (!n) return false;
+  const typ = String(n.type || '').trim().toLowerCase();
+  if (ADMIN_ONLY_NOTIFY_TYPES.has(typ)) return true;
+  const title = String(n.title || '').toLowerCase();
+  const body = String(n.body || '').toLowerCase();
+  if (
+    title.includes('benchmark update overdue') ||
+    title.includes('security audit') ||
+    body.includes('benchmarks overdue') ||
+    body.includes('next update in 7 days on')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function createNotificationInDb(input: {
   user_email: string;
   type?: string;
@@ -4134,15 +4415,22 @@ export async function createNotificationInDb(input: {
   link?: string;
   dedupeKey?: string;
 }): Promise<AppNotificationRecord & { deduped?: boolean }> {
+  const rawType = String(input.type || 'info').trim() || 'info';
   const rawTarget = String(input.user_email || '').trim().toLowerCase();
-  const targetEmail =
-    !rawTarget || rawTarget === 'all' || rawTarget === '*'
-      ? 'all'
-      : normalizeEmail(rawTarget);
+  const forceAdminOnly = isAdminOnlyNotification({
+    type: rawType,
+    title: input.title,
+    body: input.body,
+  });
+  const targetEmail = forceAdminOnly
+    ? ADMIN_ONLY_NOTIFY_EMAIL
+    : !rawTarget || rawTarget === 'all' || rawTarget === '*'
+    ? 'all'
+    : normalizeEmail(rawTarget);
   const record: AppNotificationRecord = {
     id: `ntf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
     user_email: targetEmail,
-    type: String(input.type || 'info').trim() || 'info',
+    type: rawType,
     title: String(input.title || '').trim(),
     body: String(input.body || '').trim(),
     link: String(input.link || '/').trim() || '/',
@@ -4192,6 +4480,7 @@ export async function getNotificationsFromDb(params: {
   hasMore: boolean;
 }> {
   const normEmail = normalizeEmail(params.email || '');
+  const isAdminViewer = normEmail === ADMIN_ONLY_NOTIFY_EMAIL;
   const limit = Math.min(Math.max(Number(params.limit) || 20, 1), 100);
   const page = Math.max(Number(params.page) || 1, 1);
 
@@ -4210,7 +4499,7 @@ export async function getNotificationsFromDb(params: {
         : []
     );
 
-    const combined: AppNotificationRecord[] = [
+    const rawCombined: AppNotificationRecord[] = [
       ...(Array.isArray(userList) ? userList : []),
       ...(Array.isArray(allList)
         ? allList.map((item) => ({
@@ -4219,6 +4508,11 @@ export async function getNotificationsFromDb(params: {
           }))
         : []),
     ];
+
+    // Never leak admin-only benchmark/security/system alerts to non-admin users
+    const combined = isAdminViewer
+      ? rawCombined
+      : rawCombined.filter((n) => !isAdminOnlyNotification(n));
 
     combined.sort(
       (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()

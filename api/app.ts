@@ -96,6 +96,8 @@ import {
   updateThreadMetaInDb,
   markClientThreadReadInDb,
   dedupeThreadMessages,
+  upsertThreadMessageInDb,
+  extractPaymentTxnId,
   findThreadEmailByMessageIdFromDb,
   appendOrderRecordToDb,
   getOrdersListFromDb,
@@ -6189,40 +6191,42 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const thread = await getAnalystThreadFromDb(senderEmail);
         const now = Date.now();
+        const explicitIdem = String(parsedBody?.idempotencyKey || '').trim() || undefined;
         const msg = {
           id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
           source: 'messages' as const,
+          type: 'text' as const,
           sender: 'client' as const,
           senderEmail,
           to: adminTarget,
           text: msgText,
+          ...(explicitIdem ? { idempotencyKey: explicitIdem } : {}),
           timestamp: new Date(now).toISOString(),
           is_read: false,
           read_at: null,
+          status: 'unread' as const,
           archived_at: null,
         };
-        thread.source = 'messages';
-        thread.status = 'Open';
-        thread.archived_at = null;
-        thread.updatedAt = now;
-        thread.unreadForAdmin = Number(thread.unreadForAdmin || 0) + 1;
-        thread.messages = [...(thread.messages || []), msg].slice(-200);
-        await saveAnalystThreadToDb(thread);
+        const { thread, message: savedMsg, reused } = await upsertThreadMessageInDb(senderEmail, msg, {
+          status: 'Open',
+        });
 
-        await createNotificationInDb({
-          user_email: adminTarget,
-          type: 'client_message',
-          title: `New message from ${senderEmail}`,
-          body: msgText.slice(0, 120),
-          link: '/admin',
-        }).catch(() => {});
+        if (!reused) {
+          await createNotificationInDb({
+            user_email: adminTarget,
+            type: 'client_message',
+            title: `New message from ${senderEmail}`,
+            body: msgText.slice(0, 120),
+            link: '/admin',
+          }).catch(() => {});
+        }
 
         return res.status(200).json({
           ok: true,
           success: true,
-          message: msg,
+          reused,
+          message: savedMsg,
           thread,
         });
       }
@@ -7401,36 +7405,44 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        // Auto-send real Paddle payment link directly inside this client's Messages thread + notification
-        const thread = await getAnalystThreadFromDb(targetEmail);
+        // Auto-send real Paddle payment link directly inside this client's unified Messages thread (idempotent by txn_id/paymentId)
         const nowMsg = Date.now();
+        const resolvedTxnId = extractPaymentTxnId(checkoutUrl, paddleTxnId);
+        const idempotencyKey = resolvedTxnId || paymentId || `pay:${targetEmail}:${amount}:${pieces}:${days}`;
         const chatText = [
-          `Enterprise Custom Package Ready${org ? ` — ${org}` : ''}`,
-          `Plan: ${plan} | Analyses: ${pieces} | Duration: ${days} days | Amount: ${currencyCode} ${amount}`,
-          `Payment Link: ${checkoutUrl}`,
-          note ? `Notes: ${note}` : '',
+          `رابط دفع مخصص $${amount} - ${pieces} قطعة - ${days} يوم${org ? ` (${org})` : ''}`,
+          note ? `ملاحظات: ${note}` : '',
         ]
           .filter(Boolean)
           .join('\n');
         const msgObj = {
           id: `msg_ent_${nowMsg}_${Math.random().toString(36).slice(2, 6)}`,
           source: 'messages' as const,
+          type: 'payment_link' as const,
           sender: 'admin' as const,
           senderEmail: adminAuth.email,
           to: targetEmail,
           text: chatText,
           paymentLink: checkoutUrl,
+          idempotencyKey,
+          txn_id: resolvedTxnId,
+          payment_data: {
+            price: amount,
+            pieces,
+            days,
+            org: org || undefined,
+            url: checkoutUrl,
+            currency: currencyCode,
+            txn_id: resolvedTxnId,
+          },
           timestamp: new Date(nowMsg).toISOString(),
           is_read: false,
           read_at: null,
+          status: 'unread' as const,
         };
-        thread.source = 'messages';
-        thread.status = 'Replied';
-        thread.archived_at = null;
-        thread.updatedAt = nowMsg;
-        thread.unreadForClient = Number(thread.unreadForClient || 0) + 1;
-        thread.messages = [...(thread.messages || []), msgObj].slice(-200);
-        await saveAnalystThreadToDb(thread);
+        const { reused: msgReused } = await upsertThreadMessageInDb(targetEmail, msgObj, {
+          status: 'Replied',
+        });
 
         await createNotificationInDb({
           user_email: targetEmail,
@@ -7438,6 +7450,7 @@ export default async function handler(req: any, res: any) {
           title: `Enterprise Payment Link Ready (${currencyCode} ${amount})`,
           body: `${plan}: ${pieces} analyses, ${days} days. Open Messages to complete payment.`,
           link: '/app?tab=messages',
+          dedupeKey: `ent_pay:${idempotencyKey}`,
         }).catch(() => {});
 
         await recordAdminAuditLogEverywhere({
@@ -7532,35 +7545,62 @@ export default async function handler(req: any, res: any) {
           });
         }
 
-        const composedText = [
-          rawText,
-          rawPaymentLink && !rawText.includes(rawPaymentLink) ? `Payment Link: ${rawPaymentLink}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
+        const resolvedTxnId = extractPaymentTxnId(rawPaymentLink, body.txn_id ?? body.txnId ?? body.paddleTxnId);
+        const parsedPrice = Number(body.price ?? body.amount);
+        const parsedPieces = Number(body.pieces ?? body.analyses);
+        const parsedDays = Number(body.days ?? body.durationDays);
+        const cleanOrg = String(body.org ?? body.organization ?? '').trim() || undefined;
+        const cleanExpires = body.expires ? String(body.expires).trim() : null;
+        const hasStructuredNums =
+          Number.isFinite(parsedPrice) && parsedPrice > 0 && Number.isFinite(parsedPieces) && parsedPieces > 0;
+        const fallbackLabel = hasStructuredNums
+          ? `رابط دفع مخصص $${parsedPrice} - ${parsedPieces} قطعة - ${Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 30} يوم${cleanOrg ? ` (${cleanOrg})` : ''}`
+          : rawText || 'رابط دفع مخصص';
+        const composedText = rawPaymentLink
+          ? rawText && !rawText.includes(rawPaymentLink)
+            ? rawText
+            : fallbackLabel
+          : rawText;
 
-        const thread = await getAnalystThreadFromDb(targetEmail);
         const nowMsg = Date.now();
         const messageId = `msg_ent_reply_${nowMsg}_${Math.random().toString(36).slice(2, 6)}`;
+        const idempotencyKey =
+          String(body.idempotencyKey || '').trim() ||
+          resolvedTxnId ||
+          (rawPaymentLink ? `pay:${targetEmail}:${rawPaymentLink}` : undefined);
         const msgObj = {
           id: messageId,
           source: 'messages' as const,
+          type: rawPaymentLink ? ('payment_link' as const) : ('text' as const),
           sender: 'admin' as const,
           senderEmail: adminAuth.email,
           to: targetEmail,
           text: composedText,
-          ...(rawPaymentLink ? { paymentLink: rawPaymentLink } : {}),
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(resolvedTxnId ? { txn_id: resolvedTxnId } : {}),
+          ...(rawPaymentLink
+            ? {
+                paymentLink: rawPaymentLink,
+                payment_data: {
+                  url: rawPaymentLink,
+                  ...(Number.isFinite(parsedPrice) && parsedPrice > 0 ? { price: parsedPrice } : {}),
+                  ...(Number.isFinite(parsedPieces) && parsedPieces > 0 ? { pieces: parsedPieces } : {}),
+                  ...(Number.isFinite(parsedDays) && parsedDays > 0 ? { days: parsedDays } : {}),
+                  ...(cleanOrg ? { org: cleanOrg } : {}),
+                  currency: String(body.currency || 'USD').toUpperCase(),
+                  expires: cleanExpires,
+                  txn_id: resolvedTxnId,
+                },
+              }
+            : {}),
           timestamp: new Date(nowMsg).toISOString(),
           is_read: false,
           read_at: null,
+          status: 'unread' as const,
         };
-        thread.source = 'messages';
-        thread.status = 'Replied';
-        thread.archived_at = null;
-        thread.updatedAt = nowMsg;
-        thread.unreadForClient = Number(thread.unreadForClient || 0) + 1;
-        thread.messages = [...(thread.messages || []), msgObj].slice(-200);
-        await saveAnalystThreadToDb(thread);
+        const { reused } = await upsertThreadMessageInDb(targetEmail, msgObj, {
+          status: 'Replied',
+        });
 
         await createNotificationInDb({
           user_email: targetEmail,
@@ -7568,6 +7608,7 @@ export default async function handler(req: any, res: any) {
           title: rawPaymentLink ? 'Enterprise Payment Link Sent' : 'Enterprise Team Reply',
           body: composedText.slice(0, 180),
           link: '/app?tab=messages',
+          ...(idempotencyKey ? { dedupeKey: `ent_reply:${idempotencyKey}` } : {}),
         }).catch(() => {});
 
         await recordAdminAuditLogEverywhere({
@@ -19635,7 +19676,13 @@ Return JSON with:
           return res.status(405).json({ success: false, error: 'Method not allowed' });
         }
         const body = parsedBody || {};
-        let targetEmail = normalizeEmail(body.email || body.clientEmail || body.userEmail);
+        const rawIdInput = String(
+          body.email || body.clientEmail || body.userEmail || body.clientId || body.client_id || ''
+        ).trim();
+        let targetEmail = '';
+        if (rawIdInput) {
+          targetEmail = (await resolveEmailByIdentifierFromDb(rawIdInput)) || normalizeEmail(rawIdInput);
+        }
         const messageIdLookup = String(body.messageId || body.threadId || '').trim();
         if ((!targetEmail || !targetEmail.includes('@')) && messageIdLookup) {
           const allThreads = await getAnalystThreadsMap();
@@ -19657,28 +19704,38 @@ Return JSON with:
           return res.status(400).json({
             ok: false,
             success: false,
-            error: 'Valid client email (or messageId) and reply message are required.',
+            error: 'Valid client email (or Client ID / messageId) and reply message are required.',
           });
         }
 
-        const thread = await getAnalystThreadFromDb(targetEmail);
         const now = Date.now();
+        const explicitIdem = String(body.idempotencyKey || body.txn_id || body.txnId || '').trim() || undefined;
         const msg = {
           id: `msg_${now}_${Math.random().toString(36).slice(2, 6)}`,
-          sender: 'admin',
+          source: 'messages' as const,
+          type: 'text' as const,
+          sender: 'admin' as const,
           senderEmail: adminAuth.email || getAdminEmail(),
+          to: targetEmail,
           text,
+          ...(explicitIdem ? { idempotencyKey: explicitIdem } : {}),
           timestamp: new Date(now).toISOString(),
+          is_read: false,
+          read_at: null,
+          status: 'unread' as const,
           attachedAnalysisTitle: body.attachedAnalysisTitle || undefined,
           attachedAnalysisSummary: body.attachedAnalysisSummary || undefined,
           attachmentPdfNote: body.attachmentPdfNote || undefined,
         };
-        thread.status = typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'Replied';
-        thread.updatedAt = now;
-        thread.unreadForAdmin = 0;
-        thread.unreadForClient = Number(thread.unreadForClient || 0) + 1;
-        thread.messages = [...(thread.messages || []), msg].slice(-200);
-        await saveAnalystThreadToDb(thread);
+        const nextStatus = (
+          typeof body.status === 'string' && ['Open', 'Replied', 'Closed', 'Archived'].includes(body.status.trim())
+            ? body.status.trim()
+            : 'Replied'
+        ) as 'Open' | 'Replied' | 'Closed' | 'Archived';
+        const { thread, reused } = await upsertThreadMessageInDb(targetEmail, msg, {
+          status: nextStatus,
+          markAdminRead: true,
+        });
 
         await dispatchEmailAlert({
           to: targetEmail,
