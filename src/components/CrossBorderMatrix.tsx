@@ -5,7 +5,7 @@ import { formatPrice } from '../utils/formatters';
 import { canUseFeature, isUserPlanExpiredLocked, normalizePlanKey } from '../../lib/plans';
 import { BENCHMARK_SOURCE_DATE } from '../../lib/marketBenchmarks';
 import { searchGlobalCitiesAutocomplete, WorldCityAutocompleteEntry } from '../../data/cities';
-import { Scale, Activity, Lock, Zap, Search, ExternalLink, X, MapPin } from 'lucide-react';
+import { Scale, Activity, Lock, Zap, Search, ExternalLink, X, MapPin, ChevronDown, ChevronUp } from 'lucide-react';
 import {
   Table,
   TableHeader,
@@ -67,10 +67,8 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
         : canUseFeature(user.plan, 'crossBorderMatrixFull'))
   );
   const isLockedFreeUser = !hasFullMatrixFeature;
-  const visibleRows = isLockedFreeUser ? matrixData.slice(0, 2) : matrixData;
-  const lockedRows = isLockedFreeUser ? matrixData.slice(2) : [];
-
   const [cityQuery, setCityQuery] = useState('');
+  const [showAllCities, setShowAllCities] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [highlightedIdx, setHighlightedIdx] = useState(-1);
   const [searchingCity, setSearchingCity] = useState(false);
@@ -78,6 +76,25 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
   const [searchedCity, setSearchedCity] = useState<SearchCityResultState | null>(null);
 
   const [cachedSearchedMap, setCachedSearchedMap] = useState<Map<string, SearchCityResultState>>(() => new Map());
+
+  const CORE_CITY_LIMIT = 10;
+  const trimmedTableQuery = cityQuery.trim().toLowerCase();
+  const filteredMatrixRows = useMemo(() => {
+    if (!trimmedTableQuery) return matrixData;
+    return matrixData.filter(
+      (row) =>
+        row.city.toLowerCase().includes(trimmedTableQuery) ||
+        row.country.toLowerCase().includes(trimmedTableQuery)
+    );
+  }, [matrixData, trimmedTableQuery]);
+
+  const visibleRows = isLockedFreeUser
+    ? matrixData.slice(0, 2)
+    : trimmedTableQuery || showAllCities
+    ? filteredMatrixRows
+    : matrixData.slice(0, CORE_CITY_LIMIT);
+  const lockedRows = isLockedFreeUser ? matrixData.slice(2, CORE_CITY_LIMIT) : [];
+  const canToggleExpand = !isLockedFreeUser && !trimmedTableQuery && matrixData.length > CORE_CITY_LIMIT;
 
   const verifiedCityLookup = useMemo(() => {
     const map = new Map<string, MarketMatrixRow>();
@@ -799,6 +816,32 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             </TableBody>
           </Table>
         </div>
+
+        {canToggleExpand && (
+          <div className="px-5 py-3.5 bg-white/[0.02] border-t border-white/[0.08] flex justify-center">
+            <button
+              type="button"
+              onClick={() => setShowAllCities((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-black/70 hover:bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-xs font-mono font-bold text-[#D4AF37] transition cursor-pointer min-h-[44px]"
+            >
+              {showAllCities ? (
+                <>
+                  <span>{isAr ? 'عرض الـ 10 مدن الأساسية' : 'Show core 10 cities'}</span>
+                  <ChevronUp className="w-4 h-4" />
+                </>
+              ) : (
+                <>
+                  <span>
+                    {isAr
+                      ? `عرض كل المدن ▼ ${matrixData.length}`
+                      : `Show all cities ▼ ${matrixData.length}`}
+                  </span>
+                  <ChevronDown className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          </div>
+        )}
 
         <div className="px-5 py-3 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }}>

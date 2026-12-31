@@ -81,7 +81,10 @@ export const MarqueeTicker: React.FC<MarqueeTickerProps> = ({ marketLive }) => {
 
         {/* Infinite Scrolling tape */}
         <div className="overflow-hidden flex-1 flex">
-          <div className="animate-marquee flex items-center gap-8 text-xs font-mono">
+          <div
+            className="animate-marquee flex items-center gap-8 text-xs font-mono"
+            style={{ animationDuration: `${Math.max(180, Math.round((items.length / 100) * 180))}s` }}
+          >
             {[...items, ...items].map((item, idx) => (
               <div
                 key={idx}

@@ -84,30 +84,8 @@ export const Hero: React.FC<HeroProps> = ({
     return () => clearInterval(interval);
   }, []);
 
-  // Bottom Ticker Animation with requestAnimationFrame
-  useEffect(() => {
-    const track = document.getElementById('bottomTickerTrack');
-    if (!track) return;
-
-    if (!track.getAttribute('data-running')) {
-      track.setAttribute('data-running', 'true');
-      track.innerHTML = track.innerHTML + track.innerHTML + track.innerHTML;
-
-      let x = 0;
-      let animId: number;
-      function tick() {
-        x -= 1.2;
-        if (track && Math.abs(x) >= track.scrollWidth / 3) x = 0;
-        if (track) track.style.transform = 'translateX(' + x + 'px)';
-        animId = requestAnimationFrame(tick);
-      }
-      animId = requestAnimationFrame(tick);
-
-      return () => {
-        cancelAnimationFrame(animId);
-      };
-    }
-  }, []);
+  // Smooth 180s CSS marquee duration proportional to total city count
+  const tickerDurationSec = Math.max(180, Math.round((BENCHMARKS.length / 100) * 180));
 
   // Subtle GSAP fade-stagger entrance for Hero (respects prefers-reduced-motion)
   useEffect(() => {
@@ -334,19 +312,20 @@ export const Hero: React.FC<HeroProps> = ({
         >
           <div
             id="bottomTickerTrack"
+            className="animate-marquee items-center gap-12 font-mono text-xs"
             style={{
-              display: 'inline-flex',
-              gap: '48px',
+              animationDuration: `${tickerDurationSec}s`,
               willChange: 'transform',
-              fontFamily: 'monospace',
             }}
           >
-            {BENCHMARKS.map((b) => (
+            {[...BENCHMARKS, ...BENCHMARKS].map((b, idx) => (
               <span
-                key={b.city}
+                key={`${b.city}-${idx}`}
+                className="inline-flex items-center gap-2 whitespace-nowrap text-zinc-200"
                 title={`Source: ${b.sourceName} (${b.sourceDate})`}
               >
-                {cityFlags[b.city] || '🌐'} {b.city}{' '}
+                <span>{cityFlags[b.city] || '🌐'}</span>
+                <span>{b.city}</span>
                 <b style={{ background: '#222', color: '#D4AF37', padding: '2px 8px', borderRadius: '6px' }}>
                   {b.avgCapRate.toFixed(1)}% Cap Rate &bull; Benchmark - {b.sourceDate}
                 </b>

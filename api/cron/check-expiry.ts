@@ -6,7 +6,28 @@ import {
   saveUserToDb,
   appendEmailLogToDb,
 } from '../../lib/serverStore.js';
-import { sendWebPushToUser } from '../../lib/webPush.js';
+
+async function sendWebPushToUser(params: {
+  email: string;
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  dedupeKey?: string;
+}): Promise<{ configured: boolean; sent: number; removed: number; failed: number }> {
+  try {
+    if (!process?.env?.VAPID_PUBLIC_KEY || !process?.env?.VAPID_PRIVATE_KEY) {
+      return { configured: false, sent: 0, removed: 0, failed: 0 };
+    }
+    const mod = await import('../../lib/webPush.js');
+    return typeof mod?.sendWebPushToUser === 'function'
+      ? await mod.sendWebPushToUser(params)
+      : { configured: false, sent: 0, removed: 0, failed: 0 };
+  } catch (err: any) {
+    console.warn('[WebPush] Isolated cron send error:', err?.message || err);
+    return { configured: false, sent: 0, removed: 0, failed: 0 };
+  }
+}
 
 // =========================================================================
 // 1. INLINED PLANS & EMAIL TEMPLATES

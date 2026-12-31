@@ -13,11 +13,47 @@ import {
   getConfiguredAdminCode,
   getConfiguredAdminToken,
 } from '../lib/auth.js';
-import {
-  getVapidPublicKey,
-  isWebPushConfigured,
-  sendWebPushToUser,
-} from '../lib/webPush.js';
+
+// Optional modules are lazy-loaded inside try/catch per action so missing keys or
+// library issues NEVER crash login, payments, stats, or health.
+function getVapidPublicKey(): string {
+  try {
+    return String(process?.env?.VAPID_PUBLIC_KEY || '').replace(/^["']|["']$/g, '').trim();
+  } catch {
+    return '';
+  }
+}
+function isWebPushConfigured(): boolean {
+  try {
+    const pub = String(process?.env?.VAPID_PUBLIC_KEY || '').replace(/^["']|["']$/g, '').trim();
+    const priv = String(process?.env?.VAPID_PRIVATE_KEY || '').replace(/^["']|["']$/g, '').trim();
+    return Boolean(pub && priv);
+  } catch {
+    return false;
+  }
+}
+async function sendWebPushToUser(params: {
+  email: string;
+  title: string;
+  body: string;
+  url?: string;
+  tag?: string;
+  dedupeKey?: string;
+  icon?: string;
+  badge?: string;
+}): Promise<{ configured: boolean; sent: number; removed: number; failed: number; deduped?: boolean }> {
+  try {
+    if (!isWebPushConfigured()) return { configured: false, sent: 0, removed: 0, failed: 0 };
+    const mod = await import('../lib/webPush.js');
+    if (typeof mod?.sendWebPushToUser !== 'function') {
+      return { configured: false, sent: 0, removed: 0, failed: 0 };
+    }
+    return await mod.sendWebPushToUser(params);
+  } catch (err: any) {
+    console.warn('[WebPush] Isolated send error:', err?.message || err);
+    return { configured: false, sent: 0, removed: 0, failed: 0 };
+  }
+}
 import {
   StorageUnavailableError,
   healthCheckStorage,
@@ -173,7 +209,27 @@ import {
   ensurePaddleCustomerId,
   enforcePaddlePriceQuantityOne,
 } from '../lib/paddle.js';
-import { dispatchEmail, buildEmailLoginLinkEmail } from '../lib/mailer.js';
+async function dispatchEmail(params: any): Promise<any> {
+  try {
+    const mod = await import('../lib/mailer.js');
+    return await mod.dispatchEmail(params);
+  } catch (err: any) {
+    console.warn('[Mailer] Isolated dispatch error:', err?.message || err);
+    return { success: false, has_resend_key: Boolean(process?.env?.RESEND_API_KEY), error: 'Email module unavailable' };
+  }
+}
+async function buildEmailLoginLinkEmail(params: { email: string; verifyUrl: string }): Promise<{ subject: string; text: string; html: string }> {
+  try {
+    const mod = await import('../lib/mailer.js');
+    return mod.buildEmailLoginLinkEmail(params);
+  } catch {
+    return {
+      subject: 'Your AQARI sign-in link',
+      text: `Sign in to AQARI: ${params.verifyUrl}`,
+      html: `<p>Sign in to AQARI: <a href="${params.verifyUrl}">${params.verifyUrl}</a></p>`,
+    };
+  }
+}
 import {
   calculateUnderwriting,
   calculateRealPropertyIrr,
@@ -190,13 +246,31 @@ import {
   type LiveMarketCity,
   type LiveMarketResponse,
 } from '../lib/marketData.js';
-import { fetchGoogleMarketNews } from '../lib/marketNews.js';
-import {
-  runAiBenchmarkResearch,
-  reviewAiBenchmarkQueueItem,
-  editLiveCityBenchmark,
-  searchAnyCityBenchmark,
-} from '../lib/benchmarkUpdater.js';
+async function fetchGoogleMarketNews(forceRefresh = false): Promise<any> {
+  try {
+    const mod = await import('../lib/marketNews.js');
+    return await mod.fetchGoogleMarketNews(forceRefresh);
+  } catch (err: any) {
+    console.warn('[MarketNews] Isolated fetch error:', err?.message || err);
+    return { articles: [], ok: false, error: 'Market news unavailable' };
+  }
+}
+async function runAiBenchmarkResearch(options?: any): Promise<any> {
+  const mod = await import('../lib/benchmarkUpdater.js');
+  return mod.runAiBenchmarkResearch(options);
+}
+async function reviewAiBenchmarkQueueItem(params: any): Promise<any> {
+  const mod = await import('../lib/benchmarkUpdater.js');
+  return mod.reviewAiBenchmarkQueueItem(params);
+}
+async function editLiveCityBenchmark(params: any): Promise<any> {
+  const mod = await import('../lib/benchmarkUpdater.js');
+  return mod.editLiveCityBenchmark(params);
+}
+async function searchAnyCityBenchmark(params: any): Promise<any> {
+  const mod = await import('../lib/benchmarkUpdater.js');
+  return mod.searchAnyCityBenchmark(params);
+}
 import {
   AI_MODEL,
   AI_TEMPERATURE,
@@ -5947,54 +6021,70 @@ export default async function handler(req: any, res: any) {
 
       case 'health': {
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
-        const paddleEnvInfo = resolvePaddleEnv();
-        const rawPaddleKey = getEnv('PADDLE_API_KEY');
-        const paddleApiKeyType = classifyPaddleApiKeyHealthType(rawPaddleKey);
-        const hasPaddleKey = Boolean(cleanPaddleApiKey(rawPaddleKey));
-        const clientTokenPresent = Boolean(
-          cleanEnvValue(
-            getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
-              getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
-              getEnv('PADDLE_CLIENT_TOKEN')
-          )
-        );
-        const paddleEnv = paddleEnvInfo.mismatch
-          ? 'mismatch'
-          : paddleEnvInfo.invalidEnv
-          ? 'invalid'
-          : paddleEnvInfo.normalized;
-        const hc = await healthCheckStorage();
-        if (!hc.ok) {
-          const missingStorage = getMissingStorageEnvNames();
-          return res.status(500).json({
-            ok: false,
-            success: false,
-            status: 'degraded',
-            error: 'storage unavailable',
-            ...(missingStorage.length > 0 ? { missing: missingStorage } : {}),
-            paddleEnv,
-            hasPaddleKey,
-            hasClientToken: clientTokenPresent,
-            paddleApiKeyType,
-            clientTokenPresent,
-            paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
-          });
-        }
         const nowIso = new Date().toISOString();
+        let paddleEnv = 'missing';
+        let hasPaddleKey = false;
+        let clientTokenPresent = false;
+        let paddleApiKeyType = 'missing';
+        let paddleEnvMismatch = false;
+        try {
+          const paddleEnvInfo = resolvePaddleEnv();
+          const rawPaddleKey = getEnv('PADDLE_API_KEY');
+          paddleApiKeyType = classifyPaddleApiKeyHealthType(rawPaddleKey);
+          hasPaddleKey = Boolean(cleanPaddleApiKey(rawPaddleKey));
+          clientTokenPresent = Boolean(
+            cleanEnvValue(
+              getEnv('VITE_PADDLE_CLIENT_TOKEN') ||
+                getEnv('PADDLE_CLIENT_SIDE_TOKEN') ||
+                getEnv('PADDLE_CLIENT_TOKEN')
+            )
+          );
+          paddleEnvMismatch = Boolean(paddleEnvInfo.mismatch);
+          paddleEnv = paddleEnvInfo.mismatch
+            ? 'mismatch'
+            : paddleEnvInfo.invalidEnv
+            ? 'invalid'
+            : paddleEnvInfo.normalized;
+        } catch {}
+
+        let dbOk = false;
+        let latencyMs = 0;
+        let missingStorage: string[] = [];
+        try {
+          const hc = await healthCheckStorage();
+          dbOk = Boolean(hc.ok);
+          latencyMs = hc.ok ? Number(hc.latencyMs || 0) : 0;
+          if (!dbOk) missingStorage = getMissingStorageEnvNames();
+        } catch {
+          dbOk = false;
+          missingStorage = getMissingStorageEnvNames();
+        }
+
+        const googleConfigured = Boolean(
+          cleanEnvValue(getEnv('GOOGLE_CLIENT_ID') || getEnv('VITE_GOOGLE_CLIENT_ID') || getEnv('NEXT_PUBLIC_GOOGLE_CLIENT_ID'))
+        );
+        const paddleOk = Boolean(hasPaddleKey && !paddleEnvMismatch);
+        const pushStatus = isWebPushConfigured() ? 'configured' : 'missing';
+
         return res.status(200).json({
-          ok: true,
-          success: true,
-          status: 'ok',
+          ok: dbOk,
+          success: dbOk,
+          status: dbOk ? 'ok' : 'degraded',
+          db: dbOk ? 'connected' : 'unavailable',
+          paddle: paddleOk ? 'ok' : hasPaddleKey ? 'mismatch' : 'missing',
+          google: googleConfigured ? 'configured' : 'missing',
+          push: pushStatus,
           time: nowIso,
           timestamp: nowIso,
-          storage: 'upstash-redis',
-          latencyMs: hc.latencyMs,
+          storage: dbOk ? 'upstash-redis' : 'unavailable',
+          ...(missingStorage.length > 0 ? { missing: missingStorage } : {}),
+          latencyMs,
           paddleEnv,
           hasPaddleKey,
           hasClientToken: clientTokenPresent,
           paddleApiKeyType,
           clientTokenPresent,
-          paddleEnvMismatch: Boolean(paddleEnvInfo.mismatch),
+          paddleEnvMismatch,
         });
       }
 
@@ -15504,7 +15594,7 @@ export default async function handler(req: any, res: any) {
           ? reqOrigin
           : PRODUCTION_URL;
         const verifyUrl = `${baseAppUrl}/?email_login_token=${encodeURIComponent(loginToken)}`;
-        const mailTpl = buildEmailLoginLinkEmail({ email: rawEmail, verifyUrl });
+        const mailTpl = await buildEmailLoginLinkEmail({ email: rawEmail, verifyUrl });
         const mailRes = await dispatchEmail({
           to: rawEmail,
           subject: mailTpl.subject,
