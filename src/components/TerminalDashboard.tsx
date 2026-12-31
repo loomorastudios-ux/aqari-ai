@@ -368,9 +368,17 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     | 'radar'
     | 'messages'
     | 'settings'
-  >(
-    initialToast?.startsWith('Welcome to AQARI') ? 'dashboard' : 'analyze'
-  );
+  >(() => {
+    try {
+      const qTab = new URLSearchParams(window.location.search).get('tab')?.toLowerCase();
+      if (qTab === 'messages') return 'messages';
+      if (qTab === 'settings') return 'settings';
+      if (qTab === 'dashboard') return 'dashboard';
+      if (qTab === 'saved') return 'saved';
+      if (qTab === 'portfolio') return 'portfolio';
+    } catch {}
+    return initialToast?.startsWith('Welcome to AQARI') ? 'dashboard' : 'analyze';
+  });
   const [messagesUnread, setMessagesUnread] = useState(0);
 
   useEffect(() => {

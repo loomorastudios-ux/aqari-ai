@@ -48,6 +48,7 @@ import {
   parseStrictBillingPeriod,
   getMissingServerEnvDiagnostics,
 } from '../lib/paddle.js';
+import { sendWebPushToUser } from '../lib/webPush.js';
 
 // =========================================================================
 // 1. INLINED PLANS, SECURITY & ENV HELPERS (Zero external ../lib imports)
@@ -2076,6 +2077,17 @@ export default async function handler(req: any, res: any) {
               html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Analyst Replied to Your Question</h2><p style="white-space:pre-wrap;line-height:1.6;">${text.replace(/</g, '&lt;')}</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Open AQARI Analyst Desk &rarr;</a></div>`,
               type: 'analyst_reply',
             });
+
+        if (!reused) {
+          sendWebPushToUser({
+            email: targetEmail,
+            title: isPaymentLink ? 'رابط دفع مخصص من عقاري' : 'رسالة جديدة من إدارة عقاري',
+            body: text.slice(0, 160),
+            url: '/app?tab=messages',
+            tag: isPaymentLink ? 'aqari-payment-link' : 'aqari-messages',
+            dedupeKey: `push_analyst_reply:${msg.id}`,
+          }).catch(() => {});
+        }
 
         return res.status(200).json({
           success: true,

@@ -1,15 +1,15 @@
 // Minimal robust Service Worker for caching static app shell (never intercepts /api/ or cross-origin)
-const CACHE_NAME = 'aqari-cache-v5';
+const CACHE_NAME = 'aqari-cache-v6';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
-  '/manifest.json?v=2',
-  '/favicon.ico',
-  '/favicon-32.png',
-  '/icon-192.png',
-  '/icon-512.png',
-  '/icon-maskable-512.png',
-  '/apple-touch-icon.png',
+  '/manifest.json?v=3',
+  '/favicon-v2.ico',
+  '/favicon-v2-32.png',
+  '/icon-v2-192.png',
+  '/icon-v2-512.png',
+  '/icon-v2-maskable-512.png',
+  '/apple-touch-icon-v2.png',
   '/logo-main.png',
 ];
 
@@ -122,41 +122,49 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = { body: event.data ? event.data.text() : '' };
   }
-  const title = payload.title || 'AQARI AI - رسالة جديدة';
-  const body = String(payload.body || payload.message || '').slice(0, 100);
-  const link = payload.link || '/app';
-  const icon = payload.icon || '/icon-192.png?v=2';
+  const title = payload.title || 'Aqari - عقاري';
+  const body = String(payload.body || payload.message || '').slice(0, 180);
+  const targetUrl = payload.url || payload.link || '/app';
+  const icon = payload.icon || '/icon-v2-192.png';
+  const badge = payload.badge || '/icon-v2-192.png';
 
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
       icon,
-      badge: '/icon-192.png?v=2',
-      vibrate: [100, 50, 100],
-      tag: payload.tag || 'aqari-message',
+      badge,
+      vibrate: [120, 60, 120],
+      tag: payload.tag || 'aqari-notification',
       renotify: true,
-      data: { url: link },
+      data: { url: targetUrl },
     })
   );
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification && event.notification.data && event.notification.data.url) || '/app';
+  const rawTarget = (event.notification && event.notification.data && event.notification.data.url) || '/app';
+  let resolvedUrl = rawTarget;
+  try {
+    resolvedUrl = new URL(rawTarget, self.location.origin).href;
+  } catch {
+    resolvedUrl = self.location.origin + '/app';
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if ('focus' in client) {
-          client.focus();
-          if ('navigate' in client && targetUrl) {
-            return client.navigate(targetUrl).catch(() => client);
-          }
-          return client;
+        if ('focus' in client && client.url.startsWith(self.location.origin)) {
+          return client.focus().then((focused) => {
+            if (focused && 'navigate' in focused && focused.url !== resolvedUrl) {
+              return focused.navigate(resolvedUrl).catch(() => focused);
+            }
+            return focused;
+          });
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
+        return self.clients.openWindow(resolvedUrl);
       }
       return undefined;
     })

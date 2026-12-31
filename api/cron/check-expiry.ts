@@ -6,6 +6,7 @@ import {
   saveUserToDb,
   appendEmailLogToDb,
 } from '../../lib/serverStore.js';
+import { sendWebPushToUser } from '../../lib/webPush.js';
 
 // =========================================================================
 // 1. INLINED PLANS & EMAIL TEMPLATES
@@ -234,6 +235,7 @@ export default async function handler(req: any, res: any) {
     let downgradedToFree = 0;
     let expiredEmailsSent = 0;
     let day29EmailsSent = 0;
+    let pushNotificationsSent = 0;
 
     for (const u of users) {
       const planKey = normalizePlanKey(u?.plan);
@@ -268,10 +270,34 @@ export default async function handler(req: any, res: any) {
           });
           expiredEmailsSent++;
         }
+        const expPush = await sendWebPushToUser({
+          email: u.email,
+          title: 'انتهت باقتك في عقاري',
+          body: `انتهت باقة ${PLAN_DEFINITIONS[previousPlan]?.displayName || 'STARTER'} بتاريخ ${expiredDateFormatted}. جدّد الآن لمتابعة التحليل.`,
+          url: '/pricing',
+          tag: `aqari-plan-expired-${u.license_end}`,
+          dedupeKey: `push_expired:${u.email}:${u.license_end}`,
+        }).catch(() => ({ sent: 0 }));
+        pushNotificationsSent += expPush.sent || 0;
         continue;
       }
 
       const msLeft = u.license_end - now;
+      const threeDaysMs = 3 * 24 * 60 * 60 * 1000;
+      if (msLeft > 0 && msLeft <= threeDaysMs) {
+        const daysLeft = Math.max(1, Math.ceil(msLeft / (24 * 60 * 60 * 1000)));
+        const expD3 = new Date(u.license_end);
+        const formattedEnd3 = `${String(expD3.getUTCDate()).padStart(2, '0')}/${String(expD3.getUTCMonth() + 1).padStart(2, '0')}/${expD3.getUTCFullYear()}`;
+        const warnPush = await sendWebPushToUser({
+          email: u.email,
+          title: `تنبيه: باقتك تنتهي خلال ${daysLeft} ${daysLeft === 1 ? 'يوم' : 'أيام'}`,
+          body: `تنتهي باقة ${PLAN_DEFINITIONS[planKey]?.displayName || 'STARTER'} بتاريخ ${formattedEnd3}. اضغط للتجديد دون انقطاع.`,
+          url: '/pricing',
+          tag: `aqari-plan-exp3d-${u.license_end}`,
+          dedupeKey: `push_exp3d:${u.email}:${u.license_end}`,
+        }).catch(() => ({ sent: 0 }));
+        pushNotificationsSent += warnPush.sent || 0;
+      }
       const isTomorrow = msLeft > 0 && msLeft <= 36 * 60 * 60 * 1000;
       const tz = u.timezone || 'Asia/Muscat';
       const userEnd = getLocalHourAndDate(u.license_end, tz);
@@ -323,6 +349,7 @@ export default async function handler(req: any, res: any) {
       downgradedToFree,
       expiredEmailsSent,
       day29EmailsSent,
+      pushNotificationsSent,
     });
   } catch (error: any) {
     console.error('/api/cron/check-expiry error:', error);

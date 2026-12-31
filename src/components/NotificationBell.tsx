@@ -4,6 +4,7 @@ import { Bell, CheckCheck, X, MessageSquare, Reply, Send } from 'lucide-react';
 import {
   playWhatsAppDingAndVibrate,
   registerNotificationServiceWorkerAndSubscribe,
+  syncExistingPushSubscription,
 } from '../utils/whatsappSound';
 
 export interface AppNotificationItem {
@@ -126,9 +127,10 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
           window.Notification.permission === 'granted' &&
           document.visibilityState !== 'visible'
         ) {
-          new window.Notification('AQARI AI - رسالة جديدة', {
-            body: String(n.body || n.title || '').slice(0, 100),
-            icon: '/icon-192.png?v=2',
+          new window.Notification('Aqari - عقاري', {
+            body: String(n.body || n.title || '').slice(0, 140),
+            icon: '/icon-v2-192.png',
+            badge: '/icon-v2-192.png',
           });
         }
       } catch {
@@ -209,6 +211,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     if (browserPerm === 'granted' || storedChoice === 'granted') {
       setNotifChoice('granted');
       setShowPermissionPopup(false);
+      syncExistingPushSubscription(email).catch(() => {});
       return;
     }
     if (browserPerm === 'denied' || storedChoice === 'denied') {
@@ -216,7 +219,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       setShowPermissionPopup(false);
       return;
     }
-    // Show immediately after login (for default or 'later')
+    if (storedChoice === 'later' || storedChoice === 'dismissed' || browserPerm === 'unsupported') {
+      setShowPermissionPopup(false);
+      return;
+    }
+    // Show permission prompt once after login
     setShowPermissionPopup(true);
   }, [email, isMobile]);
 

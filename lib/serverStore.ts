@@ -4638,17 +4638,22 @@ export async function markAllNotificationsReadInDb(rawEmail: string): Promise<{
 
 export interface StoredPushSubscription {
   email: string;
+  client_id?: string | null;
+  device?: string | null;
   subscription: any;
   updated_at: string;
 }
 
 export async function savePushSubscriptionInDb(
   rawEmail: string,
-  subscription: any
+  subscription: any,
+  meta?: { client_id?: string | null; device?: string | null }
 ): Promise<StoredPushSubscription> {
   const email = normalizeEmail(rawEmail || '');
   const record: StoredPushSubscription = {
     email,
+    client_id: meta?.client_id ? String(meta.client_id).trim() : null,
+    device: meta?.device ? String(meta.device).slice(0, 160) : null,
     subscription,
     updated_at: new Date().toISOString(),
   };
@@ -4661,11 +4666,56 @@ export async function savePushSubscriptionInDb(
     const filtered = endpoint
       ? list.filter((s) => String(s?.subscription?.endpoint || '') !== endpoint)
       : list;
-    await redis.set(key, JSON.stringify([record, ...filtered].slice(0, 10)), {
+    await redis.set(key, JSON.stringify([record, ...filtered].slice(0, 12)), {
       ex: 180 * 24 * 60 * 60,
     });
   });
   return record;
+}
+
+export async function removePushSubscriptionFromDb(
+  rawEmail: string,
+  endpoint: string
+): Promise<number> {
+  const email = normalizeEmail(rawEmail || '');
+  const targetEndpoint = String(endpoint || '').trim();
+  if (!email || !targetEndpoint) return 0;
+  try {
+    return await withRedis(async (redis) => {
+      const key = `aqari:push_subs:v1:${email}`;
+      const raw = await redis.get<string>(key);
+      const parsed = safeParseJson<StoredPushSubscription[]>(raw);
+      const list = Array.isArray(parsed) ? parsed : [];
+      const filtered = list.filter((s) => String(s?.subscription?.endpoint || '') !== targetEndpoint);
+      const removed = list.length - filtered.length;
+      if (removed > 0) {
+        await redis.set(key, JSON.stringify(filtered), { ex: 180 * 24 * 60 * 60 });
+      }
+      return removed;
+    });
+  } catch {
+    return 0;
+  }
+}
+
+export async function claimPushEventDedupeKey(
+  dedupeKey: string,
+  ttlSeconds = 7 * 24 * 60 * 60
+): Promise<boolean> {
+  const cleanKey = String(dedupeKey || '').trim().slice(0, 240);
+  if (!cleanKey) return true;
+  try {
+    return await withRedis(async (redis) => {
+      const res = await redis.set(`aqari:push_dedupe:v1:${cleanKey}`, '1', {
+        nx: true,
+        ex: Math.max(60, ttlSeconds),
+      });
+      return res === 'OK';
+    });
+  } catch {
+    // Allow push to proceed if dedupe check fails transiently
+    return true;
+  }
 }
 
 export async function getPushSubscriptionsFromDb(

@@ -69,6 +69,7 @@ const AdminDashboard = React.lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { IOSInstallBanner } from './components/IOSInstallBanner';
 import { checkAndSendExpiryEmail } from './utils/emailService';
 import { formatAnalysisDateGB } from './utils/formatters';
 import {
@@ -4545,6 +4546,7 @@ function AppContent() {
           </div>
         </div>
       )}
+      <IOSInstallBanner lang={lang} />
     </>
   );
 }

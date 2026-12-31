@@ -14,6 +14,11 @@ import {
   getConfiguredAdminToken,
 } from '../lib/auth.js';
 import {
+  getVapidPublicKey,
+  isWebPushConfigured,
+  sendWebPushToUser,
+} from '../lib/webPush.js';
+import {
   StorageUnavailableError,
   healthCheckStorage,
   rateLimit as persistentRateLimit,
@@ -3156,7 +3161,7 @@ async function activatePaidPlanOnServer(params: {
   const keepApiLast4 = planCfg.apiDailyLimit > 0 ? existing.api_key_last4 : null;
   const keepBranding = planCfg.capabilities.customBrandingPdf ? existing.branding : null;
 
-  return updateServerUser(
+  const updated = await updateServerUser(
     params.email,
     {
       name: params.name || existing.name,
@@ -3220,6 +3225,20 @@ async function activatePaidPlanOnServer(params: {
     },
     { syncCredits: true }
   );
+
+  if (!alreadyRecorded && params.plan !== 'free') {
+    const planLabel = planCfg.displayName || params.plan.toUpperCase();
+    sendWebPushToUser({
+      email: params.email,
+      title: `تم تفعيل باقة ${planLabel} بنجاح`,
+      body: `${baseLimit + preservedExtra} تحليل متاح الآن. اضغط لفتح لوحة التحليل.`,
+      url: '/app',
+      tag: `aqari-plan-activated-${params.plan}`,
+      dedupeKey: `plan_act:${normalizeEmail(params.email)}:${orderId}`,
+    }).catch(() => {});
+  }
+
+  return updated;
 }
 
 export async function activateLicense(
@@ -5885,6 +5904,8 @@ export default async function handler(req: any, res: any) {
             'notifyMarkRead',
             'notifyMarkAllRead',
             'notifySubscribe',
+            'vapidPublicKey',
+            'vapid-public-key',
             'sendMessage',
             'getMessages',
             'getOverviewStats',
@@ -6219,6 +6240,14 @@ export default async function handler(req: any, res: any) {
             title: `New message from ${senderEmail}`,
             body: msgText.slice(0, 120),
             link: '/admin',
+          }).catch(() => {});
+          sendWebPushToUser({
+            email: adminTarget,
+            title: `رسالة جديدة من ${senderEmail}`,
+            body: msgText.slice(0, 140),
+            url: '/admin',
+            tag: `aqari-client-msg-${senderEmail}`,
+            dedupeKey: `cli_msg:${savedMsg.id}`,
           }).catch(() => {});
         }
 
@@ -6624,28 +6653,45 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'vapidpublickey':
+      case 'vapid-public-key': {
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          configured: isWebPushConfigured(),
+          publicKey: getVapidPublicKey(),
+        });
+      }
+
       case 'notifysubscribe':
       case 'notify-subscribe': {
         if (req.method !== 'POST') {
           return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
-        const subEmail = normalizeEmail(
-          String(parsedBody?.email || parsedBody?.user_email || '').trim()
-        );
+        const sessionEmail = await getSessionEmailFromReq(req);
+        const rawEmail = String(sessionEmail || parsedBody?.email || parsedBody?.user_email || '').trim();
+        const subEmail = normalizeEmail(rawEmail);
         const subscription = parsedBody?.subscription;
-        if (!subEmail || !subscription) {
+        if (!subEmail || !subEmail.includes('@') || !subscription) {
           return res.status(400).json({
             ok: false,
             success: false,
             error: 'email and subscription are required',
           });
         }
-        const saved = await savePushSubscriptionInDb(subEmail, subscription);
+        const clientId = getClientIdForEmail(subEmail) || null;
+        const device = String(parsedBody?.device || req.headers?.['user-agent'] || '').slice(0, 160) || null;
+        const saved = await savePushSubscriptionInDb(subEmail, subscription, {
+          client_id: clientId,
+          device,
+        });
         return res.status(200).json({
           ok: true,
           success: true,
           subscribed: true,
           email: saved.email,
+          client_id: saved.client_id || null,
+          hasEndpoint: Boolean(subscription?.endpoint),
         });
       }
 
@@ -7089,6 +7135,15 @@ export default async function handler(req: any, res: any) {
           actionName: 'admin-approve-enterprise',
         });
 
+        sendWebPushToUser({
+          email: targetEmail,
+          title: `تم تفعيل باقة ${entPlanLabel}`,
+          body: `${entPieces} تحليل لمدة ${entDays} يوم. اضغط لفتح لوحة التحليل.`,
+          url: '/app',
+          tag: 'aqari-plan-activated-enterprise',
+          dedupeKey: `ent_act:${targetEmail}:${now}`,
+        }).catch(() => {});
+
         const { updated: updatedInquiry } = await updateEnterpriseInquiryStatusInDb({
           requestId,
           email: targetEmail,
@@ -7453,6 +7508,15 @@ export default async function handler(req: any, res: any) {
           dedupeKey: `ent_pay:${idempotencyKey}`,
         }).catch(() => {});
 
+        sendWebPushToUser({
+          email: targetEmail,
+          title: `رابط دفع مخصص جاهز (${currencyCode} ${amount})`,
+          body: `${pieces} تحليل - ${days} يوم. اضغط لفتح الرسائل وإتمام الدفع.`,
+          url: '/app?tab=messages',
+          tag: `aqari-payment-link-${idempotencyKey}`,
+          dedupeKey: `push_ent_pay:${idempotencyKey}`,
+        }).catch(() => {});
+
         await recordAdminAuditLogEverywhere({
           action: 'createCustomEnterprisePayment',
           adminEmail: adminAuth.email,
@@ -7610,6 +7674,17 @@ export default async function handler(req: any, res: any) {
           link: '/app?tab=messages',
           ...(idempotencyKey ? { dedupeKey: `ent_reply:${idempotencyKey}` } : {}),
         }).catch(() => {});
+
+        if (!reused) {
+          sendWebPushToUser({
+            email: targetEmail,
+            title: rawPaymentLink ? 'رابط دفع مخصص من عقاري' : 'رد جديد من فريق عقاري',
+            body: composedText.slice(0, 160),
+            url: '/app?tab=messages',
+            tag: rawPaymentLink ? 'aqari-payment-link' : 'aqari-messages',
+            dedupeKey: idempotencyKey ? `push_ent_reply:${idempotencyKey}` : `push_ent_reply:${messageId}`,
+          }).catch(() => {});
+        }
 
         await recordAdminAuditLogEverywhere({
           action: 'admin-enterprise-reply',
@@ -8005,6 +8080,15 @@ export default async function handler(req: any, res: any) {
           ip: getClientIp(req),
           actionName: auditActionName,
         });
+
+        sendWebPushToUser({
+          email: targetEmail,
+          title: `تم تفعيل باقة ${targetPlan.toUpperCase()}`,
+          body: `${planLimit + extraCredits} تحليل متاح الآن. اضغط لفتح لوحة التحليل.`,
+          url: '/app',
+          tag: `aqari-plan-activated-${targetPlan}`,
+          dedupeKey: `admin_act:${targetEmail}:${targetPlan}:${now}`,
+        }).catch(() => {});
 
         await appendAdminAuditLogToDb({
           action: auditActionName,
@@ -19758,8 +19842,19 @@ Return JSON with:
           type: 'admin_reply',
           title: `رسالة جديدة من الإدارة: ${text.slice(0, 60)}${text.length > 60 ? '...' : ''}`,
           body: text.slice(0, 300),
-          link: '/app',
+          link: '/app?tab=messages',
         }).catch(() => {});
+
+        if (!reused) {
+          sendWebPushToUser({
+            email: targetEmail,
+            title: 'رسالة جديدة من إدارة عقاري',
+            body: text.slice(0, 160),
+            url: '/app?tab=messages',
+            tag: 'aqari-messages',
+            dedupeKey: `push_admin_reply:${msg.id}`,
+          }).catch(() => {});
+        }
 
         await invalidateAdminStatsCache();
 
@@ -20391,6 +20486,8 @@ Return JSON with:
             'notifyMarkRead',
             'notifyMarkAllRead',
             'notifySubscribe',
+            'vapidPublicKey',
+            'vapid-public-key',
             'sendMessage',
             'getMessages',
             'getOverviewStats',
