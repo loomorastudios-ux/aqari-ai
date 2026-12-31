@@ -70,6 +70,8 @@ const AdminDashboard = React.lazy(() =>
 );
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { IOSInstallBanner } from './components/IOSInstallBanner';
+import { AgeTermsGateModal } from './components/AgeTermsGateModal';
+import { CookieConsentBanner, openCookiePreferences } from './components/CookieConsentBanner';
 import { checkAndSendExpiryEmail } from './utils/emailService';
 import { formatAnalysisDateGB } from './utils/formatters';
 import {
@@ -994,6 +996,9 @@ function AppContent() {
       slaLevel: meData?.sla_level ?? data?.user?.sla_level ?? existing?.slaLevel ?? null,
       contractEndDate: meData?.contract_end_date ?? data?.user?.contract_end_date ?? existing?.contractEndDate ?? null,
       cancellationEligibility: meData?.cancellationEligibility ?? data?.cancellationEligibility ?? null,
+      termsAcceptedAt: meData?.terms_accepted_at ?? data?.user?.terms_accepted_at ?? existing?.termsAcceptedAt ?? null,
+      ageConfirmed18Plus: Boolean(meData?.age_confirmed_18_plus ?? data?.user?.age_confirmed_18_plus ?? existing?.ageConfirmed18Plus),
+      marketingUnsubscribed: Boolean(meData?.marketing_unsubscribed ?? data?.user?.marketing_unsubscribed ?? existing?.marketingUnsubscribed),
       expiryEmailSent: false,
     };
 
@@ -2073,6 +2078,10 @@ function AppContent() {
             <span className="text-zinc-700">|</span>
             <button onClick={() => navigateLegal('disclaimer')} className="hover:text-[#D4AF37] underline cursor-pointer">
               Disclaimer
+            </button>
+            <span className="text-zinc-700">|</span>
+            <button onClick={() => openCookiePreferences()} className="hover:text-[#D4AF37] underline cursor-pointer">
+              {lang === 'ar' ? 'إعدادات الكوكيز' : 'Cookie Preferences'}
             </button>
           </div>
         </div>
@@ -4546,6 +4555,29 @@ function AppContent() {
           </div>
         </div>
       )}
+      {user?.email &&
+        !user.termsAcceptedAt &&
+        (() => {
+          try {
+            const raw = localStorage.getItem(`aqari_terms_gate_v1:${user.email.trim().toLowerCase()}`);
+            return !raw || !JSON.parse(raw)?.accepted;
+          } catch {
+            return true;
+          }
+        })() && (
+          <AgeTermsGateModal
+            userEmail={user.email}
+            lang={lang}
+            onAccepted={(acceptedAt) => {
+              const updated = { ...user, termsAcceptedAt: acceptedAt, ageConfirmed18Plus: true };
+              saveUser(updated);
+              setUser(updated);
+            }}
+            onOpenLegal={(slug) => navigateLegal(slug)}
+            onSignOut={() => void handleSignOut()}
+          />
+        )}
+      <CookieConsentBanner lang={lang} onOpenPrivacy={() => navigateLegal('privacy')} />
       <IOSInstallBanner lang={lang} />
     </>
   );

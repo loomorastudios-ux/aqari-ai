@@ -491,6 +491,75 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [cancelModalError, setCancelModalError] = useState<string | null>(null);
   const [showRefundPolicyDrawer, setShowRefundPolicyDrawer] = useState(false);
   const [cancelPolicyAck, setCancelPolicyAck] = useState(false);
+  const [isExportingData, setIsExportingData] = useState(false);
+  const [isDeleteAcctModalOpen, setIsDeleteAcctModalOpen] = useState(false);
+  const [deleteAcctConfirmText, setDeleteAcctConfirmText] = useState('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteAcctError, setDeleteAcctError] = useState<string | null>(null);
+
+  const handleExportMyData = async () => {
+    if (isExportingData) return;
+    setIsExportingData(true);
+    try {
+      const res = await fetch('/api/app?action=exportMyData', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        showToast(lang === 'ar' ? 'تعذر تصدير بياناتك حالياً.' : 'Could not export your data right now.');
+        return;
+      }
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const urlObj = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = urlObj;
+      a.download = `aqari-my-data-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(urlObj);
+      showToast(lang === 'ar' ? 'تم تنزيل بياناتك بصيغة JSON.' : 'Downloaded your data export (JSON).');
+    } catch {
+      showToast(lang === 'ar' ? 'خطأ في الاتصال أثناء تصدير البيانات.' : 'Network error exporting data.');
+    } finally {
+      setIsExportingData(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (isDeletingAccount || deleteAcctConfirmText.trim().toUpperCase() !== 'DELETE') return;
+    setIsDeletingAccount(true);
+    setDeleteAcctError(null);
+    try {
+      const res = await fetch('/api/app?action=deleteMyAccount', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || (!data?.ok && !data?.success)) {
+        setDeleteAcctError(
+          data?.error ||
+            (lang === 'ar' ? 'تعذر حذف الحساب، حاول مرة أخرى.' : 'Could not delete account. Please try again.')
+        );
+        setIsDeletingAccount(false);
+        return;
+      }
+      try {
+        if (user?.email) {
+          localStorage.removeItem(`aqari_terms_gate_v1:${user.email.trim().toLowerCase()}`);
+        }
+        localStorage.removeItem('aqari_user');
+      } catch {}
+      setIsDeleteAcctModalOpen(false);
+      window.location.href = '/';
+    } catch {
+      setDeleteAcctError(lang === 'ar' ? 'خطأ في الاتصال بالخادم.' : 'Network error deleting account.');
+      setIsDeletingAccount(false);
+    }
+  };
 
   // AI Deal Finder state
   const [dfBudgetDraft, setDfBudgetDraft] = useState<string>('500000');
@@ -12335,6 +12404,55 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               </div>
               )}
 
+              {/* Privacy & Data Rights Card */}
+              <div className="glass-panel p-6 space-y-4 border border-white/15">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
+                  <div className="flex items-center gap-2 text-base font-mono font-bold uppercase text-white">
+                    <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                    <span>{lang === 'ar' ? 'الخصوصية وحقوق البيانات' : 'Privacy & Data Rights'}</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-zinc-400">
+                    {lang === 'ar' ? 'تصدير / حذف الحساب' : 'Export / Delete Account'}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'يمكنك تنزيل نسخة JSON من جميع بياناتك أو حذف حسابك نهائياً (تُحذف التحليلات والرسائل وإشعارات المتصفح، مع الاحتفاظ بسجلات الدفع القانونية فقط).'
+                    : 'Download a JSON copy of your account data or permanently delete your account. Analyses, messages, and push subscriptions are deleted; anonymized payment records are retained as legally required.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={isExportingData}
+                    onClick={() => void handleExportMyData()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-xs font-mono font-bold text-white transition cursor-pointer disabled:opacity-50 min-h-[44px]"
+                  >
+                    <Download className="w-4 h-4 text-[#D4AF37]" />
+                    <span>
+                      {isExportingData
+                        ? lang === 'ar'
+                          ? 'جاري التصدير...'
+                          : 'Exporting...'
+                        : lang === 'ar'
+                        ? 'تصدير بياناتي (JSON)'
+                        : 'Export my data (JSON)'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteAcctConfirmText('');
+                      setDeleteAcctError(null);
+                      setIsDeleteAcctModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-xs font-mono font-bold text-rose-200 transition cursor-pointer min-h-[44px]"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{lang === 'ar' ? 'حذف حسابي نهائياً' : 'Delete my account'}</span>
+                  </button>
+                </div>
+              </div>
+
             </div>
           )}
 
@@ -12342,6 +12460,15 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           <footer className="max-w-6xl mx-auto pt-8 pb-4 border-t border-white/[0.08] space-y-5 text-center">
             <div className="flex justify-center">
               <PWAInstallButton variant="footer" />
+            </div>
+            <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('aqari:open-cookie-prefs'))}
+                className="underline hover:text-[#D4AF37] cursor-pointer"
+              >
+                {lang === 'ar' ? 'إعدادات الكوكيز' : 'Cookie Preferences'}
+              </button>
             </div>
             <div className="text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
               © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
@@ -12445,6 +12572,65 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               className="w-full sm:w-auto"
             >
               {isCancellingSub ? 'Processing Refund...' : 'Confirm Cancel + Refund'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Delete Account Modal */}
+      <Dialog open={isDeleteAcctModalOpen} onOpenChange={setIsDeleteAcctModalOpen}>
+        <DialogContent className="border-rose-500/40 space-y-4">
+          <DialogHeader>
+            <DialogTitle className="text-rose-400">
+              <Trash2 className="w-4 h-4" />
+              <span>{lang === 'ar' ? 'تأكيد حذف الحساب نهائياً' : 'Delete My Account'}</span>
+            </DialogTitle>
+            <DialogDescription className="pt-1 text-zinc-200">
+              {lang === 'ar'
+                ? 'سيتم حذف حسابك وجميع التحليلات والرسائل وإشعارات المتصفح بشكل نهائي لا يمكن التراجع عنه. تُحفظ سجلات الدفع فقط كما يقتضي القانون.'
+                : 'This permanently deletes your account, saved analyses, messages, and push subscriptions. Anonymized payment records are retained only as legally required for tax/accounting compliance.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="text-xs font-mono text-zinc-300 block">
+              {lang === 'ar' ? 'اكتب DELETE للتأكيد:' : 'Type DELETE to confirm:'}
+            </label>
+            <input
+              type="text"
+              value={deleteAcctConfirmText}
+              onChange={(e) => setDeleteAcctConfirmText(e.target.value)}
+              placeholder="DELETE"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-black/60 border border-white/15 focus:border-rose-500 text-sm font-mono text-white outline-none min-h-[44px]"
+            />
+          </div>
+          {deleteAcctError && (
+            <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/50 text-xs font-mono text-rose-200">
+              {deleteAcctError}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsDeleteAcctModalOpen(false)}
+              className="w-full sm:w-auto"
+            >
+              {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeletingAccount || deleteAcctConfirmText.trim().toUpperCase() !== 'DELETE'}
+              onClick={() => void handleConfirmDeleteAccount()}
+              className="w-full sm:w-auto"
+            >
+              {isDeletingAccount
+                ? lang === 'ar'
+                  ? 'جاري الحذف...'
+                  : 'Deleting...'
+                : lang === 'ar'
+                ? 'حذف الحساب نهائياً'
+                : 'Permanently Delete'}
             </Button>
           </DialogFooter>
         </DialogContent>

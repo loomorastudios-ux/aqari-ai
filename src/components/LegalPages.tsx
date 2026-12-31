@@ -101,14 +101,17 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   properties.
                 </p>
                 <p>
-                  <strong>2. Eligibility (18+):</strong> By registering or purchasing a license, you confirm
-                  that you are at least <strong>18 years of age</strong> and legally capable of entering
-                  binding agreements in your jurisdiction.
+                  <strong>2. Eligibility (18+ Only):</strong> By registering, signing in, or purchasing a
+                  license, you confirm that you are at least <strong>18 years of age</strong> and legally
+                  capable of entering binding agreements in your jurisdiction. Minors are strictly
+                  prohibited from using AQARI TERMINAL.
                 </p>
                 <p>
-                  <strong>3. No Guarantee of Investment Returns:</strong> All cap rates, cash-on-cash yields,
-                  IRR projections, tax matrix summaries, and Monte Carlo stress simulations are mathematical
-                  models based on user inputs and public third-party benchmarks. Loomora Studios makes{' '}
+                  <strong>3. Not Financial Advice &amp; No Guarantee of Returns:</strong> AQARI TERMINAL
+                  is <strong>NOT financial, investment, legal, or tax advice</strong>. All cap rates,
+                  cash-on-cash yields, IRR projections, tax matrix summaries, and Monte Carlo stress
+                  simulations are mathematical screening models based on user inputs and public third-party
+                  benchmarks. Loomora Studios makes{' '}
                   <strong>no guarantee of future investment returns, rental occupancy, or capital appreciation</strong>.
                   Analysis is screening based on benchmarks dated {BENCHMARK_SOURCE_DATE}, not a guarantee. Verify price, rent, taxes with licensed local agent / counsel before purchase.
                 </p>
@@ -136,36 +139,56 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
               <div className="space-y-4 text-sm text-zinc-300">
                 <p>
                   <strong>1. Data We Collect:</strong> We collect only the minimum operational data
-                  required to authenticate your account and enforce licensing:
+                  required to authenticate your account, enforce licensing, and deliver requested reports:
                 </p>
                 <ul className="list-disc pl-6 space-y-1.5 text-zinc-300">
                   <li>
-                    <strong>Account Identity:</strong> Your email address, display name, and profile avatar
-                    provided via Google OAuth.
+                    <strong>Account Identity:</strong> Email address, display name, profile avatar
+                    (via Google OAuth), permanent Client ID, and your 18+ / Terms acceptance timestamp.
                   </li>
                   <li>
-                    <strong>Usage &amp; Underwriting Inputs:</strong> Property inputs, underwriting metrics
-                    executed, saved property portfolios, and PDF Memorandum export timestamps.
+                    <strong>Usage, Analyses &amp; Messages:</strong> Property inputs, underwriting metrics,
+                    saved analyses/portfolios, PDF export timestamps, support messages, and optional
+                    Web Push subscription endpoints (when explicitly enabled by you).
                   </li>
                   <li>
-                    <strong>Billing Metadata:</strong> Payment email, order ID, plan tier, and timestamp
-                    received via Paddle webhooks. <strong>We NEVER store, process, or have access
-                    to credit or debit card numbers.</strong>
+                    <strong>Billing Metadata:</strong> Payment email, transaction/order ID, plan tier,
+                    and purchase timestamp received via Paddle webhooks. <strong>We NEVER store, process,
+                    or have access to credit or debit card numbers.</strong>
                   </li>
                 </ul>
                 <p>
-                  <strong>2. Zero Sale of Data:</strong> Loomora Studios does <strong>NOT</strong> sell,
-                  rent, or trade user personal data or underwriting inputs to third parties.
+                  <strong>2. Third-Party Data Processors:</strong> We share only the minimum data needed
+                  with trusted service processors:
+                </p>
+                <ul className="list-disc pl-6 space-y-1.5 text-zinc-300">
+                  <li><strong>Paddle (paddle.com):</strong> Merchant of Record handling checkout, payments, taxes, and refunds.</li>
+                  <li><strong>Google (accounts.google.com):</strong> OAuth sign-in authentication (no Google Fonts or ad pixels are loaded).</li>
+                  <li><strong>Vercel &amp; Upstash Redis:</strong> Encrypted cloud hosting and persistent database storage.</li>
+                  <li><strong>Resend (resend.com):</strong> Transactional account/billing emails and optional marketing emails (with 1-click unsubscribe).</li>
+                </ul>
+                <p>
+                  <strong>3. Zero Sale of Data &amp; Zero Session Recording:</strong> Loomora Studios does{' '}
+                  <strong>NOT</strong> sell, rent, or trade personal data, and we do <strong>NOT</strong>{' '}
+                  use Hotjar, Clarity, FullStory, session recording, or third-party advertising trackers.
+                  All fonts are self-hosted locally.
                 </p>
                 <p>
-                  <strong>3. Storage &amp; Cookies:</strong> Application data and audit logs are stored on
-                  secure Vercel cloud infrastructure and encrypted databases. We use{' '}
-                  <strong>session cookies only</strong> (strictly necessary HttpOnly authentication cookies
-                  and local currency/account preferences)—no third-party advertising trackers.
+                  <strong>4. Cookies &amp; Consent:</strong> We use strictly essential session cookies
+                  (HttpOnly authentication and security) and local preferences. You may accept or reject
+                  non-essential cookies anytime via the <strong>Cookie Preferences</strong> link in the footer.
                 </p>
                 <p>
-                  <strong>4. Data Deletion Requests:</strong> You may request permanent deletion of your
-                  account and stored underwriting history at any time by emailing{' '}
+                  <strong>5. Your Privacy Rights (Export, Delete &amp; Unsubscribe):</strong>
+                </p>
+                <ul className="list-disc pl-6 space-y-1.5 text-zinc-300">
+                  <li><strong>Export My Data (JSON):</strong> Download a copy of your account, analyses, messages, and payment history anytime from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>.</li>
+                  <li><strong>Delete My Account:</strong> Permanently delete your account, saved analyses, messages, and push subscriptions from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>. Anonymized payment ledger records are retained as legally required for tax and accounting compliance.</li>
+                  <li><strong>Marketing Unsubscribe:</strong> Marketing/broadcast emails include a 1-click unsubscribe link and <code>List-Unsubscribe</code> header. Transactional billing and security emails are exempt.</li>
+                </ul>
+                <p>
+                  <strong>6. Contact &amp; Privacy Inquiries:</strong> For any privacy, GDPR, or data
+                  request, contact{' '}
                   <a href="mailto:loomorastudios@gmail.com" className="text-[#D4AF37] underline">
                     loomorastudios@gmail.com
                   </a>

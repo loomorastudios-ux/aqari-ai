@@ -1,5 +1,38 @@
+import crypto from 'crypto';
 import { PlanKey, PLANS, PRODUCTION_URL } from './plans.js';
-import { appendEmailLog } from './serverStore.js';
+import { appendEmailLog, isMarketingUnsubscribedInDb } from './serverStore.js';
+
+function getUnsubSecret(): string {
+  return String(process.env.SESSION_SECRET || process.env.NEXTAUTH_SECRET || process.env.ADMIN_TOKEN || 'aqari-unsub-fallback-key').trim();
+}
+
+export function signUnsubscribeToken(email: string): string {
+  const clean = String(email || '').trim().toLowerCase();
+  const payload = Buffer.from(clean, 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getUnsubSecret()).update(`unsub:${clean}`).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyUnsubscribeToken(token: string): string | null {
+  try {
+    const raw = String(token || '').trim();
+    const parts = raw.split('.');
+    if (parts.length !== 2) return null;
+    const email = Buffer.from(parts[0], 'base64url').toString('utf8').trim().toLowerCase();
+    if (!email || !email.includes('@')) return null;
+    const expected = crypto.createHmac('sha256', getUnsubSecret()).update(`unsub:${email}`).digest('base64url');
+    const a = Buffer.from(parts[1], 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    return email;
+  } catch {
+    return null;
+  }
+}
+
+export function buildUnsubscribeUrl(email: string): string {
+  return `${PRODUCTION_URL}/api/app?action=unsubscribe&token=${encodeURIComponent(signUnsubscribeToken(email))}`;
+}
 
 export const EMAIL_FROM = 'AQARI Terminal <onboarding@resend.dev>';
 export const EMAIL_FROM_ADDRESS = 'onboarding@resend.dev';
@@ -154,8 +187,36 @@ export async function dispatchEmail(params: {
   subject: string;
   text: string;
   html: string;
-  type: 'day29_renewal' | 'plan_expired' | 'test_day29' | 'email_login_link';
+  type: 'day29_renewal' | 'plan_expired' | 'test_day29' | 'email_login_link' | 'marketing_broadcast';
+  category?: 'marketing' | 'transactional';
 }): Promise<EmailSendResult> {
+  const isMarketing = params.category === 'marketing' || params.type === 'marketing_broadcast';
+  const cleanTo = String(params.to || '').trim().toLowerCase();
+
+  if (isMarketing && (await isMarketingUnsubscribedInDb(cleanTo))) {
+    return {
+      success: true,
+      provider: 'log',
+      status: 'simulated',
+      to: cleanTo,
+      from: EMAIL_FROM,
+      subject: params.subject,
+      text: params.text,
+      html: params.html,
+      has_resend_key: Boolean(process.env.RESEND_API_KEY),
+      key_prefix: 'UNSUB',
+      error: 'Recipient unsubscribed from marketing emails',
+    };
+  }
+
+  const unsubUrl = isMarketing ? buildUnsubscribeUrl(cleanTo) : '';
+  const finalText = isMarketing
+    ? `${params.text}\n\n---\nTo stop receiving marketing emails (one click, transactional receipts unaffected): ${unsubUrl}`
+    : `${params.text}\n\n---\nTransactional account/billing notice (exempt from marketing preferences).`;
+  const finalHtml = isMarketing
+    ? `${params.html}<div style="max-width:600px;margin:12px auto 0;padding:12px 16px;text-align:center;font-family:sans-serif;font-size:11px;color:#71717a;">You received this update from Aqari. <a href="${unsubUrl}" style="color:#D4AF37;text-decoration:underline;">Unsubscribe from marketing emails in 1 click</a>. Transactional receipts &amp; security notices are unaffected.</div>`
+    : `${params.html}<div style="max-width:600px;margin:12px auto 0;padding:10px 16px;text-align:center;font-family:sans-serif;font-size:11px;color:#71717a;">Transactional email (account, security, or billing notice — exempt from marketing unsubscribe).</div>`;
+
   const resendKey = (process.env.RESEND_API_KEY || '').replace(/^["']|["']$/g, '').trim();
   const hasResendKey = Boolean(resendKey);
   const keyPrefix = hasResendKey ? resendKey.slice(0, 6) : 'MISSING';
@@ -165,14 +226,15 @@ export async function dispatchEmail(params: {
     has_resend_key: hasResendKey,
     key_prefix: keyPrefix,
     from_email: fromHeader,
-    to_email: params.to,
+    to_email: cleanTo,
     type: params.type,
+    category: isMarketing ? 'marketing' : 'transactional',
   });
 
   if (!hasResendKey) {
     const missingErr = 'RESEND_API_KEY missing in Vercel - Redeploy needed';
     appendEmailLog({
-      to: params.to,
+      to: cleanTo,
       from: EMAIL_FROM_ADDRESS,
       subject: params.subject,
       type: params.type,
@@ -187,11 +249,11 @@ export async function dispatchEmail(params: {
       success: false,
       provider: 'resend',
       status: 'failed',
-      to: params.to,
+      to: cleanTo,
       from: fromHeader,
       subject: params.subject,
-      text: params.text,
-      html: params.html,
+      text: finalText,
+      html: finalHtml,
       has_resend_key: false,
       key_prefix: 'MISSING',
       resend_status: 0,
@@ -204,6 +266,19 @@ export async function dispatchEmail(params: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
     let res: Response;
+    const resendPayload: Record<string, any> = {
+      from: fromHeader,
+      to: [cleanTo],
+      subject: params.subject,
+      html: finalHtml,
+      text: finalText,
+    };
+    if (isMarketing && unsubUrl) {
+      resendPayload.headers = {
+        'List-Unsubscribe': `<${unsubUrl}>, <mailto:loomorastudios@gmail.com?subject=Unsubscribe>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      };
+    }
     try {
       res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -212,13 +287,7 @@ export async function dispatchEmail(params: {
           Authorization: `Bearer ${resendKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          from: fromHeader,
-          to: [params.to],
-          subject: params.subject,
-          html: params.html,
-          text: params.text,
-        }),
+        body: JSON.stringify(resendPayload),
       });
     } finally {
       clearTimeout(timer);

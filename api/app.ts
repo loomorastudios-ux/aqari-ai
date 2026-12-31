@@ -133,6 +133,8 @@ import {
   markNotificationReadInDb,
   markAllNotificationsReadInDb,
   savePushSubscriptionInDb,
+  getPushSubscriptionsFromDb,
+  markMarketingUnsubscribedInDb,
   updateFeedbackMetaInDb,
   updateThreadMetaInDb,
   markClientThreadReadInDb,
@@ -1949,6 +1951,10 @@ interface ServerUserRecord {
   refund_status: 'none' | 'pending' | 'approved' | 'denied';
   refund_notes: string;
   refund_policy_accepted_at: string | null;
+  terms_accepted_at?: string | null;
+  age_confirmed_18_plus?: boolean;
+  marketing_unsubscribed?: boolean;
+  marketing_unsubscribed_at?: string | null;
   locked_launch_price: number | null;
   payment_provider: string;
   payment_intent_id: string | null;
@@ -2410,6 +2416,10 @@ function hydrateUserRecord(raw: any, email: string): ServerUserRecord {
     refund_status: raw?.refund_status || 'none',
     refund_notes: raw?.refund_notes || '',
     refund_policy_accepted_at: raw?.refund_policy_accepted_at || null,
+    terms_accepted_at: raw?.terms_accepted_at || null,
+    age_confirmed_18_plus: Boolean(raw?.age_confirmed_18_plus),
+    marketing_unsubscribed: Boolean(raw?.marketing_unsubscribed),
+    marketing_unsubscribed_at: raw?.marketing_unsubscribed_at || null,
     locked_launch_price: typeof raw?.locked_launch_price === 'number' ? raw.locked_launch_price : null,
     payment_provider: String(raw?.payment_provider || 'paddle'),
     payment_intent_id: raw?.payment_intent_id ? String(raw.payment_intent_id) : null,
@@ -9371,6 +9381,9 @@ export default async function handler(req: any, res: any) {
           payment_intent_id: dbUser.payment_intent_id || null,
           payment_customer_email: dbUser.payment_customer_email || null,
           name: dbUser.name,
+          terms_accepted_at: dbUser.terms_accepted_at || null,
+          age_confirmed_18_plus: Boolean(dbUser.age_confirmed_18_plus),
+          marketing_unsubscribed: Boolean(dbUser.marketing_unsubscribed),
           isAdmin: Boolean(
             (await getSessionFromRequest(req))?.isAdminSession === true ||
               (sessionEmail && isAdminEmail(dbUser.email))
@@ -20445,6 +20458,122 @@ Return JSON with:
         return res.status(200).json({ ok: true, success: true });
       }
 
+      case 'acceptterms':
+      case 'accept-terms': {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        if (!sessionEmail || !sessionEmail.includes('@')) {
+          return res.status(401).json({ ok: false, success: false, error: 'Authentication required' });
+        }
+        const ageOk = Boolean(parsedBody?.ageConfirmed18Plus ?? parsedBody?.age_confirmed_18_plus);
+        const termsOk = Boolean(parsedBody?.termsAccepted ?? parsedBody?.terms_accepted);
+        if (!ageOk || !termsOk) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'You must confirm you are 18+ and agree to Terms & Privacy.',
+          });
+        }
+        const acceptedIso = new Date().toISOString();
+        await updateServerUser(
+          sessionEmail,
+          {
+            terms_accepted_at: acceptedIso,
+            age_confirmed_18_plus: true,
+          },
+          { syncCredits: false }
+        );
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          terms_accepted_at: acceptedIso,
+          age_confirmed_18_plus: true,
+        });
+      }
+
+      case 'unsubscribe': {
+        let targetEmail: string | null = null;
+        const tokenParam = String(url.searchParams.get('token') || parsedBody?.token || '').trim();
+        if (tokenParam) {
+          try {
+            const mailerMod = await import('../lib/mailer.js');
+            targetEmail = mailerMod.verifyUnsubscribeToken(tokenParam);
+          } catch {
+            targetEmail = null;
+          }
+        }
+        if (!targetEmail) {
+          targetEmail = await getSessionEmailFromReq(req);
+        }
+        if (!targetEmail || !targetEmail.includes('@')) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            error: 'Invalid or expired unsubscribe token.',
+          });
+        }
+        const unsubAt = await markMarketingUnsubscribedInDb(targetEmail);
+        if (req.method === 'GET') {
+          res?.setHeader?.('Content-Type', 'text/html; charset=utf-8');
+          return res
+            .status(200)
+            .end(
+              `<!doctype html><html><body style="margin:0;background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px"><div style="max-width:440px;background:#0b0b0f;border:1px solid #D4AF37;border-radius:16px;padding:28px;text-align:center"><h2 style="color:#D4AF37;margin:0 0 12px">Unsubscribed</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6">Marketing emails have been stopped for your address. Transactional billing, activation, and security notices remain active.</p><a href="/" style="display:inline-block;margin-top:16px;padding:10px 20px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:10px">Return to Aqari</a></div></body></html>`
+            );
+        }
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          marketing_unsubscribed: true,
+          marketing_unsubscribed_at: unsubAt,
+          transactional_exempt: true,
+        });
+      }
+
+      case 'exportmydata':
+      case 'export-my-data': {
+        const sessionEmail = await getSessionEmailFromReq(req);
+        if (!sessionEmail || !sessionEmail.includes('@')) {
+          return res.status(401).json({ ok: false, success: false, error: 'Authentication required' });
+        }
+        const dbUser = await getUserFromDb(sessionEmail);
+        if (!dbUser) {
+          return res.status(404).json({ ok: false, success: false, error: 'Account not found' });
+        }
+        const resolvedUserId = dbUser.userId || getUserIdForEmail(dbUser.email);
+        const [analyses, thread, pushSubs] = await Promise.all([
+          getAnalyses(resolvedUserId).catch(() => []),
+          getAnalystThreadFromDb(dbUser.email).catch(() => null),
+          getPushSubscriptionsFromDb(dbUser.email).catch(() => []),
+        ]);
+        const exportPayload = {
+          exported_at: new Date().toISOString(),
+          account: {
+            email: dbUser.email,
+            name: dbUser.name,
+            client_id: dbUser.client_id || getClientIdForEmail(dbUser.email),
+            plan: dbUser.plan,
+            status: dbUser.status,
+            updated_at: dbUser.updated_at || null,
+            last_login_at: dbUser.last_login_at || null,
+            terms_accepted_at: dbUser.terms_accepted_at || null,
+            age_confirmed_18_plus: Boolean(dbUser.age_confirmed_18_plus),
+            marketing_unsubscribed: Boolean(dbUser.marketing_unsubscribed),
+          },
+          analyses: Array.isArray(analyses) ? analyses : [],
+          saved_analyses: Array.isArray(dbUser.saved_analyses) ? dbUser.saved_analyses : [],
+          messages: Array.isArray(thread?.messages) ? thread.messages : [],
+          push_devices_count: Array.isArray(pushSubs) ? pushSubs.length : 0,
+          payments: Array.isArray(dbUser.payments) ? dbUser.payments : [],
+          note: 'Payment ledger records are retained as legally required for tax and accounting compliance even if you delete your account.',
+        };
+        res?.setHeader?.('Content-Type', 'application/json; charset=utf-8');
+        res?.setHeader?.('Content-Disposition', `attachment; filename="aqari-my-data-${new Date().toISOString().slice(0, 10)}.json"`);
+        return res.status(200).json(exportPayload);
+      }
+
       default:
         return res.status(400).json({
           success: false,
@@ -20578,6 +20707,10 @@ Return JSON with:
             'notifySubscribe',
             'vapidPublicKey',
             'vapid-public-key',
+            'acceptTerms',
+            'unsubscribe',
+            'exportMyData',
+            'deleteMyAccount',
             'sendMessage',
             'getMessages',
             'getOverviewStats',

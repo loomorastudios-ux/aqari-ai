@@ -146,6 +146,10 @@ export interface ServerUserRecord {
   refund_status: 'none' | 'pending' | 'approved' | 'denied';
   refund_notes: string;
   refund_policy_accepted_at: string | null;
+  terms_accepted_at?: string | null;
+  age_confirmed_18_plus?: boolean;
+  marketing_unsubscribed?: boolean;
+  marketing_unsubscribed_at?: string | null;
   locked_launch_price: number | null;
   payment_customer_email: string | null;
   payment_provider?: string;
@@ -1017,6 +1021,10 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
     refund_status: raw?.refund_status || 'none',
     refund_notes: raw?.refund_notes || '',
     refund_policy_accepted_at: raw?.refund_policy_accepted_at || null,
+    terms_accepted_at: raw?.terms_accepted_at || null,
+    age_confirmed_18_plus: Boolean(raw?.age_confirmed_18_plus),
+    marketing_unsubscribed: Boolean(raw?.marketing_unsubscribed),
+    marketing_unsubscribed_at: raw?.marketing_unsubscribed_at || null,
     locked_launch_price:
       typeof raw?.locked_launch_price === 'number' ? raw.locked_launch_price : null,
     payment_customer_email: raw?.payment_customer_email
@@ -2403,6 +2411,9 @@ export async function deleteServerUserFromDb(rawEmail: string): Promise<boolean>
     tx.del(`aqari:reports:index:${email}`);
     tx.del(`aqari:apikeys:index:${email}`);
     tx.del(`aqari:pending_checkout:email:${email}`);
+    tx.del(`aqari:push_subs:v1:${email}`);
+    tx.del(`aqari:notifications:v1:${email}`);
+    tx.del(`aqari:notifications_unread:v1:${email}`);
     tx.srem(USERS_INDEX_KEY, email);
     tx.srem(ANALYST_THREADS_INDEX_KEY, email);
 
@@ -2450,6 +2461,38 @@ export async function deleteServerUserFromDb(rawEmail: string): Promise<boolean>
 
     return Boolean(existing);
   });
+}
+
+export async function markMarketingUnsubscribedInDb(rawEmail: string): Promise<string> {
+  const email = normalizeEmail(rawEmail);
+  const iso = new Date().toISOString();
+  if (!email) return iso;
+  await withRedis(async (redis) => {
+    await redis.set(`aqari:mkt_unsub:v1:${email}`, iso);
+    const existing = await getUser(email);
+    if (existing) {
+      await updateServerUserInDb(email, {
+        marketing_unsubscribed: true,
+        marketing_unsubscribed_at: iso,
+      });
+    }
+  });
+  return iso;
+}
+
+export async function isMarketingUnsubscribedInDb(rawEmail: string): Promise<boolean> {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return false;
+  try {
+    return await withRedis(async (redis) => {
+      const flag = await redis.get<string>(`aqari:mkt_unsub:v1:${email}`);
+      if (flag) return true;
+      const existing = await getUser(email);
+      return Boolean(existing?.marketing_unsubscribed);
+    });
+  } catch {
+    return false;
+  }
 }
 
 // =========================================================================

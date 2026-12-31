@@ -263,6 +263,9 @@ export interface User {
   lockError?: string | null;
   paymentProvider?: string;
   paymentIntentId?: string | null;
+  termsAcceptedAt?: string | null;
+  ageConfirmed18Plus?: boolean;
+  marketingUnsubscribed?: boolean;
   lastResults?: LastResultsData | null;
   portfolioAssets?: PortfolioAssetPostPurchase[];
   portfolio?: {
