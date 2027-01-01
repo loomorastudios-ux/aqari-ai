@@ -129,6 +129,7 @@ export interface ServerUserRecord {
   license_end: number | null;
   expiry_date?: string | null;
   analyses_used: number;
+  free_analyses_used?: number;
   saved_analyses: any[];
   custom_cities: CustomCityRecord[];
   timezone: string;
@@ -1005,6 +1006,16 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
         ? null
         : new Date(effectiveEnd).toISOString(),
     analyses_used: analysesUsed,
+    free_analyses_used: Math.min(
+      PLANS.free.analysesLimit,
+      Math.max(
+        0,
+        Number(
+          raw?.free_analyses_used ??
+            (plan === 'free' && extraCredits === 0 ? analysesUsed : 0)
+        )
+      )
+    ),
     analyses_left: effectiveLeft,
     analyses_total: analysesTotal,
     saved_analyses: savedList,
@@ -1451,7 +1462,74 @@ export async function getOrCreateUserInDb(
   const existing = await getUser(email);
 
   if (!existing) {
+    const retained = await getRetainedEntitlementFromDb(email).catch(() => null);
     const now = Date.now();
+    if (retained) {
+      const uid = getUserIdForEmail(email);
+      const restored = hydrateUserRecord(
+        {
+          userId: uid,
+          email,
+          name: hints?.name || email.split('@')[0],
+          plan: retained.plan,
+          billing_period: retained.billing_period,
+          license_start: retained.license_start,
+          license_end: retained.license_end,
+          expiry_date: retained.expiry_date,
+          contract_end_date: retained.contract_end_date,
+          analyses_used: retained.analyses_used,
+          free_analyses_used: retained.free_analyses_used,
+          analyses_total: retained.analyses_total,
+          analyses_left: retained.analyses_left,
+          extra_credits: retained.extra_credits,
+          successful_analyses: retained.successful_analyses,
+          custom_analyses_limit: retained.custom_analyses_limit,
+          custom_image_pdf_limit: retained.custom_image_pdf_limit,
+          custom_listings_limit: retained.custom_listings_limit,
+          custom_portfolio_limit: retained.custom_portfolio_limit,
+          custom_seats: retained.custom_seats,
+          custom_storage_gb: retained.custom_storage_gb,
+          sla_level: retained.sla_level,
+          white_label_enabled: retained.white_label_enabled,
+          custom_api_enabled: retained.custom_api_enabled,
+          custom_package_id: retained.custom_package_id,
+          custom_features: retained.custom_features,
+          image_pdf_used: retained.image_pdf_used,
+          ai_listings_used: retained.ai_listings_used,
+          pdfs_used: retained.pdfs_used,
+          max_saved: retained.max_saved,
+          cancel_status: retained.cancel_status,
+          expired_from_plan: retained.expired_from_plan,
+          birthYear: retained.birthYear ?? null,
+          ageConfirmedAt: retained.ageConfirmedAt ?? null,
+          age_confirmed_18_plus: retained.age_confirmed_18_plus ?? false,
+          terms_accepted_at: retained.terms_accepted_at ?? null,
+          underage_blocked: retained.underage_blocked ?? false,
+          timezone: hints?.timezone || 'Asia/Muscat',
+          last_login_at: now,
+        },
+        email
+      );
+      if (retained.homepage_sim_used) {
+        await claimAndSaveHomepageSimRunInDb({
+          email,
+          userId: uid,
+          usedAt: retained.homepage_sim_used_at || retained.deleted_at || new Date(now).toISOString(),
+          snapshot: { restoredAfterDeletion: true },
+        }).catch(() => {});
+      }
+      if (typeof retained.birthYear === 'number' && retained.ageConfirmedAt) {
+        await saveAgeConfirmationToDb({
+          email,
+          userId: uid,
+          birthYear: retained.birthYear,
+          ageConfirmedAt: retained.ageConfirmedAt,
+          underageBlocked: Boolean(retained.underage_blocked),
+        }).catch(() => {});
+      }
+      return saveUser(restored);
+    }
+
     const fresh = hydrateUserRecord(
       {
         userId: getUserIdForEmail(email),
@@ -1461,6 +1539,7 @@ export async function getOrCreateUserInDb(
         license_start: now,
         license_end: now + THIRTY_DAYS_MS,
         analyses_used: 0,
+        free_analyses_used: 0,
         analyses_total: PLANS.free.analysesLimit,
         analyses_left: PLANS.free.analysesLimit,
         extra_credits: 0,
@@ -2646,20 +2725,155 @@ export async function logErrorAudit(params: {
 }
 
 // =========================================================================
-// 10. ACCOUNT DELETION (GDPR / Privacy - Deletes Specific User Only)
+// 10. ACCOUNT DELETION (GDPR / Privacy - Retains Permanent Hashed Entitlement)
 // =========================================================================
+
+export interface DeletedEntitlementRecord {
+  emailHash: string;
+  plan: PlanKey;
+  billing_period: BillingPeriod;
+  license_start: number | null;
+  license_end: number | null;
+  expiry_date: string | null;
+  contract_end_date: string | null;
+  analyses_used: number;
+  free_analyses_used: number;
+  analyses_left: number;
+  analyses_total: number;
+  extra_credits: number;
+  successful_analyses: number;
+  custom_analyses_limit: number | null;
+  custom_image_pdf_limit: number | null;
+  custom_listings_limit: number | null;
+  custom_portfolio_limit: number | null;
+  custom_seats: number | null;
+  custom_storage_gb: number | null;
+  sla_level: string | null;
+  white_label_enabled: boolean;
+  custom_api_enabled: boolean;
+  custom_package_id: string | null;
+  custom_features: string[] | null;
+  image_pdf_used: number;
+  ai_listings_used: number;
+  pdfs_used: number;
+  max_saved: number;
+  cancel_status: string;
+  expired_from_plan: PlanKey | null;
+  homepage_sim_used: boolean;
+  homepage_sim_used_at: string | null;
+  birthYear: number | null;
+  ageConfirmedAt: string | null;
+  age_confirmed_18_plus: boolean;
+  terms_accepted_at: string | null;
+  underage_blocked: boolean;
+  deleted_at: string;
+}
+
+const DELETED_ENTITLEMENT_KEY = (hash: string) => `darzoniq:deleted_entitlement:${hash}`;
+
+export function hashEmailForRetention(rawEmail: string): string {
+  const email = normalizeEmail(rawEmail);
+  const pepper =
+    String(
+      process.env.RETENTION_HASH_SECRET ||
+        process.env.SESSION_SECRET ||
+        process.env.AUTH_SECRET ||
+        'darzoniq-entitlement-retention-v1'
+    ).trim() || 'darzoniq-entitlement-retention-v1';
+  return crypto.createHmac('sha256', pepper).update(email).digest('hex');
+}
+
+export async function getRetainedEntitlementFromDb(
+  rawEmail: string
+): Promise<DeletedEntitlementRecord | null> {
+  const email = normalizeEmail(rawEmail);
+  if (!email) return null;
+  const emailHash = hashEmailForRetention(email);
+  return withRedis(async (redis) => {
+    const raw = await redis.get<string>(DELETED_ENTITLEMENT_KEY(emailHash));
+    const parsed = safeParseJson<DeletedEntitlementRecord>(raw);
+    return parsed && parsed.emailHash === emailHash ? parsed : null;
+  });
+}
 
 export async function deleteServerUserFromDb(rawEmail: string): Promise<boolean> {
   const email = normalizeEmail(rawEmail);
   if (!email) return false;
   const userId = getUserIdForEmail(email);
+  const emailHash = hashEmailForRetention(email);
 
   return withRedis(async (redis) => {
-    const existing = await getUser(email);
+    const [existing, simRec, ageRec] = await Promise.all([
+      getUser(email),
+      getHomepageSimRunFromDb({ email, userId }).catch(() => null),
+      getAgeConfirmationFromDb({ email, userId }).catch(() => null),
+    ]);
     const sessionIds = await redis.smembers(userSessionsSetKey(userId));
     const analysisIds = await redis.lrange(analysesListKey(userId), 0, -1);
     const reportIds = await redis.smembers(`aqari:reports:index:${email}`);
     const apiKeys = await redis.smembers(`aqari:apikeys:index:${email}`);
+
+    // Retain non-resettable hashed entitlement record permanently (zero TTL) BEFORE purging PII & analyses
+    if (existing || simRec || ageRec) {
+      const priorRetained = await getRetainedEntitlementFromDb(email).catch(() => null);
+      const freeUsed = existing
+        ? Math.min(
+            PLANS.free.analysesLimit,
+            Math.max(
+              0,
+              Number(
+                existing.free_analyses_used ??
+                  (normalizePlanKey(existing.plan) === 'free' && Number(existing.extra_credits || 0) === 0
+                    ? existing.analyses_used
+                    : 0)
+              )
+            )
+          )
+        : priorRetained?.free_analyses_used ?? 0;
+
+      const retainedPayload: DeletedEntitlementRecord = {
+        emailHash,
+        plan: existing ? normalizePlanKey(existing.plan) : priorRetained?.plan ?? 'free',
+        billing_period: existing?.billing_period || priorRetained?.billing_period || 'monthly',
+        license_start: existing?.license_start ?? priorRetained?.license_start ?? null,
+        license_end: existing?.license_end ?? priorRetained?.license_end ?? null,
+        expiry_date: existing?.expiry_date ?? priorRetained?.expiry_date ?? null,
+        contract_end_date: existing?.contract_end_date ?? priorRetained?.contract_end_date ?? null,
+        analyses_used: existing?.analyses_used ?? priorRetained?.analyses_used ?? 0,
+        free_analyses_used: freeUsed,
+        analyses_left: Math.max(0, Number(existing?.analyses_left ?? priorRetained?.analyses_left ?? PLANS.free.analysesLimit)),
+        analyses_total: Math.max(0, Number(existing?.analyses_total ?? priorRetained?.analyses_total ?? PLANS.free.analysesLimit)),
+        extra_credits: Math.max(0, Number(existing?.extra_credits ?? priorRetained?.extra_credits ?? 0)),
+        successful_analyses: Math.max(0, Number(existing?.successful_analyses ?? priorRetained?.successful_analyses ?? 0)),
+        custom_analyses_limit: existing?.custom_analyses_limit ?? priorRetained?.custom_analyses_limit ?? null,
+        custom_image_pdf_limit: existing?.custom_image_pdf_limit ?? priorRetained?.custom_image_pdf_limit ?? null,
+        custom_listings_limit: existing?.custom_listings_limit ?? priorRetained?.custom_listings_limit ?? null,
+        custom_portfolio_limit: existing?.custom_portfolio_limit ?? priorRetained?.custom_portfolio_limit ?? null,
+        custom_seats: existing?.custom_seats ?? priorRetained?.custom_seats ?? null,
+        custom_storage_gb: existing?.custom_storage_gb ?? priorRetained?.custom_storage_gb ?? null,
+        sla_level: existing?.sla_level ?? priorRetained?.sla_level ?? null,
+        white_label_enabled: Boolean(existing?.white_label_enabled ?? priorRetained?.white_label_enabled),
+        custom_api_enabled: Boolean(existing?.custom_api_enabled ?? priorRetained?.custom_api_enabled),
+        custom_package_id: existing?.custom_package_id ?? priorRetained?.custom_package_id ?? null,
+        custom_features: existing?.custom_features ?? priorRetained?.custom_features ?? null,
+        image_pdf_used: Math.max(0, Number(existing?.image_pdf_used ?? priorRetained?.image_pdf_used ?? 0)),
+        ai_listings_used: Math.max(0, Number(existing?.ai_listings_used ?? priorRetained?.ai_listings_used ?? 0)),
+        pdfs_used: Math.max(0, Number(existing?.pdfs_used ?? priorRetained?.pdfs_used ?? 0)),
+        max_saved: Math.max(0, Number(existing?.max_saved ?? priorRetained?.max_saved ?? PLANS.free.savedLimit)),
+        cancel_status: String(existing?.cancel_status ?? priorRetained?.cancel_status ?? 'none'),
+        expired_from_plan: existing?.expired_from_plan ?? priorRetained?.expired_from_plan ?? null,
+        homepage_sim_used: Boolean(simRec || priorRetained?.homepage_sim_used),
+        homepage_sim_used_at: simRec?.usedAt || priorRetained?.homepage_sim_used_at || null,
+        birthYear: existing?.birthYear ?? ageRec?.birthYear ?? priorRetained?.birthYear ?? null,
+        ageConfirmedAt: existing?.ageConfirmedAt ?? ageRec?.ageConfirmedAt ?? priorRetained?.ageConfirmedAt ?? null,
+        age_confirmed_18_plus: Boolean(existing?.age_confirmed_18_plus ?? (ageRec ? !ageRec.underageBlocked : priorRetained?.age_confirmed_18_plus)),
+        terms_accepted_at: existing?.terms_accepted_at ?? priorRetained?.terms_accepted_at ?? null,
+        underage_blocked: Boolean(existing?.underage_blocked ?? ageRec?.underageBlocked ?? priorRetained?.underage_blocked),
+        deleted_at: new Date().toISOString(),
+      };
+      // Zero TTL (permanent retention by one-way email HMAC hash)
+      await redis.set(DELETED_ENTITLEMENT_KEY(emailHash), JSON.stringify(retainedPayload));
+    }
 
     const tx = redis.multi();
     tx.del(userKey(email));
@@ -2676,6 +2890,11 @@ export async function deleteServerUserFromDb(rawEmail: string): Promise<boolean>
     tx.del(`aqari:push_subs:v1:${email}`);
     tx.del(`aqari:notifications:v1:${email}`);
     tx.del(`aqari:notifications_unread:v1:${email}`);
+    tx.del(`aqari:feature_usage:${email}`);
+    tx.del(`aqari:age:email:${email}`);
+    tx.del(`aqari:age:uid:${userId}`);
+    tx.del(homepageSimEmailKey(email));
+    tx.del(homepageSimUidKey(userId));
     tx.srem(USERS_INDEX_KEY, email);
     tx.srem(ANALYST_THREADS_INDEX_KEY, email);
 
@@ -5596,5 +5815,118 @@ export async function incrementUserFeatureUsageInDb(
   });
   return current;
 }
+
+// =========================================================================
+// 14. SERVER-SIDE ISSUE REPORTS PERSISTENCE (darzoniq:issue_reports:v1)
+// =========================================================================
+
+export interface IssueReportRecord {
+  id: string;
+  email: string;
+  name: string;
+  plan: string;
+  description: string;
+  status: 'open' | 'resolved';
+  reportedAt: string;
+  reportedAtMs: number;
+  resolvedAt: string | null;
+  resolvedAtMs: number | null;
+  resolvedBy: string | null;
+  successfulAnalyses: number;
+}
+
+const ISSUE_REPORTS_LIST_KEY = 'darzoniq:issue_reports:v1';
+
+export async function saveIssueReportToDb(params: {
+  email: string;
+  name?: string;
+  plan?: string;
+  description: string;
+  timestampMs?: number;
+  successfulAnalyses?: number;
+}): Promise<IssueReportRecord> {
+  const email = normalizeEmail(params.email);
+  const ts = typeof params.timestampMs === 'number' && Number.isFinite(params.timestampMs) ? params.timestampMs : Date.now();
+  const record: IssueReportRecord = {
+    id: `iss_${ts}_${Math.random().toString(36).slice(2, 7)}`,
+    email,
+    name: String(params.name || email.split('@')[0] || 'Client').trim(),
+    plan: String(params.plan || 'Free').trim(),
+    description: String(params.description || '').trim().slice(0, 2000),
+    status: 'open',
+    reportedAt: new Date(ts).toISOString(),
+    reportedAtMs: ts,
+    resolvedAt: null,
+    resolvedAtMs: null,
+    resolvedBy: null,
+    successfulAnalyses: Math.max(0, Number(params.successfulAnalyses || 0)),
+  };
+  await withRedis(async (redis) => {
+    await redis.lpush(ISSUE_REPORTS_LIST_KEY, JSON.stringify(record));
+    await redis.ltrim(ISSUE_REPORTS_LIST_KEY, 0, 499);
+  });
+  return record;
+}
+
+export async function getIssueReportsFromDb(limit = 200): Promise<IssueReportRecord[]> {
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(ISSUE_REPORTS_LIST_KEY, 0, Math.max(0, limit - 1));
+    if (!Array.isArray(rawItems)) return [];
+    const out: IssueReportRecord[] = [];
+    for (const item of rawItems) {
+      const parsed = safeParseJson<IssueReportRecord>(item);
+      if (parsed && parsed.email && parsed.description) {
+        out.push(parsed);
+      }
+    }
+    return out;
+  });
+}
+
+export async function markIssueReportResolvedInDb(params: {
+  email: string;
+  id?: string;
+  resolvedBy?: string;
+}): Promise<number> {
+  const email = normalizeEmail(params.email);
+  const targetId = String(params.id || '').trim();
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  return withRedis(async (redis) => {
+    const rawItems = await redis.lrange(ISSUE_REPORTS_LIST_KEY, 0, 499);
+    if (!Array.isArray(rawItems) || rawItems.length === 0) return 0;
+    let updatedCount = 0;
+    const nextList: string[] = [];
+    for (const item of rawItems) {
+      const parsed = safeParseJson<IssueReportRecord>(item);
+      if (!parsed) continue;
+      const matches = targetId ? parsed.id === targetId : normalizeEmail(parsed.email) === email && parsed.status !== 'resolved';
+      if (matches) {
+        updatedCount += 1;
+        nextList.push(
+          JSON.stringify({
+            ...parsed,
+            status: 'resolved',
+            resolvedAt: nowIso,
+            resolvedAtMs: now,
+            resolvedBy: params.resolvedBy || null,
+          })
+        );
+      } else {
+        nextList.push(typeof item === 'string' ? item : JSON.stringify(item));
+      }
+    }
+    if (updatedCount > 0) {
+      const tx = redis.multi();
+      tx.del(ISSUE_REPORTS_LIST_KEY);
+      for (let i = nextList.length - 1; i >= 0; i--) {
+        tx.lpush(ISSUE_REPORTS_LIST_KEY, nextList[i]);
+      }
+      await tx.exec();
+    }
+    return updatedCount;
+  });
+}
+
 
 

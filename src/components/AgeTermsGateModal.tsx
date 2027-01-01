@@ -5,6 +5,7 @@ import { toEnglishDigits } from '../utils/formatters';
 interface AgeTermsGateModalProps {
   userEmail: string;
   lang?: 'en' | 'ar';
+  initialUnderageBlocked?: boolean;
   onAccepted: (payload: { acceptedAt: string; birthYear: number; ageConfirmedAt: string }) => void;
   onOpenLegal: (slug: 'terms' | 'privacy') => void;
   onSignOut: () => void;
@@ -20,6 +21,7 @@ function formatDobEnglish(raw: string): string {
 export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
   userEmail,
   lang = 'en',
+  initialUnderageBlocked = false,
   onAccepted,
   onOpenLegal,
   onSignOut,
@@ -29,7 +31,7 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
   const [checked, setChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [underageBlocked, setUnderageBlocked] = useState(false);
+  const [underageBlocked, setUnderageBlocked] = useState(Boolean(initialUnderageBlocked));
 
   const dobNormalized = toEnglishDigits(dob).trim();
   const dobIsValidFormat = /^\d{4}-\d{2}-\d{2}$/.test(dobNormalized);

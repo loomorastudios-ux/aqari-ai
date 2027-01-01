@@ -35,6 +35,8 @@ import {
   getAppSettingsFromDb,
   saveAppSettingsToDb,
   createNotificationInDb,
+  getIssueReportsFromDb,
+  markIssueReportResolvedInDb,
 } from '../lib/serverStore.js';
 import { exportAllData } from '../lib/backup.js';
 import { calculateUnderwriting, computePortfolioAggregation } from '../lib/underwriting.js';
@@ -49,6 +51,7 @@ import {
   parseStrictBillingPeriod,
   getMissingServerEnvDiagnostics,
 } from '../lib/paddle.js';
+import { buildPdfDocument } from '../lib/pdfGenerator.js';
 
 async function sendWebPushToUser(params: {
   email: string;
@@ -700,146 +703,8 @@ async function updateLaunchDiscountSettings(params: {
 }
 
 // =========================================================================
-// 3. INLINED PDF GENERATOR & DAY-29 TEST EMAILER
+// 3. DAY-29 TEST EMAILER (PDF builder shared from ../lib/pdfGenerator.js)
 // =========================================================================
-
-function escapePdfText(input: string): string {
-  return (input || '')
-    .replace(/[^\x20-\x7E]/g, '?')
-    .replace(/\\/g, '\\\\')
-    .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)');
-}
-
-function wrapLine(text: string, maxChars = 88): string[] {
-  const clean = (text || '').trim();
-  if (!clean) return [''];
-  if (clean.length <= maxChars) return [clean];
-  const words = clean.split(/\s+/);
-  const lines: string[] = [];
-  let current = '';
-  for (const w of words) {
-    if (!current) current = w;
-    else if (current.length + 1 + w.length <= maxChars) current += ' ' + w;
-    else {
-      lines.push(current);
-      current = w;
-    }
-  }
-  if (current) lines.push(current);
-  return lines;
-}
-
-function buildPdfDocument(opts: {
-  title: string;
-  subtitle?: string;
-  lines: string[];
-  watermark: string;
-  footer: string;
-}): Uint8Array {
-  const wrappedLines: string[] = [];
-  for (const rawLine of opts.lines) {
-    for (const seg of String(rawLine).split('\n')) {
-      wrappedLines.push(...wrapLine(seg, 86));
-    }
-  }
-
-  const linesPerPage = 44;
-  const pages: string[][] = [];
-  for (let i = 0; i < wrappedLines.length; i += linesPerPage) {
-    pages.push(wrappedLines.slice(i, i + linesPerPage));
-  }
-  if (pages.length === 0) pages.push(['']);
-
-  const objects: string[] = [];
-  const pageObjNums: number[] = [];
-  let nextObjNum = 5;
-
-  const pageStreams: string[] = pages.map((pageLines, pageIdx) => {
-    const ops: string[] = [];
-    ops.push('0.08 0.08 0.11 rg');
-    ops.push('36 728 540 50 re f');
-    ops.push('0.83 0.69 0.22 rg');
-    ops.push('36 726 540 2 re f');
-    ops.push('BT');
-    ops.push('/F2 13 Tf');
-    ops.push('0.83 0.69 0.22 rg');
-    ops.push(`48 756 Td (${escapePdfText(opts.title)}) Tj`);
-    ops.push('ET');
-    if (opts.subtitle) {
-      ops.push('BT');
-      ops.push('/F1 9 Tf');
-      ops.push('0.85 0.85 0.88 rg');
-      ops.push(`48 740 Td (${escapePdfText(opts.subtitle)}) Tj`);
-      ops.push('ET');
-    }
-    ops.push('BT');
-    ops.push('/F1 8 Tf');
-    ops.push('0.55 0.45 0.15 rg');
-    ops.push(`36 710 Td (${escapePdfText(opts.watermark)}) Tj`);
-    ops.push('ET');
-
-    let y = 688;
-    for (const line of pageLines) {
-      const isHeading =
-        line.startsWith('===') ||
-        line.endsWith(':') ||
-        line.startsWith('SECTION') ||
-        line.startsWith('REFUND POLICY');
-      ops.push('BT');
-      ops.push(isHeading ? '/F2 10 Tf' : '/F1 9.5 Tf');
-      ops.push(isHeading ? '0.08 0.08 0.12 rg' : '0.18 0.18 0.22 rg');
-      ops.push(`40 ${y} Td (${escapePdfText(line)}) Tj`);
-      ops.push('ET');
-      y -= 14;
-    }
-
-    ops.push('0.82 0.82 0.85 RG');
-    ops.push('36 44 m 576 44 l S');
-    ops.push('BT');
-    ops.push('/F1 8 Tf');
-    ops.push('0.35 0.35 0.40 rg');
-    ops.push(`36 30 Td (${escapePdfText(`${opts.footer} | Page ${pageIdx + 1} of ${pages.length}`)}) Tj`);
-    ops.push('ET');
-
-    return ops.join('\n');
-  });
-
-  for (let i = 0; i < pageStreams.length; i++) {
-    const pageNum = nextObjNum++;
-    const contentNum = nextObjNum++;
-    pageObjNums.push(pageNum);
-    objects[pageNum] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>`;
-    const stream = pageStreams[i];
-    objects[contentNum] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
-  }
-
-  objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
-  objects[2] = `<< /Type /Pages /Kids [${pageObjNums.map((n) => `${n} 0 R`).join(' ')}] /Count ${pageObjNums.length} >>`;
-  objects[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
-  objects[4] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>';
-
-  let pdf = '%PDF-1.4\n';
-  const offsets: number[] = [0];
-  for (let i = 1; i < nextObjNum; i++) {
-    offsets[i] = pdf.length;
-    pdf += `${i} 0 obj\n${objects[i]}\nendobj\n`;
-  }
-
-  const xrefStart = pdf.length;
-  pdf += `xref\n0 ${nextObjNum}\n`;
-  pdf += '0000000000 65535 f \n';
-  for (let i = 1; i < nextObjNum; i++) {
-    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-  }
-  pdf += `trailer\n<< /Size ${nextObjNum} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
-
-  const bytes = new Uint8Array(pdf.length);
-  for (let i = 0; i < pdf.length; i++) {
-    bytes[i] = pdf.charCodeAt(i) & 0xff;
-  }
-  return bytes;
-}
 
 function buildDay29RenewalEmail(params: {
   name: string;
@@ -2337,31 +2202,78 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      case 'issues': {
+      case 'issues':
+      case 'issue-reports':
+      case 'issueReports': {
         if (req.method !== 'GET') {
           return res.status(405).json({ error: 'Method not allowed' });
         }
-        const allUsers = await getAllServerUsersFromDb();
-        const issues = allUsers
-          .filter((u: any) => Boolean(u.has_reported_issue) || (u.issue_status && u.issue_status !== 'none'))
-          .map((u: any) => ({
-            email: u.email,
+        const [allUsers, storedReports, cancellationLogs] = await Promise.all([
+          getAllServerUsersFromDb(),
+          getIssueReportsFromDb(200).catch(() => []),
+          getCancellationLogsFromDb(100),
+        ]);
+        const userByEmail = new Map<string, any>();
+        for (const u of allUsers) userByEmail.set(normalizeEmail(u.email), u);
+
+        const seen = new Set<string>();
+        const mergedIssues: any[] = [];
+
+        for (const rep of storedReports) {
+          const em = normalizeEmail(rep.email);
+          seen.add(`${em}:${rep.reportedAtMs}`);
+          const matchedUser = userByEmail.get(em);
+          mergedIssues.push({
+            id: rep.id,
+            email: em,
+            name: rep.name || matchedUser?.name || em.split('@')[0],
+            plan: rep.plan || PLANS[normalizePlanKey(matchedUser?.plan)].displayName,
+            successful_analyses: rep.successfulAnalyses ?? Number(matchedUser?.successful_analyses || 0),
+            description: rep.description,
+            issue_description: rep.description,
+            status: rep.status,
+            issue_status: rep.status,
+            timestamp: rep.reportedAt,
+            reportedAt: rep.reportedAt,
+            issue_reported_at: rep.reportedAtMs,
+            resolvedAt: rep.resolvedAt,
+            issue_resolved_at: rep.resolvedAtMs,
+            cancel_status: matchedUser?.cancel_status || 'none',
+            refundEvaluation: matchedUser ? evaluateRefundEligibility(matchedUser) : null,
+          });
+        }
+
+        for (const u of allUsers) {
+          if (!u.has_reported_issue && (!u.issue_status || u.issue_status === 'none')) continue;
+          const em = normalizeEmail(u.email);
+          const tsMs = Number(u.issue_reported_at || 0);
+          if (seen.has(`${em}:${tsMs}`)) continue;
+          mergedIssues.push({
+            id: `legacy_iss_${em}_${tsMs}`,
+            email: em,
             name: u.name,
             plan: PLANS[normalizePlanKey(u.plan)].displayName,
             successful_analyses: Number(u.successful_analyses || 0),
+            description: u.issue_description || '',
             issue_description: u.issue_description || '',
+            status: u.issue_status || (u.issue_resolved_at ? 'resolved' : 'open'),
             issue_status: u.issue_status || (u.issue_resolved_at ? 'resolved' : 'open'),
-            issue_reported_at: u.issue_reported_at || null,
+            timestamp: tsMs ? new Date(tsMs).toISOString() : null,
+            reportedAt: tsMs ? new Date(tsMs).toISOString() : null,
+            issue_reported_at: tsMs || null,
+            resolvedAt: u.issue_resolved_at ? new Date(u.issue_resolved_at).toISOString() : null,
             issue_resolved_at: u.issue_resolved_at || null,
             cancel_status: u.cancel_status || 'none',
             refundEvaluation: evaluateRefundEligibility(u),
-          }))
-          .sort((a: any, b: any) => Number(b.issue_reported_at || 0) - Number(a.issue_reported_at || 0));
+          });
+        }
 
-        const cancellationLogs = await getCancellationLogsFromDb(100);
+        mergedIssues.sort((a: any, b: any) => Number(b.issue_reported_at || 0) - Number(a.issue_reported_at || 0));
+
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           success: true,
-          issues,
+          issues: mergedIssues,
           cancellationLogs,
         });
       }
@@ -2389,6 +2301,11 @@ export default async function handler(req: any, res: any) {
           issue_status: 'resolved',
           timeline: [timelineEntry, ...(targetUser.timeline || [])].slice(0, 200),
         });
+        await markIssueReportResolvedInDb({
+          email: targetEmail,
+          id: req.body?.issueId ? String(req.body.issueId) : undefined,
+          resolvedBy: sessionEmail,
+        }).catch(() => 0);
         await logAdminAction({
           adminEmail: sessionEmail,
           targetEmail,

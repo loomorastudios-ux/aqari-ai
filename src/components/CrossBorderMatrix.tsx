@@ -117,9 +117,11 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
 
   const visibleEntries = trimmedTableQuery
     ? filteredMatrixEntries.filter(({ idx }) => hasUnlimitedSearch || idx < planVisibleLimit)
-    : hasUnlimitedSearch && showAllCities
-    ? filteredMatrixEntries
-    : filteredMatrixEntries.slice(0, planVisibleLimit);
+    : showAllCities
+    ? hasUnlimitedSearch
+      ? filteredMatrixEntries
+      : filteredMatrixEntries.slice(0, planVisibleLimit)
+    : filteredMatrixEntries.slice(0, Math.min(planVisibleLimit, CORE_CITY_LIMIT));
 
   const lockedEntries = trimmedTableQuery
     ? hasUnlimitedSearch
@@ -127,10 +129,11 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
       : filteredMatrixEntries.filter(({ idx }) => idx >= planVisibleLimit).slice(0, 12)
     : hasUnlimitedSearch
     ? []
+    : showAllCities
+    ? filteredMatrixEntries.slice(planVisibleLimit)
     : filteredMatrixEntries.slice(planVisibleLimit, CORE_CITY_LIMIT);
 
-  const canToggleExpand =
-    hasUnlimitedSearch && !trimmedTableQuery && matrixData.length > CORE_CITY_LIMIT;
+  const canToggleExpand = !trimmedTableQuery && matrixData.length > CORE_CITY_LIMIT;
 
   const baseCityCount = BENCHMARKS.length;
   const extraCachedCount = Math.max(0, matrixData.length - baseCityCount);
@@ -961,19 +964,15 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             >
               {showAllCities ? (
                 <>
-                  <span>{isAr ? 'عرض الـ 10 مدن الأساسية' : 'Show core 10 cities'}</span>
+                  <span>{isAr ? 'طي القائمة (الـ 10 مدن الأولى)' : 'Collapse to 10 cities'}</span>
                   <ChevronUp className="w-4 h-4" />
                 </>
               ) : (
                 <>
                   <span>
                     {isAr
-                      ? extraCachedCount > 0
-                        ? `عرض كل المدن ▼ ${baseCityCount} (+${extraCachedCount} بحث)`
-                        : `عرض كل المدن ▼ ${baseCityCount}`
-                      : extraCachedCount > 0
-                      ? `Show all cities ▼ ${baseCityCount} (+${extraCachedCount} searched)`
-                      : `Show all cities ▼ ${baseCityCount}`}
+                      ? `عرض باقي المدن (${matrixData.length})`
+                      : `Expand all cities (${matrixData.length})`}
                   </span>
                   <ChevronDown className="w-4 h-4" />
                 </>

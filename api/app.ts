@@ -167,6 +167,8 @@ import {
   saveAgeConfirmationToDb,
   getHomepageSimRunFromDb,
   claimAndSaveHomepageSimRunInDb,
+  saveIssueReportToDb,
+  getIssueReportsFromDb,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -2430,7 +2432,7 @@ function hydrateUserRecord(raw: any, email: string): ServerUserRecord {
     terms_accepted_at: raw?.terms_accepted_at || null,
     age_confirmed_18_plus: Boolean(raw?.age_confirmed_18_plus),
     birthYear: typeof raw?.birthYear === 'number' && Number.isFinite(raw.birthYear) ? Math.floor(raw.birthYear) : null,
-    ageConfirmedAt: raw?.ageConfirmedAt || raw?.terms_accepted_at || null,
+    ageConfirmedAt: raw?.ageConfirmedAt || null,
     underage_blocked: Boolean(raw?.underage_blocked),
     marketing_unsubscribed: Boolean(raw?.marketing_unsubscribed),
     marketing_unsubscribed_at: raw?.marketing_unsubscribed_at || null,
@@ -3678,6 +3680,21 @@ async function recordUserAnalysis(
       // Non-fatal owner index write
     }
   }
+
+  const prevFreeUsed = Math.min(
+    PLAN_DEFINITIONS.free.analysesLimit,
+    Math.max(
+      0,
+      Number(
+        (user as any).free_analyses_used ??
+          (quotas.planKey === 'free' && currentExtraCredits === 0 ? currentUsed : 0)
+      )
+    )
+  );
+  const nextFreeUsed =
+    quotas.planKey === 'free' && fromPlan > 0
+      ? Math.min(PLAN_DEFINITIONS.free.analysesLimit, prevFreeUsed + fromPlan)
+      : prevFreeUsed;
 
   return updateServerUser(
     user.email,
@@ -5991,6 +6008,7 @@ export default async function handler(req: any, res: any) {
             'adminEnterpriseReply',
             'adminGetEnterpriseRequests',
             'adminGetInbox',
+            'adminGetIssueReports',
             'adminGetUsers',
             'adminGetStats',
             'adminDemoAnalyze',
@@ -6707,6 +6725,83 @@ export default async function handler(req: any, res: any) {
             ageConfirmedAt: (u as any).ageConfirmedAt || null,
             underage_blocked: Boolean((u as any).underage_blocked),
           },
+        });
+      }
+
+      case 'admingetissuereports':
+      case 'admin-get-issue-reports':
+      case 'admin-issues': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+          });
+        }
+        const [storedIssues, allUsers] = await Promise.all([
+          getIssueReportsFromDb(200).catch(() => []),
+          getAllServerUsersFromDb().catch(() => []),
+        ]);
+        const userMap = new Map<string, any>();
+        for (const u of allUsers) userMap.set(normalizeEmail(u.email), u);
+
+        const seenKeys = new Set<string>();
+        const merged: any[] = [];
+        for (const rec of storedIssues) {
+          const em = normalizeEmail(rec.email);
+          const dedupeKey = `${em}:${rec.reportedAtMs}`;
+          seenKeys.add(dedupeKey);
+          const matchedUser = userMap.get(em);
+          merged.push({
+            id: rec.id,
+            email: em,
+            name: rec.name || matchedUser?.name || em.split('@')[0],
+            plan: rec.plan || PLAN_DEFINITIONS[normalizePlanKey(matchedUser?.plan)].displayName,
+            description: rec.description,
+            issue_description: rec.description,
+            status: rec.status,
+            issue_status: rec.status,
+            timestamp: rec.reportedAt,
+            reportedAt: rec.reportedAt,
+            issue_reported_at: rec.reportedAtMs,
+            resolvedAt: rec.resolvedAt,
+            issue_resolved_at: rec.resolvedAtMs,
+            cancel_status: matchedUser?.cancel_status || 'none',
+            successful_analyses: rec.successfulAnalyses ?? Number(matchedUser?.successful_analyses || 0),
+          });
+        }
+        for (const u of allUsers) {
+          if (!(u as any).has_reported_issue && (!u.issue_status || u.issue_status === 'none')) continue;
+          const em = normalizeEmail(u.email);
+          const tsMs = Number(u.issue_reported_at || u.updated_at || 0);
+          const dedupeKey = `${em}:${tsMs}`;
+          if (seenKeys.has(dedupeKey)) continue;
+          merged.push({
+            id: `legacy_iss_${em}_${tsMs}`,
+            email: em,
+            name: u.name || em.split('@')[0],
+            plan: PLAN_DEFINITIONS[normalizePlanKey(u.plan)].displayName,
+            description: u.issue_description || '',
+            issue_description: u.issue_description || '',
+            status: u.issue_status || (u.issue_resolved_at ? 'resolved' : 'open'),
+            issue_status: u.issue_status || (u.issue_resolved_at ? 'resolved' : 'open'),
+            timestamp: tsMs ? new Date(tsMs).toISOString() : null,
+            reportedAt: tsMs ? new Date(tsMs).toISOString() : null,
+            issue_reported_at: tsMs || null,
+            resolvedAt: u.issue_resolved_at ? new Date(u.issue_resolved_at).toISOString() : null,
+            issue_resolved_at: u.issue_resolved_at || null,
+            cancel_status: u.cancel_status || 'none',
+            successful_analyses: Number(u.successful_analyses || 0),
+          });
+        }
+        merged.sort((a, b) => Number(b.issue_reported_at || 0) - Number(a.issue_reported_at || 0));
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          issues: merged,
+          total: merged.length,
         });
       }
 
@@ -9504,6 +9599,7 @@ export default async function handler(req: any, res: any) {
           age_confirmed_18_plus: Boolean(dbUser.age_confirmed_18_plus),
           birthYear: typeof dbUser.birthYear === 'number' ? dbUser.birthYear : null,
           ageConfirmedAt: dbUser.ageConfirmedAt || null,
+          ageRequired: !(typeof dbUser.birthYear === 'number' && Boolean(dbUser.ageConfirmedAt) && !dbUser.underage_blocked),
           underage_blocked: Boolean(dbUser.underage_blocked),
           marketing_unsubscribed: Boolean(dbUser.marketing_unsubscribed),
           ...(await (async () => {
@@ -10299,11 +10395,14 @@ export default async function handler(req: any, res: any) {
               updatedEntUser = existingEntUser || (await getOrCreateServerUser(loginEmail));
             } else {
               const targetRec = existingEntUser || (await getOrCreateServerUser(loginEmail));
-              const prevActiveLeft =
-                targetRec.plan !== 'free' && targetRec.license_end && targetRec.license_end > Date.now()
-                  ? Math.max(0, Number(targetRec.analyses_left || 0))
-                  : Math.max(0, Number(targetRec.extra_credits || 0));
-              const nextBalance = prevActiveLeft + entPieces;
+              const preservedExtra = Math.max(0, Number(targetRec.extra_credits || 0));
+              const lockBeforeEnt = evaluateLockState(targetRec, Date.now());
+              const prevActivePlanLeft =
+                targetRec.plan !== 'free' && !lockBeforeEnt.packageExpired
+                  ? lockBeforeEnt.planAnalysesLeft
+                  : 0;
+              const nextPlanLimit = prevActivePlanLeft + entPieces;
+              const nextTotalBalance = nextPlanLimit + preservedExtra;
               const featuresLower = entFeatures.map((f) => f.toLowerCase());
               const hasFeatureList = featuresLower.length > 0;
               const enableWhiteLabel = hasFeatureList
@@ -10320,14 +10419,15 @@ export default async function handler(req: any, res: any) {
                 adminEmail: 'paddle-verify',
                 licenseStart: paymentDateMs,
                 licenseEnd: entExpiryMs,
-                analysesTotal: nextBalance,
+                analysesTotal: nextTotalBalance,
                 analysesUsed: 0,
-                analysesLeft: nextBalance,
+                analysesLeft: nextTotalBalance,
                 patch: {
                   billing_period: entDays >= 300 ? 'yearly' : 'monthly',
+                  extra_credits: preservedExtra,
                   custom_package_id: entPackageId,
                   custom_features: entFeatures.length ? entFeatures : null,
-                  custom_analyses_limit: nextBalance,
+                  custom_analyses_limit: nextPlanLimit,
                   contract_end_date: new Date(entExpiryMs).toISOString(),
                   white_label_enabled: enableWhiteLabel,
                   custom_api_enabled: enableApi,
@@ -10361,7 +10461,7 @@ export default async function handler(req: any, res: any) {
                 actor: 'paddle-verify',
                 note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via payment ${txnData.id}`,
                 plan: entPlan,
-                pieces: nextBalance,
+                pieces: nextTotalBalance,
                 days: entDays,
                 durationDays: entDays,
                 expiry: new Date(entExpiryMs).toISOString(),
@@ -16058,6 +16158,9 @@ export default async function handler(req: any, res: any) {
             userId: user.userId || getUserIdForEmail(user.email),
             email: user.email,
             isAdmin: Boolean(currentSession?.isAdminSession === true || isAdminEmail(user.email)),
+            birthYear: typeof user.birthYear === 'number' ? user.birthYear : null,
+            ageConfirmedAt: user.ageConfirmedAt || null,
+            ageRequired: !(typeof user.birthYear === 'number' && Boolean(user.ageConfirmedAt) && !user.underage_blocked),
             last_results: user.last_results || {},
             user: sanitizeUserForClient(user),
             license,
@@ -16214,6 +16317,9 @@ export default async function handler(req: any, res: any) {
             userId: user.userId || getUserIdForEmail(user.email),
             email: user.email,
             isAdmin: Boolean(isAdminSession || isAdminEmail(user.email)),
+            birthYear: typeof user.birthYear === 'number' ? user.birthYear : null,
+            ageConfirmedAt: user.ageConfirmedAt || null,
+            ageRequired: !(typeof user.birthYear === 'number' && Boolean(user.ageConfirmedAt) && !user.underage_blocked),
             plan: license.displayName,
             planKey: license.planKey,
             analyses_left: license.analysesLeft,
@@ -16784,15 +16890,26 @@ export default async function handler(req: any, res: any) {
               );
             } else {
               const cancelFlag = newStatus === 'canceled' ? 'cancelled' : newStatus;
+              const freeUsed = Math.min(
+                PLAN_DEFINITIONS.free.analysesLimit,
+                Math.max(0, Number((dbUser as any).free_analyses_used ?? 0))
+              );
+              const freeRemaining = Math.max(0, PLAN_DEFINITIONS.free.analysesLimit - freeUsed);
+              const preservedExtra = Math.max(0, Number(dbUser.extra_credits || 0));
               await updateUserPartial(
                 revokeEmail,
                 {
                   plan: 'free',
-                  analyses_used: 0,
-                  analyses_total: 0,
-                  analyses_left: Math.max(0, dbUser.extra_credits || 0),
+                  free_analyses_used: freeUsed,
+                  analyses_used: freeUsed,
+                  analyses_total: PLAN_DEFINITIONS.free.analysesLimit + preservedExtra,
+                  analyses_left: freeRemaining + preservedExtra,
                   license_start: null,
                   license_end: null,
+                  contract_end_date: null,
+                  custom_analyses_limit: null,
+                  custom_package_id: null,
+                  custom_features: null,
                   expired_from_plan: null,
                   cancel_status: cancelFlag,
                   refunded_at: Date.now(),
@@ -16890,18 +17007,29 @@ export default async function handler(req: any, res: any) {
               }
 
               if (shouldExpireNow) {
+                const freeUsed = Math.min(
+                  PLAN_DEFINITIONS.free.analysesLimit,
+                  Math.max(0, Number((dbUser as any).free_analyses_used ?? 0))
+                );
+                const freeRemaining = Math.max(0, PLAN_DEFINITIONS.free.analysesLimit - freeUsed);
+                const preservedExtra = Math.max(0, Number(dbUser.extra_credits || 0));
                 updatedCancelledUser = (await updateUserPartial(
                   targetEmail,
                   {
                     plan: 'free',
                     license_start: null,
                     license_end: null,
+                    contract_end_date: null,
+                    custom_analyses_limit: null,
+                    custom_package_id: null,
+                    custom_features: null,
                     expired_from_plan: prevPlan !== 'free' ? prevPlan : dbUser.expired_from_plan || null,
                     cancel_status: 'cancelled',
                     cancelled_at: nowTs,
-                    analyses_used: 0,
-                    analyses_total: 0,
-                    analyses_left: Math.max(0, dbUser.extra_credits || 0),
+                    free_analyses_used: freeUsed,
+                    analyses_used: freeUsed,
+                    analyses_total: PLAN_DEFINITIONS.free.analysesLimit + preservedExtra,
+                    analyses_left: freeRemaining + preservedExtra,
                     payments: updatedPayments,
                   },
                   { syncCredits: true }
@@ -17100,11 +17228,14 @@ export default async function handler(req: any, res: any) {
               finalUserRecord = existingDb || (await getOrCreateServerUser(targetEmail));
             } else {
               const targetRec = existingDb || (await getOrCreateServerUser(targetEmail));
-              const prevActiveLeft =
-                targetRec.plan !== 'free' && targetRec.license_end && targetRec.license_end > Date.now()
-                  ? Math.max(0, Number(targetRec.analyses_left || 0))
-                  : Math.max(0, Number(targetRec.extra_credits || 0));
-              const nextBalance = prevActiveLeft + entPieces;
+              const preservedExtra = Math.max(0, Number(targetRec.extra_credits || 0));
+              const lockBeforeEnt = evaluateLockState(targetRec, Date.now());
+              const prevActivePlanLeft =
+                targetRec.plan !== 'free' && !lockBeforeEnt.packageExpired
+                  ? lockBeforeEnt.planAnalysesLeft
+                  : 0;
+              const nextPlanLimit = prevActivePlanLeft + entPieces;
+              const nextTotalBalance = nextPlanLimit + preservedExtra;
               const featuresLower = entFeatures.map((f) => f.toLowerCase());
               const hasFeatureList = featuresLower.length > 0;
               const enableWhiteLabel = hasFeatureList
@@ -17121,14 +17252,15 @@ export default async function handler(req: any, res: any) {
                 adminEmail: 'paddle-webhook',
                 licenseStart: entNow,
                 licenseEnd: entExpiryMs,
-                analysesTotal: nextBalance,
+                analysesTotal: nextTotalBalance,
                 analysesUsed: 0,
-                analysesLeft: nextBalance,
+                analysesLeft: nextTotalBalance,
                 patch: {
                   billing_period: entDays >= 300 ? 'yearly' : 'monthly',
+                  extra_credits: preservedExtra,
                   custom_package_id: entPackageId,
                   custom_features: entFeatures.length ? entFeatures : null,
-                  custom_analyses_limit: nextBalance,
+                  custom_analyses_limit: nextPlanLimit,
                   contract_end_date: new Date(entExpiryMs).toISOString(),
                   white_label_enabled: enableWhiteLabel,
                   custom_api_enabled: enableApi,
@@ -17167,8 +17299,9 @@ export default async function handler(req: any, res: any) {
                   customPackageId: entPackageId,
                   plan: entPlan,
                   pieces: entPieces,
-                  previousBalance: prevActiveLeft,
-                  newBalance: nextBalance,
+                  previousPlanBalance: prevActivePlanLeft,
+                  preservedExtraCredits: preservedExtra,
+                  newBalance: nextTotalBalance,
                   durationDays: entDays,
                   features: entFeatures,
                   amount: entAmount,
@@ -17182,7 +17315,7 @@ export default async function handler(req: any, res: any) {
                 actor: 'paddle-webhook',
                 note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via webhook ${orderId}`,
                 plan: entPlan,
-                pieces: nextBalance,
+                pieces: nextTotalBalance,
                 days: entDays,
                 durationDays: entDays,
                 expiry: new Date(entExpiryMs).toISOString(),
@@ -17937,6 +18070,15 @@ export default async function handler(req: any, res: any) {
         );
 
         const planName = PLAN_DEFINITIONS[normalizePlanKey(updatedUser.plan)].displayName;
+        const issueRecord = await saveIssueReportToDb({
+          email,
+          name: updatedUser.name,
+          plan: planName,
+          description,
+          timestampMs: now,
+          successfulAnalyses: updatedUser.successful_analyses || 0,
+        }).catch(() => null);
+
         await dispatchEmailAlert({
           to: getAdminEmail(),
           subject: `DARZONIQ Tool Issue Reported (${planName}) - ${email}`,
@@ -17948,6 +18090,8 @@ export default async function handler(req: any, res: any) {
         return res.status(200).json({
           success: true,
           message: 'Tool issue reported. Our engineering team has been notified.',
+          issueId: issueRecord?.id || null,
+          reportedAt: issueRecord?.reportedAt || iso,
           issue_reported_at: updatedUser.issue_reported_at,
           issue_status: updatedUser.issue_status,
           issue_description: updatedUser.issue_description,
@@ -18096,18 +18240,32 @@ export default async function handler(req: any, res: any) {
           actor: email,
         };
 
+        const freeUsed = Math.min(
+          PLAN_DEFINITIONS.free.analysesLimit,
+          Math.max(0, Number((user as any).free_analyses_used ?? 0))
+        );
+        const freeRemaining = Math.max(0, PLAN_DEFINITIONS.free.analysesLimit - freeUsed);
+        const preservedExtra = Math.max(0, Number(user.extra_credits || 0));
+        const nextTotalAfterCancel = PLAN_DEFINITIONS.free.analysesLimit + preservedExtra;
+        const nextLeftAfterCancel = freeRemaining + preservedExtra;
+
         const updatedUser = await updateServerUser(
           email,
           {
             plan: 'free',
-            status: 'active',
-            analyses_used: 0,
-            analyses_left: PLAN_DEFINITIONS.free.analysesLimit,
-            analyses_total: PLAN_DEFINITIONS.free.analysesLimit,
+            status: nextLeftAfterCancel > 0 ? 'active' : 'exhausted',
+            analyses_used: freeUsed,
+            analyses_left: nextLeftAfterCancel,
+            analyses_total: nextTotalAfterCancel,
+            extra_credits: preservedExtra,
             max_saved: PLAN_DEFINITIONS.free.savedLimit,
             successful_analyses: 0,
-            license_start: now,
-            license_end: now + THIRTY_DAYS_MS,
+            license_start: null,
+            license_end: null,
+            contract_end_date: null,
+            custom_analyses_limit: null,
+            custom_package_id: null,
+            custom_features: null,
             cancel_status: 'refunded',
             refund_requested: true,
             refund_status: 'approved',
@@ -18144,12 +18302,15 @@ export default async function handler(req: any, res: any) {
         const nextEligibility = evaluateCancelRefundEligibility(updatedUser, now);
         return res.status(200).json({
           success: true,
-          message: `${prevPlanDisplay} cancelled. Refund ($${refundedAmountUSD}) issued to original payment method via Paddle in 5-10 business days.`,
+          message: `${prevPlanDisplay} cancelled. Refund of amount paid ($${refundedAmountUSD}) issued to original payment method via Paddle in 5-10 business days.`,
           refundedAmount: refundedAmountUSD,
           order_id: orderId,
           plan: 'FREE',
-          analyses_left: PLAN_DEFINITIONS.free.analysesLimit,
-          analyses_total: PLAN_DEFINITIONS.free.analysesLimit,
+          analyses_left: nextLeftAfterCancel,
+          plan_analyses_left: freeRemaining,
+          extra_credits: preservedExtra,
+          free_analyses_used: freeUsed,
+          analyses_total: nextTotalAfterCancel,
           cancel_status: 'refunded',
           cancellationEligibility: nextEligibility,
         });
@@ -21654,6 +21815,7 @@ Return JSON with:
             'adminEnterpriseReply',
             'adminGetEnterpriseRequests',
             'adminGetInbox',
+            'adminGetIssueReports',
             'adminGetUsers',
             'adminSearchUsers',
             'adminGetUser',

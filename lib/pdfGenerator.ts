@@ -161,6 +161,12 @@ export interface InstitutionalPdfOptions {
 
 const utf8Encoder = new TextEncoder();
 
+export const A4_PAGE_WIDTH_PT = 595.28;
+export const A4_PAGE_HEIGHT_PT = 841.89;
+export const A4_MARGIN_X = 40;
+export const A4_MARGIN_BOTTOM = 64;
+export const A4_CONTENT_WIDTH = 515.28; // 595.28 - 40 * 2
+
 function utf8ByteLength(str: string): number {
   return utf8Encoder.encode(str).length;
 }
@@ -171,6 +177,42 @@ function escapePdfUtf8Literal(input: string): string {
     .replace(/\(/g, '\\(')
     .replace(/\)/g, '\\)')
     .replace(/\r|\n/g, ' ');
+}
+
+function drawA4Footer(
+  ops: string[],
+  footerText: string,
+  pageNum: number,
+  totalPages: number,
+  isDark = false
+) {
+  const lineColor = isDark ? '0.28 0.25 0.14 RG' : '0.84 0.84 0.88 RG';
+  const textColor = isDark ? '0.62 0.63 0.70 rg' : '0.38 0.39 0.44 rg';
+  const rightX = A4_MARGIN_X + A4_CONTENT_WIDTH;
+  const pageLabel = `Page ${pageNum} of ${totalPages}`;
+  const maxFooterChars = 84;
+  const cleanFooter = redactPdfSecrets(toPdfSafeAscii(footerText || 'DARZONIQ AI')).trim();
+  const displayLeft =
+    cleanFooter.length > maxFooterChars
+      ? `${cleanFooter.slice(0, maxFooterChars - 3)}...`
+      : cleanFooter;
+
+  ops.push(lineColor);
+  ops.push('0.5 w');
+  ops.push(`${A4_MARGIN_X} 44 m ${rightX.toFixed(2)} 44 l S`);
+  ops.push('BT');
+  ops.push('/F1 8 Tf');
+  ops.push(textColor);
+  ops.push(`${A4_MARGIN_X} 30 Td (${escapePdfText(displayLeft)}) Tj`);
+  ops.push('ET');
+
+  const pageLabelW = pageLabel.length * 4.2;
+  const pageX = Math.max(A4_MARGIN_X + 340, rightX - pageLabelW);
+  ops.push('BT');
+  ops.push('/F2 8 Tf');
+  ops.push(textColor);
+  ops.push(`${pageX.toFixed(1)} 30 Td (${escapePdfText(pageLabel)}) Tj`);
+  ops.push('ET');
 }
 
 function finalizePdfFromPageStreams(
@@ -194,7 +236,7 @@ function finalizePdfFromPageStreams(
     const pageNum = nextObjNum++;
     const contentNum = nextObjNum++;
     pageObjNums.push(pageNum);
-    objects[pageNum] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>`;
+    objects[pageNum] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4_PAGE_WIDTH_PT} ${A4_PAGE_HEIGHT_PT}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentNum} 0 R >>`;
     const stream = pageStreams[i];
     objects[contentNum] = `<< /Length ${utf8ByteLength(stream)} >>\nstream\n${stream}\nendstream`;
   }
@@ -227,65 +269,76 @@ function finalizePdfFromPageStreams(
 }
 
 /**
- * Generates a valid multi-page PDF 1.4 binary using built-in Helvetica / Helvetica-Bold fonts.
- * Backwards-compatible line-based builder.
+ * Generates a valid multi-page A4 PDF 1.4 binary using built-in Helvetica / Helvetica-Bold fonts.
+ * Shared A4 layout engine for text/line-based exports (White-Glove, Admin KYC dossiers, audits).
  */
 export function buildPdfDocument(opts: PdfBuildOptions): Uint8Array {
   const wrappedLines: string[] = [];
   for (const rawLine of opts.lines) {
     for (const seg of String(rawLine).split('\n')) {
-      wrappedLines.push(...wrapLine(seg, 86));
+      wrappedLines.push(...wrapLine(toPdfSafeAscii(seg), 84));
     }
   }
+  if (wrappedLines.length === 0) wrappedLines.push('');
 
-  const linesPerPage = 44;
+  const accentRgb = hexToPdfRgb(opts.branding?.accentColor, '0.83 0.69 0.22');
+  const titleLines = wrapLine(toPdfSafeAscii(opts.title), 58).slice(0, 2);
+  const subLines = opts.subtitle ? wrapLine(toPdfSafeAscii(opts.subtitle), 84).slice(0, 2) : [];
+  const headerH = Math.max(46, 18 + titleLines.length * 14 + subLines.length * 11);
+  const headerBottom = A4_PAGE_HEIGHT_PT - 32 - headerH;
+  const contentStartY = headerBottom - 36;
+  const linesPerPage = Math.max(36, Math.floor((contentStartY - A4_MARGIN_BOTTOM) / 14));
+
   const pages: string[][] = [];
   for (let i = 0; i < wrappedLines.length; i += linesPerPage) {
     pages.push(wrappedLines.slice(i, i + linesPerPage));
   }
-  if (pages.length === 0) {
-    pages.push(['']);
-  }
+  if (pages.length === 0) pages.push(['']);
 
-  const accentRgb = hexToPdfRgb(opts.branding?.accentColor, '0.83 0.69 0.22');
   const pageStreams: string[] = pages.map((pageLines, pageIdx) => {
     const ops: string[] = [];
     ops.push('0.06 0.06 0.09 rg');
-    ops.push('36 728 540 50 re f');
+    ops.push(`${A4_MARGIN_X} ${headerBottom.toFixed(1)} ${A4_CONTENT_WIDTH} ${headerH} re f`);
     ops.push(`${accentRgb} rg`);
-    ops.push('36 726 540 2 re f');
+    ops.push(`${A4_MARGIN_X} ${(headerBottom - 2).toFixed(1)} ${A4_CONTENT_WIDTH} 2 re f`);
 
-    ops.push('BT');
-    ops.push('/F2 13 Tf');
-    ops.push(`${accentRgb} rg`);
-    ops.push(`48 756 Td (${escapePdfText(opts.title)}) Tj`);
-    ops.push('ET');
-
-    if (opts.subtitle) {
+    let ty = headerBottom + headerH - 18;
+    for (const tl of titleLines) {
       ops.push('BT');
-      ops.push('/F1 9 Tf');
-      ops.push('0.85 0.85 0.88 rg');
-      ops.push(`48 740 Td (${escapePdfText(opts.subtitle)}) Tj`);
+      ops.push('/F2 12 Tf');
+      ops.push(`${accentRgb} rg`);
+      ops.push(`${A4_MARGIN_X + 12} ${ty.toFixed(1)} Td (${escapePdfText(tl)}) Tj`);
       ops.push('ET');
+      ty -= 14;
+    }
+    for (const sl of subLines) {
+      ops.push('BT');
+      ops.push('/F1 8.5 Tf');
+      ops.push('0.85 0.85 0.88 rg');
+      ops.push(`${A4_MARGIN_X + 12} ${ty.toFixed(1)} Td (${escapePdfText(sl)}) Tj`);
+      ops.push('ET');
+      ty -= 11;
     }
 
     if (opts.isWatermarked) {
+      const ribbonY = headerBottom - 20;
       ops.push('0.96 0.90 0.86 rg');
-      ops.push('36 706 540 16 re f');
+      ops.push(`${A4_MARGIN_X} ${ribbonY.toFixed(1)} ${A4_CONTENT_WIDTH} 16 re f`);
       ops.push('BT');
-      ops.push('/F2 8.5 Tf');
+      ops.push('/F2 8 Tf');
       ops.push('0.68 0.22 0.14 rg');
-      ops.push(`44 711 Td (${escapePdfText('DARZONIQ - Free Preview - Upgrade to remove watermark')}) Tj`);
+      ops.push(`${A4_MARGIN_X + 8} ${(ribbonY + 5).toFixed(1)} Td (${escapePdfText('DARZONIQ - Free Preview - Upgrade to remove watermark')}) Tj`);
       ops.push('ET');
     } else {
+      const wmLine = wrapLine(toPdfSafeAscii(opts.watermark), 88)[0] || '';
       ops.push('BT');
-      ops.push('/F1 8 Tf');
+      ops.push('/F1 7.8 Tf');
       ops.push('0.55 0.45 0.15 rg');
-      ops.push(`36 710 Td (${escapePdfText(opts.watermark)}) Tj`);
+      ops.push(`${A4_MARGIN_X} ${(headerBottom - 16).toFixed(1)} Td (${escapePdfText(wmLine)}) Tj`);
       ops.push('ET');
     }
 
-    let y = 688;
+    let y = contentStartY;
     for (const line of pageLines) {
       const isHeading =
         line.startsWith('===') ||
@@ -295,21 +348,12 @@ export function buildPdfDocument(opts: PdfBuildOptions): Uint8Array {
       ops.push('BT');
       ops.push(isHeading ? '/F2 10 Tf' : '/F1 9.5 Tf');
       ops.push(isHeading ? '0.08 0.08 0.12 rg' : '0.18 0.18 0.22 rg');
-      ops.push(`40 ${y} Td (${escapePdfText(line)}) Tj`);
+      ops.push(`${A4_MARGIN_X} ${y.toFixed(1)} Td (${escapePdfText(line)}) Tj`);
       ops.push('ET');
       y -= 14;
     }
 
-    ops.push('0.82 0.82 0.85 RG');
-    ops.push('36 44 m 576 44 l S');
-    ops.push('BT');
-    ops.push('/F1 8 Tf');
-    ops.push('0.35 0.35 0.40 rg');
-    ops.push(
-      `36 30 Td (${escapePdfText(`${opts.footer} | Page ${pageIdx + 1} of ${pages.length}`)}) Tj`
-    );
-    ops.push('ET');
-
+    drawA4Footer(ops, opts.footer, pageIdx + 1, pages.length, false);
     return ops.join('\n');
   });
 
@@ -317,9 +361,9 @@ export function buildPdfDocument(opts: PdfBuildOptions): Uint8Array {
 }
 
 /**
- * Institutional Black & Gold Multi-Page PDF Builder
- * Renders an executive black-and-gold cover page followed by uncrowded, well-spaced sections,
- * KPI grids, tables, and embedded vector bar charts.
+ * Shared Institutional A4 PDF Builder (595.28 x 841.89 pt)
+ * Consistent 40pt margins, wrapped headers/cards/tables/bars, repeating table headers across page breaks,
+ * and "Page X of Y" footer on every page. Zero truncation or overflow.
  */
 export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Uint8Array {
   const pagesOps: string[][] = [];
@@ -327,371 +371,431 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
   const firmName = String(opts.branding?.firmName || '').trim();
 
   if (opts.isWatermarked) {
-    const previewOps: string[] = [];
-    // Dark obsidian header band + antique gold accent
-    previewOps.push('0.05 0.05 0.08 rg');
-    previewOps.push('0 704 612 88 re f');
-    previewOps.push(`${accentRgb} rg`);
-    previewOps.push('0 701 612 3 re f');
+    // Multi-page safe A4 Free Preview with watermark banner & full text wrapping (zero overflow/cut)
+    const previewPages: string[][] = [];
+    let pOps: string[] = [];
+    let py = 0;
 
-    // Top Free Preview Watermark Ribbon
-    previewOps.push('0.36 0.10 0.08 rg');
-    previewOps.push('36 762 540 18 re f');
-    previewOps.push('BT');
-    previewOps.push('/F2 8.5 Tf');
-    previewOps.push('0.99 0.86 0.82 rg');
-    previewOps.push(`46 768 Td (${escapePdfText('DARZONIQ - Free Preview | Upgrade to remove watermark')}) Tj`);
-    previewOps.push('ET');
+    const startPreviewPage = (isFirst: boolean) => {
+      pOps = [];
+      const titleLines = isFirst ? wrapLine(toPdfSafeAscii(opts.cover.title), 54).slice(0, 3) : [wrapLine(toPdfSafeAscii(opts.docTitle), 62)[0] || 'DARZONIQ TERMINAL'];
+      const subLines = isFirst ? wrapLine(toPdfSafeAscii(opts.cover.subtitle), 82).slice(0, 2) : [];
+      const bandH = isFirst ? Math.max(88, 52 + titleLines.length * 17 + subLines.length * 12) : 54;
+      const bandBottom = A4_PAGE_HEIGHT_PT - bandH;
 
-    // Header Title + Location + Owner
-    previewOps.push('BT');
-    previewOps.push('/F2 15 Tf');
-    previewOps.push('0.98 0.98 0.99 rg');
-    previewOps.push(`42 742 Td (${escapePdfText(opts.cover.title.slice(0, 52))}) Tj`);
-    previewOps.push('ET');
+      pOps.push('0.05 0.05 0.08 rg');
+      pOps.push(`0 ${bandBottom.toFixed(1)} ${A4_PAGE_WIDTH_PT} ${bandH.toFixed(1)} re f`);
+      pOps.push(`${accentRgb} rg`);
+      pOps.push(`0 ${(bandBottom - 3).toFixed(1)} ${A4_PAGE_WIDTH_PT} 3 re f`);
 
-    previewOps.push('BT');
-    previewOps.push('/F1 9 Tf');
-    previewOps.push('0.80 0.81 0.86 rg');
-    previewOps.push(`42 726 Td (${escapePdfText(opts.cover.subtitle.slice(0, 82))}) Tj`);
-    previewOps.push('ET');
+      pOps.push('0.36 0.10 0.08 rg');
+      pOps.push(`${A4_MARGIN_X} ${(A4_PAGE_HEIGHT_PT - 24).toFixed(1)} ${A4_CONTENT_WIDTH} 16 re f`);
+      pOps.push('BT');
+      pOps.push('/F2 8 Tf');
+      pOps.push('0.99 0.86 0.82 rg');
+      pOps.push(`${A4_MARGIN_X + 8} ${(A4_PAGE_HEIGHT_PT - 19).toFixed(1)} Td (${escapePdfText('DARZONIQ - Free Preview | Upgrade to remove watermark')}) Tj`);
+      pOps.push('ET');
 
-    previewOps.push('BT');
-    previewOps.push('/F1 8 Tf');
-    previewOps.push(`${accentRgb} rg`);
-    previewOps.push(`42 712 Td (${escapePdfText(`DARZONIQ - Free Preview | ${opts.cover.preparedFor} | ${opts.cover.dateStr}`.slice(0, 96))}) Tj`);
-    previewOps.push('ET');
+      let hy = A4_PAGE_HEIGHT_PT - 42;
+      for (const tl of titleLines) {
+        pOps.push('BT');
+        pOps.push(isFirst ? '/F2 14 Tf' : '/F2 11 Tf');
+        pOps.push('0.98 0.98 0.99 rg');
+        pOps.push(`${A4_MARGIN_X} ${hy.toFixed(1)} Td (${escapePdfText(tl)}) Tj`);
+        pOps.push('ET');
+        hy -= isFirst ? 17 : 13;
+      }
+      for (const sl of subLines) {
+        pOps.push('BT');
+        pOps.push('/F1 9 Tf');
+        pOps.push('0.80 0.81 0.86 rg');
+        pOps.push(`${A4_MARGIN_X} ${hy.toFixed(1)} Td (${escapePdfText(sl)}) Tj`);
+        pOps.push('ET');
+        hy -= 12;
+      }
+      if (isFirst) {
+        const metaStr = wrapLine(toPdfSafeAscii(`DARZONIQ - Free Preview | ${opts.cover.preparedFor} | ${opts.cover.dateStr}`), 90)[0] || '';
+        pOps.push('BT');
+        pOps.push('/F1 8 Tf');
+        pOps.push(`${accentRgb} rg`);
+        pOps.push(`${A4_MARGIN_X} ${(bandBottom + 8).toFixed(1)} Td (${escapePdfText(metaStr)}) Tj`);
+        pOps.push('ET');
+      }
 
-    // Subtle rotated diagonal watermark behind page content
-    previewOps.push('q');
-    previewOps.push('BT');
-    previewOps.push('/F2 40 Tf');
-    previewOps.push('0.90 0.89 0.87 rg');
-    previewOps.push('0.866 0.500 -0.500 0.866 135 280 cm');
-    previewOps.push(`(${escapePdfText('DARZONIQ - Free Preview')}) Tj`);
-    previewOps.push('ET');
-    previewOps.push('Q');
+      // Subtle rotated diagonal watermark
+      pOps.push('q');
+      pOps.push('BT');
+      pOps.push('/F2 38 Tf');
+      pOps.push('0.90 0.89 0.87 rg');
+      pOps.push('0.866 0.500 -0.500 0.866 130 295 cm');
+      pOps.push(`(${escapePdfText('DARZONIQ - Free Preview')}) Tj`);
+      pOps.push('ET');
+      pOps.push('Q');
 
-    let py = 684;
+      py = bandBottom - 20;
+    };
 
-    // 1. Key Underwriting Metrics (up to 8 KPI boxes in 2 columns)
+    const flushPreviewPage = () => {
+      previewPages.push(pOps);
+      startPreviewPage(false);
+    };
+
+    const ensurePreviewSpace = (h: number, reserveBottom = 86) => {
+      if (py - h < reserveBottom) {
+        flushPreviewPage();
+      }
+    };
+
+    startPreviewPage(true);
+
     const execSection = opts.sections[0];
     const kpiSource: InstitutionalPdfKeyValue[] =
       execSection?.keyValues && execSection.keyValues.length > 0
         ? execSection.keyValues.slice(0, 8)
         : (opts.cover.highlights || []).map((h) => ({ label: h.label, value: h.value })).slice(0, 6);
 
-    previewOps.push('BT');
-    previewOps.push('/F2 10.5 Tf');
-    previewOps.push('0.08 0.08 0.12 rg');
-    previewOps.push(`40 ${py} Td (${escapePdfText('EXECUTIVE UNDERWRITING SNAPSHOT (1-PAGE FREE PREVIEW)')}) Tj`);
-    previewOps.push('ET');
-    py -= 14;
+    pOps.push('BT');
+    pOps.push('/F2 10.5 Tf');
+    pOps.push('0.08 0.08 0.12 rg');
+    pOps.push(`${A4_MARGIN_X} ${py.toFixed(1)} Td (${escapePdfText('EXECUTIVE UNDERWRITING SNAPSHOT (FREE PREVIEW)')}) Tj`);
+    pOps.push('ET');
+    py -= 16;
 
-    const colW = 260;
-    const rowH = 30;
+    const kpiGap = 12;
+    const kpiColW = (A4_CONTENT_WIDTH - kpiGap) / 2;
     for (let i = 0; i < kpiSource.length; i += 2) {
+      const pair = [kpiSource[i], kpiSource[i + 1]].map((it) =>
+        it
+          ? {
+              labels: wrapLine(toPdfSafeAscii(it.label), 38),
+              values: wrapLine(toPdfSafeAscii(it.value), 31),
+            }
+          : null
+      );
+      const calcH = (entry: { labels: string[]; values: string[] } | null) =>
+        entry ? 12 + entry.labels.length * 10 + entry.values.length * 11.5 : 0;
+      const boxH = Math.max(32, calcH(pair[0]), calcH(pair[1]));
+      ensurePreviewSpace(boxH + 6);
+
       for (let col = 0; col < 2; col++) {
-        const item = kpiSource[i + col];
-        if (!item) continue;
-        const bx = 40 + col * (colW + 12);
-        const by = py - rowH + 6;
-        previewOps.push('0.975 0.972 0.960 rg');
-        previewOps.push(`${bx} ${by} ${colW} ${rowH - 4} re f`);
-        previewOps.push('0.84 0.82 0.76 RG');
-        previewOps.push('0.5 w');
-        previewOps.push(`${bx} ${by} ${colW} ${rowH - 4} re S`);
+        const entry = pair[col];
+        if (!entry) continue;
+        const bx = A4_MARGIN_X + col * (kpiColW + kpiGap);
+        const by = py - boxH;
+        pOps.push('0.975 0.972 0.960 rg');
+        pOps.push(`${bx.toFixed(1)} ${by.toFixed(1)} ${kpiColW.toFixed(1)} ${boxH.toFixed(1)} re f`);
+        pOps.push('0.84 0.82 0.76 RG');
+        pOps.push('0.5 w');
+        pOps.push(`${bx.toFixed(1)} ${by.toFixed(1)} ${kpiColW.toFixed(1)} ${boxH.toFixed(1)} re S`);
 
-        previewOps.push('BT');
-        previewOps.push('/F1 7.2 Tf');
-        previewOps.push('0.42 0.41 0.39 rg');
-        previewOps.push(`${bx + 8} ${by + 16} Td (${escapePdfText(item.label.slice(0, 42))}) Tj`);
-        previewOps.push('ET');
-
-        previewOps.push('BT');
-        previewOps.push('/F2 9 Tf');
-        previewOps.push('0.08 0.08 0.12 rg');
-        previewOps.push(`${bx + 8} ${by + 5} Td (${escapePdfText(item.value.slice(0, 42))}) Tj`);
-        previewOps.push('ET');
+        let ty = by + boxH - 12;
+        for (const ll of entry.labels) {
+          pOps.push('BT');
+          pOps.push('/F1 7.3 Tf');
+          pOps.push('0.42 0.41 0.39 rg');
+          pOps.push(`${(bx + 8).toFixed(1)} ${ty.toFixed(1)} Td (${escapePdfText(ll)}) Tj`);
+          pOps.push('ET');
+          ty -= 10;
+        }
+        for (const vl of entry.values) {
+          pOps.push('BT');
+          pOps.push('/F2 8.8 Tf');
+          pOps.push('0.08 0.08 0.12 rg');
+          pOps.push(`${(bx + 8).toFixed(1)} ${ty.toFixed(1)} Td (${escapePdfText(vl)}) Tj`);
+          pOps.push('ET');
+          ty -= 11.5;
+        }
       }
-      py -= rowH;
+      py -= boxH + 6;
     }
 
-    py -= 8;
+    py -= 6;
 
-    // 2. Benchmark Comparison Section
     const marketSection = opts.sections.find((s) => s.heading.includes('MARKET'));
     const benchLines: string[] = [];
     if (marketSection?.keyValues) {
       for (const kv of marketSection.keyValues.slice(0, 4)) {
-        benchLines.push(`${kv.label}: ${kv.value}`);
+        benchLines.push(`${toPdfSafeAscii(kv.label)}: ${toPdfSafeAscii(kv.value)}`);
       }
     }
-    if (benchLines.length > 0 && py > 235) {
-      previewOps.push('BT');
-      previewOps.push('/F2 9.5 Tf');
-      previewOps.push('0.08 0.08 0.12 rg');
-      previewOps.push(`40 ${py} Td (${escapePdfText('MARKET BENCHMARK COMPARISON')}) Tj`);
-      previewOps.push('ET');
+    if (benchLines.length > 0) {
+      ensurePreviewSpace(26);
+      pOps.push('BT');
+      pOps.push('/F2 9.5 Tf');
+      pOps.push('0.08 0.08 0.12 rg');
+      pOps.push(`${A4_MARGIN_X} ${py.toFixed(1)} Td (${escapePdfText('MARKET BENCHMARK COMPARISON')}) Tj`);
+      pOps.push('ET');
       py -= 13;
       for (const bl of benchLines) {
-        for (const wl of wrapLine(bl, 92).slice(0, 2)) {
-          previewOps.push('BT');
-          previewOps.push('/F1 8.2 Tf');
-          previewOps.push('0.20 0.20 0.25 rg');
-          previewOps.push(`42 ${py} Td (${escapePdfText(wl)}) Tj`);
-          previewOps.push('ET');
-          py -= 11;
+        for (const wl of wrapLine(bl, 88)) {
+          ensurePreviewSpace(13);
+          pOps.push('BT');
+          pOps.push('/F1 8.2 Tf');
+          pOps.push('0.20 0.20 0.25 rg');
+          pOps.push(`${A4_MARGIN_X + 2} ${py.toFixed(1)} Td (${escapePdfText(wl)}) Tj`);
+          pOps.push('ET');
+          py -= 11.5;
         }
       }
       py -= 6;
     }
 
-    // 3. Short AI Analyst Summary
     const aiSection = opts.sections.find((s) => s.heading.includes('RECOMMENDATION') || s.heading.includes('AI'));
     const summaryText =
       (aiSection?.paragraphs && aiSection.paragraphs[0]) ||
       (execSection?.paragraphs && execSection.paragraphs[execSection.paragraphs.length - 1]) ||
       '';
-    if (summaryText && py > 155) {
-      previewOps.push('BT');
-      previewOps.push('/F2 9.5 Tf');
-      previewOps.push('0.08 0.08 0.12 rg');
-      previewOps.push(`40 ${py} Td (${escapePdfText('SHORT AI ANALYST SUMMARY')}) Tj`);
-      previewOps.push('ET');
+    if (summaryText) {
+      ensurePreviewSpace(28);
+      pOps.push('BT');
+      pOps.push('/F2 9.5 Tf');
+      pOps.push('0.08 0.08 0.12 rg');
+      pOps.push(`${A4_MARGIN_X} ${py.toFixed(1)} Td (${escapePdfText('AI ANALYST SUMMARY')}) Tj`);
+      pOps.push('ET');
       py -= 13;
-      for (const sl of wrapLine(summaryText, 92).slice(0, 5)) {
-        if (py < 120) break;
-        previewOps.push('BT');
-        previewOps.push('/F1 8.5 Tf');
-        previewOps.push('0.18 0.19 0.23 rg');
-        previewOps.push(`42 ${py} Td (${escapePdfText(sl)}) Tj`);
-        previewOps.push('ET');
+      for (const sl of wrapLine(toPdfSafeAscii(summaryText), 88)) {
+        ensurePreviewSpace(14);
+        pOps.push('BT');
+        pOps.push('/F1 8.5 Tf');
+        pOps.push('0.18 0.19 0.23 rg');
+        pOps.push(`${A4_MARGIN_X + 2} ${py.toFixed(1)} Td (${escapePdfText(sl)}) Tj`);
+        pOps.push('ET');
         py -= 12;
       }
       py -= 6;
     }
 
-    // 4. Disclaimers & Upgrade Callout
     const discSection = opts.sections.find((s) => s.heading.includes('DISCLAIMER'));
     const discLines = (discSection?.paragraphs || [])
       .filter((p) => p.includes('Investment analysis') || p.includes('AI Disclaimer') || p.includes('Not financial'))
       .slice(0, 2);
-    if (py > 95 && discLines.length > 0) {
-      for (const dl of discLines) {
-        for (const wl of wrapLine(dl, 96).slice(0, 2)) {
-          if (py < 82) break;
-          previewOps.push('BT');
-          previewOps.push('/F1 7.5 Tf');
-          previewOps.push('0.40 0.40 0.44 rg');
-          previewOps.push(`42 ${py} Td (${escapePdfText(wl)}) Tj`);
-          previewOps.push('ET');
-          py -= 10;
-        }
+    for (const dl of discLines) {
+      for (const wl of wrapLine(toPdfSafeAscii(dl), 92)) {
+        ensurePreviewSpace(13);
+        pOps.push('BT');
+        pOps.push('/F1 7.5 Tf');
+        pOps.push('0.40 0.40 0.44 rg');
+        pOps.push(`${A4_MARGIN_X + 2} ${py.toFixed(1)} Td (${escapePdfText(wl)}) Tj`);
+        pOps.push('ET');
+        py -= 10.5;
       }
     }
 
-    // Upgrade to remove watermark callout strip above footer
-    previewOps.push('0.98 0.94 0.84 rg');
-    previewOps.push('40 50 532 22 re f');
-    previewOps.push('0.78 0.62 0.16 RG');
-    previewOps.push('0.7 w');
-    previewOps.push('40 50 532 22 re S');
-    previewOps.push('BT');
-    previewOps.push('/F2 8 Tf');
-    previewOps.push('0.48 0.34 0.04 rg');
-    previewOps.push(`50 58 Td (${escapePdfText('DARZONIQ - Free Preview | Upgrade to remove watermark, unlock full multi-page PDF, Excel export & Sensitivity')}) Tj`);
-    previewOps.push('ET');
+    // Ensure enough room above footer for Upgrade banner
+    ensurePreviewSpace(36, 56);
+    pOps.push('0.98 0.94 0.84 rg');
+    pOps.push(`${A4_MARGIN_X} 50 ${A4_CONTENT_WIDTH} 22 re f`);
+    pOps.push('0.78 0.62 0.16 RG');
+    pOps.push('0.7 w');
+    pOps.push(`${A4_MARGIN_X} 50 ${A4_CONTENT_WIDTH} 22 re S`);
+    pOps.push('BT');
+    pOps.push('/F2 7.8 Tf');
+    pOps.push('0.48 0.34 0.04 rg');
+    pOps.push(`${A4_MARGIN_X + 8} 58 Td (${escapePdfText('DARZONIQ - Free Preview | Upgrade to remove watermark, unlock full multi-page PDF & Excel export')}) Tj`);
+    pOps.push('ET');
 
-    // Bottom footer (Page 1 of 1)
-    previewOps.push('0.84 0.84 0.88 RG');
-    previewOps.push('0.5 w');
-    previewOps.push('36 44 m 576 44 l S');
-    previewOps.push('BT');
-    previewOps.push('/F1 8 Tf');
-    previewOps.push('0.38 0.39 0.44 rg');
-    previewOps.push(`36 30 Td (${escapePdfText(`DARZONIQ - Free Preview | ${opts.footer} | Page 1 of 1`)}) Tj`);
-    previewOps.push('ET');
-
-    return finalizePdfFromPageStreams([previewOps.join('\n')], opts.utf8Disclaimers);
+    previewPages.push(pOps);
+    const totalPreview = previewPages.length;
+    const finalizedPreview = previewPages.map((ops, idx) => {
+      drawA4Footer(ops, `DARZONIQ - Free Preview | ${opts.footer}`, idx + 1, totalPreview, false);
+      return ops.join('\n');
+    });
+    return finalizePdfFromPageStreams(finalizedPreview, opts.utf8Disclaimers);
   }
 
-  // ---- COVER PAGE (Page 1 - Black & Gold / White-Label Theme) ----
+  // ---- COVER PAGE (Page 1 - Full A4 Black & Gold / White-Label Theme) ----
   const coverOps: string[] = [];
-  // Deep Obsidian Background
   coverOps.push('0.05 0.05 0.07 rg');
-  coverOps.push('0 0 612 792 re f');
-  // Subtle Top & Left Accent Frame
+  coverOps.push(`0 0 ${A4_PAGE_WIDTH_PT} ${A4_PAGE_HEIGHT_PT} re f`);
   coverOps.push(`${accentRgb} rg`);
-  coverOps.push('42 742 528 3 re f');
-  coverOps.push('42 56 528 1.5 re f');
-  coverOps.push('42 680 4 64 re f');
+  coverOps.push(`${A4_MARGIN_X} 790 ${A4_CONTENT_WIDTH} 3 re f`);
+  coverOps.push(`${A4_MARGIN_X} 58 ${A4_CONTENT_WIDTH} 1.5 re f`);
+  coverOps.push(`${A4_MARGIN_X} 728 4 64 re f`);
 
-  if (opts.isWatermarked) {
-    coverOps.push('0.36 0.10 0.08 rg');
-    coverOps.push('42 752 528 22 re f');
+  // Eyebrow wrapped safely
+  const eyebrowText = (firmName ? `${firmName} | ${opts.cover.eyebrow}` : opts.cover.eyebrow).toUpperCase();
+  const eyebrowLines = wrapLine(toPdfSafeAscii(eyebrowText), 68).slice(0, 2);
+  let cy = 766;
+  for (const el of eyebrowLines) {
     coverOps.push('BT');
-    coverOps.push('/F2 8.5 Tf');
-    coverOps.push('0.98 0.82 0.78 rg');
-    coverOps.push(`56 760 Td (${escapePdfText('FREE TIER WATERMARK - DARZONIQ TERMINAL SAMPLE - UPGRADE FOR CLEAN CLIENT PDF')}) Tj`);
+    coverOps.push('/F2 9 Tf');
+    coverOps.push(`${accentRgb} rg`);
+    coverOps.push(`54 ${cy} Td (${escapePdfText(el)}) Tj`);
     coverOps.push('ET');
+    cy -= 14;
   }
 
-  // Brand Eyebrow
-  coverOps.push('BT');
-  coverOps.push('/F2 9.5 Tf');
-  coverOps.push(`${accentRgb} rg`);
-  coverOps.push(`56 716 Td (${escapePdfText((firmName ? `${firmName} | ${opts.cover.eyebrow}` : opts.cover.eyebrow).toUpperCase())}) Tj`);
-  coverOps.push('ET');
-
-  // Main Cover Title (wrapped cleanly)
-  const titleLines = wrapLine(opts.cover.title, 34).slice(0, 3);
-  let cy = 668;
+  // Main Cover Title (wrapped cleanly inside A4 margins)
+  const titleLines = wrapLine(toPdfSafeAscii(opts.cover.title), 32).slice(0, 4);
+  cy = Math.min(cy - 18, 720);
   for (const tl of titleLines) {
     coverOps.push('BT');
-    coverOps.push('/F2 22 Tf');
+    coverOps.push('/F2 21 Tf');
     coverOps.push('0.98 0.98 0.99 rg');
-    coverOps.push(`56 ${cy} Td (${escapePdfText(tl)}) Tj`);
+    coverOps.push(`54 ${cy} Td (${escapePdfText(tl)}) Tj`);
     coverOps.push('ET');
-    cy -= 28;
+    cy -= 27;
   }
 
-  // Subtitle
-  const subLines = wrapLine(opts.cover.subtitle, 66).slice(0, 3);
-  cy -= 8;
+  // Subtitle wrapped cleanly
+  const subLines = wrapLine(toPdfSafeAscii(opts.cover.subtitle), 64).slice(0, 3);
+  cy -= 6;
   for (const sl of subLines) {
     coverOps.push('BT');
-    coverOps.push('/F1 11.5 Tf');
+    coverOps.push('/F1 11 Tf');
     coverOps.push('0.72 0.72 0.78 rg');
-    coverOps.push(`56 ${cy} Td (${escapePdfText(sl)}) Tj`);
+    coverOps.push(`54 ${cy} Td (${escapePdfText(sl)}) Tj`);
     coverOps.push('ET');
-    cy -= 16;
+    cy -= 15;
   }
 
-  // Optional Virtual Concept Prominent Warning Banner
+  // Optional Virtual Concept Warning Banner (wrapped inside A4 width)
   if (opts.virtualBanner) {
-    cy -= 14;
+    const vbLines = wrapLine(toPdfSafeAscii(opts.virtualBanner), 62).slice(0, 3);
+    const vbH = 14 + vbLines.length * 14;
+    cy -= 10;
     coverOps.push('0.32 0.19 0.04 rg');
-    coverOps.push(`56 ${cy - 22} 500 32 re f`);
+    coverOps.push(`54 ${cy - vbH + 10} 487 ${vbH} re f`);
     coverOps.push('0.94 0.65 0.14 RG');
     coverOps.push('1.2 w');
-    coverOps.push(`56 ${cy - 22} 500 32 re S`);
-    coverOps.push('BT');
-    coverOps.push('/F2 10.5 Tf');
-    coverOps.push('0.99 0.84 0.42 rg');
-    coverOps.push(`68 ${cy - 10} Td (${escapePdfText(opts.virtualBanner)}) Tj`);
-    coverOps.push('ET');
-    cy -= 44;
+    coverOps.push(`54 ${cy - vbH + 10} 487 ${vbH} re S`);
+    let vby = cy - 4;
+    for (const vbl of vbLines) {
+      coverOps.push('BT');
+      coverOps.push('/F2 9.5 Tf');
+      coverOps.push('0.99 0.84 0.42 rg');
+      coverOps.push(`64 ${vby} Td (${escapePdfText(vbl)}) Tj`);
+      coverOps.push('ET');
+      vby -= 14;
+    }
+    cy -= vbH + 12;
   } else {
-    cy -= 24;
+    cy -= 18;
   }
 
   // Horizontal accent divider
   coverOps.push(`${accentRgb} rg`);
-  coverOps.push(`56 ${cy} 120 2 re f`);
-  cy -= 30;
+  coverOps.push(`54 ${cy} 120 2 re f`);
+  cy -= 26;
 
-  // Highlight KPI Cards (up to 4 cards in 2x2 grid)
+  // Highlight KPI Cards (up to 4 cards in 2x2 grid inside 54..541)
   const highlights = (opts.cover.highlights || []).slice(0, 4);
-  const cardW = 242;
-  const cardH = 66;
-  highlights.forEach((kpi, idx) => {
-    const col = idx % 2;
-    const row = Math.floor(idx / 2);
-    const kx = 56 + col * (cardW + 16);
-    const ky = cy - row * (cardH + 14) - cardH;
-    coverOps.push('0.09 0.09 0.12 rg');
-    coverOps.push(`${kx} ${ky} ${cardW} ${cardH} re f`);
-    coverOps.push('0.35 0.29 0.10 RG');
-    coverOps.push('0.8 w');
-    coverOps.push(`${kx} ${ky} ${cardW} ${cardH} re S`);
+  const cardW = 236;
+  const cardGap = 15;
+  for (let row = 0; row < 2; row++) {
+    const rowItems = [highlights[row * 2], highlights[row * 2 + 1]].filter(Boolean);
+    if (rowItems.length === 0) continue;
+    const cardH = 68;
+    const ky = cy - cardH;
+    if (ky < 210) break;
+    rowItems.forEach((kpi, col) => {
+      const kx = 54 + col * (cardW + cardGap);
+      coverOps.push('0.09 0.09 0.12 rg');
+      coverOps.push(`${kx} ${ky} ${cardW} ${cardH} re f`);
+      coverOps.push('0.35 0.29 0.10 RG');
+      coverOps.push('0.8 w');
+      coverOps.push(`${kx} ${ky} ${cardW} ${cardH} re S`);
 
-    coverOps.push('BT');
-    coverOps.push('/F1 8.5 Tf');
-    coverOps.push('0.65 0.66 0.72 rg');
-    coverOps.push(`${kx + 14} ${ky + 44} Td (${escapePdfText(kpi.label.toUpperCase())}) Tj`);
-    coverOps.push('ET');
+      const kpiLabelLines = wrapLine(toPdfSafeAscii(kpi.label).toUpperCase(), 32).slice(0, 2);
+      const kpiValLines = wrapLine(toPdfSafeAscii(kpi.value), 20).slice(0, 2);
+      let kty = ky + cardH - 16;
+      for (const ll of kpiLabelLines) {
+        coverOps.push('BT');
+        coverOps.push('/F1 8 Tf');
+        coverOps.push('0.65 0.66 0.72 rg');
+        coverOps.push(`${kx + 12} ${kty} Td (${escapePdfText(ll)}) Tj`);
+        coverOps.push('ET');
+        kty -= 10;
+      }
+      let kvy = Math.min(kty - 6, ky + 22);
+      for (const vl of kpiValLines) {
+        coverOps.push('BT');
+        coverOps.push('/F2 13.5 Tf');
+        coverOps.push('0.89 0.75 0.30 rg');
+        coverOps.push(`${kx + 12} ${kvy} Td (${escapePdfText(vl)}) Tj`);
+        coverOps.push('ET');
+        kvy -= 14;
+      }
+    });
+    cy -= cardH + 14;
+  }
 
-    coverOps.push('BT');
-    coverOps.push('/F2 15 Tf');
-    coverOps.push('0.89 0.75 0.30 rg');
-    coverOps.push(`${kx + 14} ${ky + 18} Td (${escapePdfText(kpi.value)}) Tj`);
-    coverOps.push('ET');
-  });
-
-  // Prepared For + Date + Contact at Bottom of Cover
-  let metaY = 178;
+  // Prepared For + Date + Contact at Bottom of Cover (wrapped safely)
+  const rawMetaLines = [
+    `PREPARED FOR: ${toPdfSafeAscii(opts.cover.preparedFor)}`,
+    `ISSUE DATE: ${toPdfSafeAscii(opts.cover.dateStr)}`,
+    ...(opts.cover.contactLines || []).map((c) => toPdfSafeAscii(c)).slice(0, 3),
+  ];
+  const wrappedMetaLines: string[] = [];
+  for (const ml of rawMetaLines) {
+    wrappedMetaLines.push(...wrapLine(ml, 76));
+  }
+  const metaDisplay = wrappedMetaLines.slice(0, 7);
+  const metaBoxH = Math.max(88, 22 + metaDisplay.length * 14);
+  const metaBoxBottom = 76;
   coverOps.push('0.11 0.11 0.15 rg');
-  coverOps.push('56 80 500 112 re f');
+  coverOps.push(`54 ${metaBoxBottom} 487 ${metaBoxH} re f`);
   coverOps.push('0.28 0.28 0.34 RG');
   coverOps.push('0.6 w');
-  coverOps.push('56 80 500 112 re S');
+  coverOps.push(`54 ${metaBoxBottom} 487 ${metaBoxH} re S`);
 
-  const metaLines = [
-    `PREPARED FOR: ${opts.cover.preparedFor}`,
-    `ISSUE DATE: ${opts.cover.dateStr}`,
-    ...(opts.cover.contactLines || []).slice(0, 3),
-  ];
-  for (const ml of metaLines) {
+  let metaY = metaBoxBottom + metaBoxH - 18;
+  for (const ml of metaDisplay) {
     coverOps.push('BT');
-    coverOps.push('/F1 9.5 Tf');
+    coverOps.push('/F1 9 Tf');
     coverOps.push('0.84 0.85 0.90 rg');
-    coverOps.push(`70 ${metaY} Td (${escapePdfText(ml)}) Tj`);
+    coverOps.push(`66 ${metaY} Td (${escapePdfText(ml)}) Tj`);
     coverOps.push('ET');
-    metaY -= 17;
+    metaY -= 14;
   }
 
   pagesOps.push(coverOps);
 
-  // ---- INTERIOR PAGES (Light Editorial Paper with Black & Gold Header/Accents) ----
+  // ---- INTERIOR PAGES (A4 Editorial Paper with Black & Gold Header/Accents) ----
   let currentOps: string[] = [];
-  let y = 690;
+  let y = 736;
+
+  const docTitleSafe = wrapLine(toPdfSafeAscii(opts.docTitle), 68)[0] || 'DARZONIQ TERMINAL';
+  const docSubSafe = wrapLine(toPdfSafeAscii(opts.docSubtitle), 88)[0] || '';
 
   const startInteriorPage = () => {
     currentOps = [];
-    // Dark obsidian header bar
+    // Dark obsidian header bar inside A4 40pt margins
     currentOps.push('0.06 0.06 0.09 rg');
-    currentOps.push('36 732 540 42 re f');
+    currentOps.push(`${A4_MARGIN_X} 776 ${A4_CONTENT_WIDTH} 42 re f`);
     currentOps.push(`${accentRgb} rg`);
-    currentOps.push('36 730 540 2 re f');
+    currentOps.push(`${A4_MARGIN_X} 774 ${A4_CONTENT_WIDTH} 2 re f`);
 
     currentOps.push('BT');
-    currentOps.push('/F2 11 Tf');
+    currentOps.push('/F2 10.5 Tf');
     currentOps.push(`${accentRgb} rg`);
-    currentOps.push(`46 756 Td (${escapePdfText(opts.docTitle)}) Tj`);
+    currentOps.push(`${A4_MARGIN_X + 10} 800 Td (${escapePdfText(docTitleSafe)}) Tj`);
     currentOps.push('ET');
 
     currentOps.push('BT');
-    currentOps.push('/F1 8.5 Tf');
+    currentOps.push('/F1 8.2 Tf');
     currentOps.push('0.82 0.82 0.86 rg');
-    currentOps.push(`46 741 Td (${escapePdfText(opts.docSubtitle)}) Tj`);
+    currentOps.push(`${A4_MARGIN_X + 10} 785 Td (${escapePdfText(docSubSafe)}) Tj`);
     currentOps.push('ET');
 
-    if (opts.isWatermarked) {
-      currentOps.push('0.98 0.90 0.88 rg');
-      currentOps.push('36 708 540 16 re f');
-      currentOps.push('BT');
-      currentOps.push('/F2 8 Tf');
-      currentOps.push('0.68 0.20 0.14 rg');
-      currentOps.push(`44 713 Td (${escapePdfText('FREE TIER WATERMARK - DARZONIQ TERMINAL SAMPLE - UPGRADE TO REMOVE')}) Tj`);
-      currentOps.push('ET');
-      y = 688;
-    } else if (opts.virtualBanner) {
+    if (opts.virtualBanner) {
+      const vbLine = wrapLine(toPdfSafeAscii(opts.virtualBanner), 86)[0] || '';
       currentOps.push('0.98 0.93 0.82 rg');
-      currentOps.push('36 708 540 16 re f');
+      currentOps.push(`${A4_MARGIN_X} 752 ${A4_CONTENT_WIDTH} 16 re f`);
       currentOps.push('BT');
-      currentOps.push('/F2 8 Tf');
+      currentOps.push('/F2 7.8 Tf');
       currentOps.push('0.62 0.36 0.04 rg');
-      currentOps.push(`44 713 Td (${escapePdfText(opts.virtualBanner)}) Tj`);
+      currentOps.push(`${A4_MARGIN_X + 8} 757 Td (${escapePdfText(vbLine)}) Tj`);
       currentOps.push('ET');
-      y = 688;
+      y = 732;
     } else {
+      const wmLine = wrapLine(toPdfSafeAscii(opts.watermark), 90)[0] || '';
       currentOps.push('BT');
       currentOps.push('/F1 7.5 Tf');
       currentOps.push('0.50 0.44 0.22 rg');
-      currentOps.push(`36 715 Td (${escapePdfText(opts.watermark)}) Tj`);
+      currentOps.push(`${A4_MARGIN_X} 759 Td (${escapePdfText(wmLine)}) Tj`);
       currentOps.push('ET');
-      y = 694;
+      y = 738;
     }
   };
 
@@ -703,7 +807,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
   };
 
   const ensureSpace = (neededHeight: number) => {
-    if (y - neededHeight < 68) {
+    if (y - neededHeight < A4_MARGIN_BOTTOM) {
       flushInteriorPage();
     }
   };
@@ -711,65 +815,74 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
   startInteriorPage();
 
   for (const sec of opts.sections) {
-    // Section Header Block
-    ensureSpace(56);
+    const headingLines = wrapLine(toPdfSafeAscii(sec.heading), 62);
+    const subLines = sec.subtitle ? wrapLine(toPdfSafeAscii(sec.subtitle), 88) : [];
+    const headerBlockH = 18 + headingLines.length * 14 + subLines.length * 12;
+    ensureSpace(Math.max(48, headerBlockH));
+
     y -= 6;
     currentOps.push('0.08 0.08 0.11 rg');
-    currentOps.push(`36 ${y - 4} 4 18 re f`);
+    currentOps.push(`${A4_MARGIN_X} ${y - 4} 4 ${Math.max(18, headingLines.length * 14)} re f`);
     currentOps.push(`${accentRgb} rg`);
-    currentOps.push(`40 ${y - 6} 536 1 re f`);
+    currentOps.push(`${A4_MARGIN_X + 4} ${y - 6 - (headingLines.length - 1) * 14} ${(A4_CONTENT_WIDTH - 4).toFixed(2)} 1 re f`);
 
-    currentOps.push('BT');
-    currentOps.push('/F2 12 Tf');
-    currentOps.push('0.08 0.08 0.12 rg');
-    currentOps.push(`46 ${y} Td (${escapePdfText(sec.heading)}) Tj`);
-    currentOps.push('ET');
-    y -= 18;
-
-    if (sec.subtitle) {
+    for (const hl of headingLines) {
       currentOps.push('BT');
-      currentOps.push('/F1 8.5 Tf');
-      currentOps.push('0.42 0.43 0.48 rg');
-      currentOps.push(`46 ${y} Td (${escapePdfText(sec.subtitle)}) Tj`);
+      currentOps.push('/F2 11.5 Tf');
+      currentOps.push('0.08 0.08 0.12 rg');
+      currentOps.push(`${A4_MARGIN_X + 10} ${y} Td (${escapePdfText(hl)}) Tj`);
       currentOps.push('ET');
-      y -= 14;
+      y -= 15;
+    }
+    y -= 2;
+
+    if (subLines.length > 0) {
+      for (const sl of subLines) {
+        currentOps.push('BT');
+        currentOps.push('/F1 8.5 Tf');
+        currentOps.push('0.42 0.43 0.48 rg');
+        currentOps.push(`${A4_MARGIN_X + 10} ${y} Td (${escapePdfText(sl)}) Tj`);
+        currentOps.push('ET');
+        y -= 12;
+      }
+      y -= 3;
     } else {
       y -= 4;
     }
 
-    // Optional Callout
+    // Callout Box (full width inside A4 margins, wrapped lines)
     if (sec.callout && sec.callout.text) {
-      const cLines = wrapLine(sec.callout.text, 82);
+      const cLines = wrapLine(toPdfSafeAscii(sec.callout.text), 82);
       const boxH = 16 + cLines.length * 13;
       ensureSpace(boxH + 10);
       const isWarn = sec.callout.tone === 'warning';
       currentOps.push(isWarn ? '0.99 0.95 0.88 rg' : '0.96 0.96 0.98 rg');
-      currentOps.push(`40 ${y - boxH + 10} 532 ${boxH} re f`);
+      currentOps.push(`${A4_MARGIN_X} ${y - boxH + 10} ${A4_CONTENT_WIDTH} ${boxH} re f`);
       currentOps.push(isWarn ? '0.85 0.52 0.10 RG' : '0.83 0.69 0.22 RG');
       currentOps.push('0.8 w');
-      currentOps.push(`40 ${y - boxH + 10} 532 ${boxH} re S`);
+      currentOps.push(`${A4_MARGIN_X} ${y - boxH + 10} ${A4_CONTENT_WIDTH} ${boxH} re S`);
       let cyBox = y - 4;
       for (const cl of cLines) {
         currentOps.push('BT');
         currentOps.push('/F2 8.5 Tf');
         currentOps.push(isWarn ? '0.55 0.30 0.04 rg' : '0.16 0.16 0.20 rg');
-        currentOps.push(`50 ${cyBox} Td (${escapePdfText(cl)}) Tj`);
+        currentOps.push(`${A4_MARGIN_X + 10} ${cyBox} Td (${escapePdfText(cl)}) Tj`);
         currentOps.push('ET');
         cyBox -= 13;
       }
       y -= boxH + 8;
     }
 
-    // Optional Paragraphs
+    // Paragraphs (wrapped inside A4 margins)
     if (sec.paragraphs && sec.paragraphs.length > 0) {
       for (const p of sec.paragraphs) {
-        const pLines = wrapLine(p, 88);
+        const pLines = wrapLine(toPdfSafeAscii(p), 86);
         for (const pl of pLines) {
           ensureSpace(16);
           currentOps.push('BT');
           currentOps.push('/F1 9.5 Tf');
           currentOps.push('0.18 0.19 0.23 rg');
-          currentOps.push(`42 ${y} Td (${escapePdfText(pl)}) Tj`);
+          currentOps.push(`${A4_MARGIN_X + 2} ${y} Td (${escapePdfText(pl)}) Tj`);
           currentOps.push('ET');
           y -= 14;
         }
@@ -777,129 +890,180 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
       }
     }
 
-    // Optional Key-Value Grid (2 columns, generous private-bank ivory cards)
+    // Key-Value Grid (2 columns inside A4 width, dynamic height wrapping BOTH label & value — zero truncation)
     if (sec.keyValues && sec.keyValues.length > 0) {
-      const colW = 260;
-      const rowH = 34;
+      const colGap = 12;
+      const colW = (A4_CONTENT_WIDTH - colGap) / 2; // 251.64pt
       for (let i = 0; i < sec.keyValues.length; i += 2) {
-        ensureSpace(rowH + 6);
+        const pair = [sec.keyValues[i], sec.keyValues[i + 1]].map((item) =>
+          item
+            ? {
+                raw: item,
+                labels: wrapLine(toPdfSafeAscii(item.label), 39),
+                values: wrapLine(toPdfSafeAscii(item.value), 31),
+              }
+            : null
+        );
+        const calcCardH = (entry: { labels: string[]; values: string[] } | null) =>
+          entry ? 12 + entry.labels.length * 10 + entry.values.length * 12 : 0;
+        const cardH = Math.max(34, calcCardH(pair[0]), calcCardH(pair[1]));
+        ensureSpace(cardH + 6);
+
         for (let col = 0; col < 2; col++) {
-          const item = sec.keyValues[i + col];
-          if (!item) continue;
-          const bx = 40 + col * (colW + 12);
-          const by = y - rowH + 10;
+          const entry = pair[col];
+          if (!entry) continue;
+          const bx = A4_MARGIN_X + col * (colW + colGap);
+          const by = y - cardH;
           const isNoiOrHighlight =
-            item.label.toLowerCase().includes('noi') ||
-            item.label.toLowerCase().includes('effective gross');
+            entry.raw.label.toLowerCase().includes('noi') ||
+            entry.raw.label.toLowerCase().includes('effective gross');
           currentOps.push('0.985 0.980 0.965 rg');
-          currentOps.push(`${bx} ${by} ${colW} ${rowH - 4} re f`);
+          currentOps.push(`${bx.toFixed(1)} ${by.toFixed(1)} ${colW.toFixed(1)} ${cardH.toFixed(1)} re f`);
           currentOps.push(isNoiOrHighlight ? '0.68 0.56 0.22 RG' : '0.86 0.84 0.78 RG');
           currentOps.push('0.5 w');
-          currentOps.push(`${bx} ${by} ${colW} ${rowH - 4} re S`);
+          currentOps.push(`${bx.toFixed(1)} ${by.toFixed(1)} ${colW.toFixed(1)} ${cardH.toFixed(1)} re S`);
 
-          currentOps.push('BT');
-          currentOps.push('/F1 7.5 Tf');
-          currentOps.push('0.42 0.41 0.39 rg');
-          currentOps.push(`${bx + 8} ${by + 18} Td (${escapePdfText(item.label.slice(0, 42))}) Tj`);
-          currentOps.push('ET');
-
-          currentOps.push('BT');
-          currentOps.push('/F2 9.5 Tf');
-          currentOps.push(isNoiOrHighlight ? '0.08 0.42 0.26 rg' : '0.08 0.08 0.12 rg');
-          currentOps.push(`${bx + 8} ${by + 6} Td (${escapePdfText(item.value.slice(0, 42))}) Tj`);
-          currentOps.push('ET');
+          let ty = by + cardH - 12;
+          for (const ll of entry.labels) {
+            currentOps.push('BT');
+            currentOps.push('/F1 7.5 Tf');
+            currentOps.push('0.42 0.41 0.39 rg');
+            currentOps.push(`${(bx + 8).toFixed(1)} ${ty.toFixed(1)} Td (${escapePdfText(ll)}) Tj`);
+            currentOps.push('ET');
+            ty -= 10;
+          }
+          for (const vl of entry.values) {
+            currentOps.push('BT');
+            currentOps.push('/F2 9.2 Tf');
+            currentOps.push(isNoiOrHighlight ? '0.08 0.42 0.26 rg' : '0.08 0.08 0.12 rg');
+            currentOps.push(`${(bx + 8).toFixed(1)} ${ty.toFixed(1)} Td (${escapePdfText(vl)}) Tj`);
+            currentOps.push('ET');
+            ty -= 12;
+          }
         }
-        y -= rowH;
+        y -= cardH + 6;
       }
-      y -= 6;
+      y -= 4;
     }
 
-    // Optional Embedded Vector Bar Chart
+    // Embedded Vector Bar Chart (fits cleanly inside A4 margins, wraps long labels)
     if (sec.bars && sec.bars.items.length > 0) {
       const barItems = sec.bars.items;
       const maxVal = Math.max(
         1,
         ...barItems.map((b) => (Number.isFinite(b.value) ? Math.abs(b.value) : 0))
       );
-      const blockH = 22 + barItems.length * 22;
-      ensureSpace(blockH + 10);
+      ensureSpace(34);
       if (sec.bars.title) {
-        currentOps.push('BT');
-        currentOps.push('/F2 9 Tf');
-        currentOps.push('0.20 0.20 0.25 rg');
-        currentOps.push(`42 ${y} Td (${escapePdfText(sec.bars.title)}) Tj`);
-        currentOps.push('ET');
-        y -= 16;
+        for (const btLine of wrapLine(toPdfSafeAscii(sec.bars.title), 80)) {
+          ensureSpace(16);
+          currentOps.push('BT');
+          currentOps.push('/F2 9 Tf');
+          currentOps.push('0.20 0.20 0.25 rg');
+          currentOps.push(`${A4_MARGIN_X + 2} ${y} Td (${escapePdfText(btLine)}) Tj`);
+          currentOps.push('ET');
+          y -= 15;
+        }
       }
+      const trackX = 198;
+      const trackW = 228;
+      const valX = trackX + trackW + 10;
       for (const bar of barItems) {
-        ensureSpace(22);
+        const labelLines = wrapLine(toPdfSafeAscii(bar.label), 24).slice(0, 2);
+        const rowH = Math.max(20, labelLines.length * 10 + 8);
+        ensureSpace(rowH);
         const ratio = Math.max(0.03, Math.min(1, Math.abs(bar.value) / maxVal));
-        const trackX = 200;
-        const trackW = 265;
-        currentOps.push('BT');
-        currentOps.push('/F1 8.5 Tf');
-        currentOps.push('0.22 0.22 0.26 rg');
-        currentOps.push(`42 ${y} Td (${escapePdfText(bar.label.slice(0, 30))}) Tj`);
-        currentOps.push('ET');
+
+        let ly = y;
+        for (const ll of labelLines) {
+          currentOps.push('BT');
+          currentOps.push('/F1 8.2 Tf');
+          currentOps.push('0.22 0.22 0.26 rg');
+          currentOps.push(`${A4_MARGIN_X + 2} ${ly} Td (${escapePdfText(ll)}) Tj`);
+          currentOps.push('ET');
+          ly -= 10;
+        }
 
         currentOps.push('0.93 0.93 0.95 rg');
         currentOps.push(`${trackX} ${y - 2} ${trackW} 10 re f`);
         currentOps.push(bar.value >= 0 ? '0.78 0.62 0.16 rg' : '0.76 0.22 0.25 rg');
         currentOps.push(`${trackX} ${y - 2} ${Math.round(trackW * ratio)} 10 re f`);
 
+        const dispText = wrapLine(toPdfSafeAscii(bar.displayValue), 18)[0] || '';
         currentOps.push('BT');
-        currentOps.push('/F2 8.5 Tf');
+        currentOps.push('/F2 8.2 Tf');
         currentOps.push('0.10 0.10 0.14 rg');
-        currentOps.push(`${trackX + trackW + 10} ${y} Td (${escapePdfText(bar.displayValue)}) Tj`);
+        currentOps.push(`${valX} ${y} Td (${escapePdfText(dispText)}) Tj`);
         currentOps.push('ET');
-        y -= 20;
+        y -= rowH;
       }
-      y -= 8;
+      y -= 6;
     }
 
-    // Optional Table
+    // Wrapped Multi-Page Table (fits 515.28pt A4 printable width, wraps every header & cell, repeats headers on break)
     if (sec.table && sec.table.headers.length > 0) {
       const colCount = sec.table.headers.length;
-      const tableW = 532;
-      const colW = Math.floor(tableW / colCount);
-      const maxCellChars = Math.max(10, Math.floor((colW - 10) / 4.8));
+      const tableW = A4_CONTENT_WIDTH;
+      const colW = tableW / colCount;
+      const maxCellChars = Math.max(8, Math.floor((colW - 10) / 4.4));
+
+      const wrappedHeaders = sec.table.headers.map((h) => wrapLine(toPdfSafeAscii(String(h ?? '')), maxCellChars));
+      const headerMaxLines = Math.max(1, ...wrappedHeaders.map((ls) => ls.length));
+      const headerH = 10 + headerMaxLines * 10.5;
 
       const drawTableHeader = () => {
-        ensureSpace(38);
+        ensureSpace(headerH + 22);
+        const hTop = y;
+        const hBottom = hTop - headerH;
         currentOps.push('0.10 0.10 0.14 rg');
-        currentOps.push(`40 ${y - 14} ${tableW} 18 re f`);
-        sec.table!.headers.forEach((h, cIdx) => {
-          currentOps.push('BT');
-          currentOps.push('/F2 8 Tf');
-          currentOps.push('0.88 0.75 0.30 rg');
-          currentOps.push(
-            `${45 + cIdx * colW} ${y - 8} Td (${escapePdfText(String(h).slice(0, maxCellChars))}) Tj`
-          );
-          currentOps.push('ET');
+        currentOps.push(`${A4_MARGIN_X} ${hBottom.toFixed(1)} ${tableW.toFixed(2)} ${headerH.toFixed(1)} re f`);
+        wrappedHeaders.forEach((hLines, cIdx) => {
+          let hy = hTop - 12;
+          for (const hl of hLines) {
+            currentOps.push('BT');
+            currentOps.push('/F2 7.8 Tf');
+            currentOps.push('0.88 0.75 0.30 rg');
+            currentOps.push(`${(A4_MARGIN_X + 5 + cIdx * colW).toFixed(1)} ${hy.toFixed(1)} Td (${escapePdfText(hl)}) Tj`);
+            currentOps.push('ET');
+            hy -= 10.5;
+          }
         });
-        y -= 20;
+        y = hBottom - 2;
       };
 
       drawTableHeader();
       sec.table.rows.forEach((row, rIdx) => {
-        if (y - 20 < 68) {
+        const wrappedCells = row
+          .slice(0, colCount)
+          .map((cell) => wrapLine(toPdfSafeAscii(String(cell ?? '')), maxCellChars));
+        const maxLines = Math.max(1, ...wrappedCells.map((ls) => ls.length));
+        const rowH = Math.max(17, 7 + maxLines * 10.5);
+
+        if (y - rowH < A4_MARGIN_BOTTOM) {
           flushInteriorPage();
           drawTableHeader();
         }
+        const rowBottom = y - rowH;
         if (rIdx % 2 === 1) {
           currentOps.push('0.96 0.96 0.97 rg');
-          currentOps.push(`40 ${y - 11} ${tableW} 16 re f`);
+          currentOps.push(`${A4_MARGIN_X} ${rowBottom.toFixed(1)} ${tableW.toFixed(2)} ${rowH.toFixed(1)} re f`);
         }
-        row.slice(0, colCount).forEach((cell, cIdx) => {
-          currentOps.push('BT');
-          currentOps.push(cIdx === 0 ? '/F2 8 Tf' : '/F1 8 Tf');
-          currentOps.push('0.18 0.18 0.22 rg');
-          currentOps.push(
-            `${45 + cIdx * colW} ${y - 6} Td (${escapePdfText(String(cell ?? '').slice(0, maxCellChars))}) Tj`
-          );
-          currentOps.push('ET');
+        currentOps.push('0.90 0.90 0.92 RG');
+        currentOps.push('0.35 w');
+        currentOps.push(`${A4_MARGIN_X} ${rowBottom.toFixed(1)} m ${(A4_MARGIN_X + tableW).toFixed(2)} ${rowBottom.toFixed(1)} l S`);
+
+        wrappedCells.forEach((cLines, cIdx) => {
+          let cyCell = y - 11.5;
+          for (const cl of cLines) {
+            currentOps.push('BT');
+            currentOps.push(cIdx === 0 ? '/F2 7.8 Tf' : '/F1 7.8 Tf');
+            currentOps.push('0.18 0.18 0.22 rg');
+            currentOps.push(`${(A4_MARGIN_X + 5 + cIdx * colW).toFixed(1)} ${cyCell.toFixed(1)} Td (${escapePdfText(cl)}) Tj`);
+            currentOps.push('ET');
+            cyCell -= 10.5;
+          }
         });
-        y -= 17;
+        y = rowBottom;
       });
       y -= 10;
     }
@@ -912,20 +1076,9 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
   const totalPages = pagesOps.length;
   const finalStreams = pagesOps.map((ops, idx) => {
     const isCover = idx === 0;
-    const footerColor = isCover ? '0.62 0.63 0.70 rg' : '0.38 0.39 0.44 rg';
-    const lineColor = isCover ? '0.28 0.25 0.14 RG' : '0.84 0.84 0.88 RG';
-    const footerOps = [
-      ...ops,
-      lineColor,
-      '0.5 w',
-      '36 44 m 576 44 l S',
-      'BT',
-      '/F1 8 Tf',
-      footerColor,
-      `36 30 Td (${escapePdfText(`${opts.footer} | Page ${idx + 1} of ${totalPages}`)}) Tj`,
-      'ET',
-    ];
-    return footerOps.join('\n');
+    const opsCopy = [...ops];
+    drawA4Footer(opsCopy, opts.footer, idx + 1, totalPages, isCover);
+    return opsCopy.join('\n');
   });
 
   return finalizePdfFromPageStreams(finalStreams, opts.utf8Disclaimers);

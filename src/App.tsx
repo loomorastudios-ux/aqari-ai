@@ -559,6 +559,10 @@ function AppContent() {
       setIsAuthOpen(true);
       return;
     }
+    if (!user.birthYear || !user.ageConfirmedAt || user.underageBlocked) {
+      window.scrollTo(0, 0);
+      return;
+    }
     window.history.pushState({}, '', '/app');
     setRoute('terminal');
     window.scrollTo(0, 0);
@@ -1575,6 +1579,17 @@ function AppContent() {
             customStorageGb: data.custom_storage_gb ?? data.user?.custom_storage_gb ?? null,
             slaLevel: data.sla_level ?? data.user?.sla_level ?? null,
             contractEndDate: data.contract_end_date ?? data.user?.contract_end_date ?? null,
+            termsAcceptedAt: data.terms_accepted_at ?? data.user?.terms_accepted_at ?? null,
+            ageConfirmed18Plus: Boolean(data.age_confirmed_18_plus ?? data.user?.age_confirmed_18_plus),
+            birthYear:
+              typeof data.birthYear === 'number'
+                ? data.birthYear
+                : typeof data.user?.birthYear === 'number'
+                ? data.user.birthYear
+                : null,
+            ageConfirmedAt: data.ageConfirmedAt ?? data.user?.ageConfirmedAt ?? null,
+            underageBlocked: Boolean(data.underage_blocked ?? data.user?.underage_blocked),
+            marketingUnsubscribed: Boolean(data.marketing_unsubscribed ?? data.user?.marketing_unsubscribed),
           };
           handleSaveUser(syncedUser);
           resolvedUser = syncedUser;
@@ -1588,6 +1603,12 @@ function AppContent() {
     }
 
     if (!resolvedUser) {
+      return;
+    }
+
+    if (!resolvedUser.birthYear || !resolvedUser.ageConfirmedAt || resolvedUser.underageBlocked) {
+      // Must complete age verification before terminal access
+      window.scrollTo(0, 0);
       return;
     }
 
@@ -2751,7 +2772,10 @@ function AppContent() {
     );
   }
 
-  const isTerminal = route === 'terminal' && !!user;
+  const isAgeGateRequired = Boolean(
+    user?.email && (!user.birthYear || !user.ageConfirmedAt || user.underageBlocked)
+  );
+  const isTerminal = route === 'terminal' && !!user && !isAgeGateRequired;
 
   return (
     <>
@@ -2775,7 +2799,9 @@ function AppContent() {
         style={{ display: isTerminal ? 'block' : 'none' }}
         className="min-h-screen bg-black text-slate-100 selection:bg-[#D4AF37]/30 selection:text-white relative"
       >
-        {user && !serverSynced ? (
+        {user && isAgeGateRequired ? (
+          <DashboardSkeleton label="Age verification required before accessing terminal..." />
+        ) : user && !serverSynced ? (
           <DashboardSkeleton label="Loading Server License & Credits..." />
         ) : user && meError && typeof user.analysesLeft !== 'number' ? (
           <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
@@ -3905,24 +3931,35 @@ function AppContent() {
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 sm:gap-5">
               {FEATURES.map((feat, idx) => (
                 <a
                   key={feat.id}
                   href={feat.href}
-                  className="glass-panel p-5 rounded-2xl border border-white/[0.08] hover:border-[#D4AF37]/50 transition flex flex-col justify-between gap-3 group"
+                  className="relative bg-[#09090D] border border-white/[0.08] hover:border-[#D4AF37]/50 rounded-2xl p-5 sm:p-6 transition-all duration-300 flex flex-col justify-between gap-4 group overflow-hidden shadow-lg hover:shadow-[0_8px_30px_rgba(212,175,55,0.08)]"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-[10px] font-mono text-[#D4AF37]">
-                      <span>{String(idx + 1).padStart(2, '0')}. {feat.tierLabel}</span>
-                      <ArrowRight className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100 shrink-0" />
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[#D4AF37] text-xs font-bold tabular-nums">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <span className="text-[10px] font-mono text-zinc-400 uppercase tracking-wider">
+                          {feat.tierLabel}
+                        </span>
+                      </div>
+                      <ArrowRight className="w-3.5 h-3.5 text-zinc-500 group-hover:text-[#D4AF37] group-hover:translate-x-0.5 transition-transform shrink-0" />
                     </div>
-                    <h3 className="text-sm font-bold text-white group-hover:text-[#D4AF37] transition">
+                    <h3 className="text-sm sm:text-base font-bold text-white group-hover:text-[#D4AF37] transition-colors leading-snug">
                       {feat.title}
                     </h3>
                     <p className="text-xs text-zinc-400 leading-relaxed">
                       {feat.description}
                     </p>
+                  </div>
+                  <div className="pt-2 flex items-center justify-between text-[11px] font-mono text-zinc-500 group-hover:text-[#D4AF37] transition-colors">
+                    <span>{lang === 'ar' ? 'عرض في المحطة' : 'Inspect Module'}</span>
+                    <span className="text-xs">→</span>
                   </div>
                 </a>
               ))}
@@ -4587,27 +4624,27 @@ function AppContent() {
           </div>
         </div>
       )}
-      {user?.email && serverSynced && (!user.birthYear || !user.ageConfirmedAt) && (
-          <AgeTermsGateModal
-            userEmail={user.email}
-            lang={lang}
-            onAccepted={({ acceptedAt, birthYear, ageConfirmedAt }) => {
-              const updated = {
-                ...user,
-                termsAcceptedAt: acceptedAt,
-                ageConfirmed18Plus: true,
-                birthYear,
-                ageConfirmedAt,
-                underageBlocked: false,
-              };
-              saveUser(updated);
-              setUser(updated);
-              setSyncTrigger((t) => t + 1);
-            }}
-            onOpenLegal={(slug) => navigateLegal(slug)}
-            onSignOut={() => void handleSignOut()}
-          />
-        )}
+      {user?.email && (!user.birthYear || !user.ageConfirmedAt || user.underageBlocked) && (
+        <AgeTermsGateModal
+          userEmail={user.email}
+          lang={lang}
+          initialUnderageBlocked={Boolean(user.underageBlocked)}
+          onAccepted={({ acceptedAt, birthYear, ageConfirmedAt }) => {
+            const updated = {
+              ...user,
+              termsAcceptedAt: acceptedAt,
+              ageConfirmed18Plus: true,
+              birthYear,
+              ageConfirmedAt,
+              underageBlocked: false,
+            };
+            handleSaveUser(updated);
+            setSyncTrigger((t) => t + 1);
+          }}
+          onOpenLegal={(slug) => navigateLegal(slug)}
+          onSignOut={() => void handleSignOut()}
+        />
+      )}
       <CookieConsentBanner lang={lang} onOpenPrivacy={() => navigateLegal('privacy')} />
       <IOSInstallBanner lang={lang} />
     </>

@@ -20,11 +20,6 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
   onNavigateLegal,
 }) => {
   const pricingSnap = getPlanPricingSnapshot(pricingData);
-  const refundTierPrices = [
-    `$${pricingSnap.starter.activePrice.toLocaleString('en-US')}`,
-    `$${pricingSnap.pro.activePrice.toLocaleString('en-US')}`,
-    `$${pricingSnap.enterprise.activePrice.toLocaleString('en-US')}`,
-  ].join(' / ');
   const navItems: Array<{ id: LegalDocSlug; label: string }> = [
     { id: 'terms', label: 'Terms of Service' },
     { id: 'privacy', label: 'Privacy Policy' },
@@ -187,7 +182,9 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 </p>
                 <ul className="list-disc pl-6 space-y-1.5 text-zinc-300">
                   <li><strong>Export My Data (JSON):</strong> Download a copy of your account, birth year, analyses, messages, and payment history anytime from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>.</li>
-                  <li><strong>Delete My Account:</strong> Permanently delete your account, saved analyses, messages, and push subscriptions from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>. Anonymized payment ledger records are retained as legally required for tax and accounting compliance.</li>
+                  <li>
+                    <strong>Delete My Account:</strong> Permanently delete your profile details, saved analyses, messages, threads, and push subscriptions from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>. To prevent quota reset abuse, a one-way HMAC-SHA256 cryptographic hash of your email address permanently retains your license entitlement record (plan tier, licensing expiry, pieces used/remaining, homepage simulator run status, and age verification / under-18 block). Logging back in with the same email restores your prior entitlement and remaining piece balance, but will not restore deleted property analyses or messages. Anonymized payment ledger records are retained as required by tax law.
+                  </li>
                   <li><strong>Marketing Unsubscribe:</strong> Marketing/broadcast emails include a 1-click unsubscribe link and <code>List-Unsubscribe</code> header. Transactional billing and security emails are exempt.</li>
                 </ul>
                 <p>
@@ -243,7 +240,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   5. How to Cancel: Settings &gt; LICENSE &amp; CANCELLATION. If eligible, Cancel button enabled. If not eligible, automatically locked with reason.
                 </p>
                 <p>
-                  6. What Happens After Cancellation: 30-day paid plan is deactivated, non-expiring purchased Extra Credits remain intact if applicable, and refund ({refundTierPrices}) is issued to original payment method via Paddle in 5-10 business days.
+                  6. What Happens After Cancellation: Paid plan is deactivated, non-expiring purchased Extra Credits remain intact if applicable, your account reverts to FREE with remaining unused free analyses only (3 minus already used free analyses, never reset to 3), and refund of amount paid is issued to your original payment method via Paddle in 5-10 business days.
                 </p>
                 <p>
                   7. No Partial Refunds for unused days or unused analyses. All plans are one-time 30-day purchases with no auto-renew. By purchasing, you agree to this policy.

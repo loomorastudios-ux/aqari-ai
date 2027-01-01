@@ -47,6 +47,7 @@ interface AnalyzeFromFileTabProps {
   onSaveToPortfolio: (report: FileAnalysisReport) => Promise<void>;
   onOpenRenewal: () => void;
   onOpenLegal?: (slug: 'terms' | 'privacy' | 'refund' | 'disclaimer') => void;
+  onOptimisticDeduct?: (cost?: number) => () => void;
 }
 
 function ProvenanceBadge({ tag }: { tag?: FieldProvenanceTag }) {
@@ -86,6 +87,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
   onSaveToPortfolio,
   onOpenRenewal,
   onOpenLegal,
+  onOptimisticDeduct,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<{
@@ -234,6 +236,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
     }
     setIsRunning(true);
     setRunError(null);
+    const rollback = onOptimisticDeduct ? onOptimisticDeduct(1) : () => {};
     try {
       const finalProvenance: Record<string, FieldProvenanceTag> = { ...provenance };
       if (!finalProvenance.priceUSD || finalProvenance.priceUSD === 'Missing') {
@@ -276,6 +279,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
       });
       const data = await res.json();
       if (!res.ok || !data.success || !data.report) {
+        rollback();
         setRunError(data.error || 'Failed to generate underwriting analysis.');
         return;
       }
@@ -285,6 +289,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
         imagePdfUsed: typeof data.image_pdf_used === 'number' ? data.image_pdf_used : undefined,
       });
     } catch (err: any) {
+      rollback();
       setRunError(err?.message || 'Network error generating report.');
     } finally {
       setIsRunning(false);

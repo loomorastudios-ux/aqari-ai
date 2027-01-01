@@ -1,5 +1,5 @@
 // © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
-import React, { useState, useMemo, useEffect, useRef, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useRef, Suspense, useCallback } from 'react';
 import {
   CurrencyCode,
   RemoteConfig,
@@ -822,7 +822,6 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const starterPriceStr = `$${pricingSnap.starter.activePrice.toLocaleString('en-US')}`;
   const proPriceStr = `$${pricingSnap.pro.activePrice.toLocaleString('en-US')}`;
   const sovereignPriceStr = `$${pricingSnap.enterprise.activePrice.toLocaleString('en-US')}`;
-  const refundTiersStr = `${starterPriceStr} / ${proPriceStr} / ${sovereignPriceStr}`;
   const dubaiStaticBench = BENCHMARKS.find((b) => b.city === 'Dubai') || BENCHMARKS[1];
   const license = computeLicenseStatus({
     plan: user.plan,
@@ -939,6 +938,45 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       : `No Pieces left for ${planDisplayName}. Buy a plan or Extra Pieces to continue.`);
 
   const expiredBannerMessage = `Your ${planDisplayName} expired${expiryDateFormatted ? ` on ${expiryDateFormatted}` : ''}. Renew to export or continue.`;
+
+  const applyOptimisticPieceDeduction = useCallback((cost: number = 1): (() => void) => {
+    const prevUser = { ...user };
+    const curPlanLeft = typeof user.planAnalysesLeft === 'number'
+      ? user.planAnalysesLeft
+      : isPackageExpired
+      ? 0
+      : Math.max(0, (user.analysesTotal ?? 0) - (user.analysesUsed ?? 0));
+    const curExtra = Math.max(0, Number(user.extraCredits ?? user.creditsBalance ?? 0));
+
+    let nextPlan = curPlanLeft;
+    let nextExtra = curExtra;
+
+    if (curPlanLeft >= cost) {
+      nextPlan = Math.max(0, curPlanLeft - cost);
+    } else {
+      const remainder = cost - curPlanLeft;
+      nextPlan = 0;
+      nextExtra = Math.max(0, curExtra - remainder);
+    }
+
+    const nextTotal = nextPlan + nextExtra;
+    const nextUsed = (user.analysesUsed ?? 0) + cost;
+
+    onUpdateUser({
+      ...user,
+      planAnalysesLeft: nextPlan,
+      extraCredits: nextExtra,
+      creditsBalance: nextExtra,
+      analysesLeft: nextTotal,
+      freeAnalyses: nextTotal,
+      freeAnalysesLeft: nextTotal,
+      analysesUsed: nextUsed,
+    });
+
+    return () => {
+      onUpdateUser(prevUser);
+    };
+  }, [user, isPackageExpired, onUpdateUser]);
 
   const applyServerLockFromResponse = (data: any) => {
     if (!data?.locked) return;
@@ -2174,6 +2212,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
 
     setDfError(null);
+    const rollback = applyOptimisticPieceDeduction(1);
     setIsFindingDeals(true);
     try {
       const res = await fetch('/api/app?action=find-deals', {
@@ -2194,6 +2233,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 403) {
+        rollback();
         applyServerLockFromResponse(data);
         setDfError(data?.error || 'Upgrade to continue using AI Deal Finder.');
         showToast(data?.error || 'Upgrade required');
@@ -2201,6 +2241,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
       if (!res.ok || data?.success === false) {
+        rollback();
         setDfError(data?.error || 'Unable to find deals with those inputs.');
         return;
       }
@@ -2268,6 +2309,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       );
       showToast(`Found ${dealsArr.length || 5} simulated deals in ${resCity} (-1 Piece, ${nextLeft} left).`);
     } catch {
+      rollback();
       setDfError('Network error connecting to AI Deal Finder.');
     } finally {
       setIsFindingDeals(false);
@@ -2315,6 +2357,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
 
     setFcError(null);
+    const rollback = applyOptimisticPieceDeduction(1);
     setIsGettingForecast(true);
     try {
       const res = await fetch('/api/app?action=get-forecast', {
@@ -2333,6 +2376,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 403) {
+        rollback();
         applyServerLockFromResponse(data);
         setFcError(data?.error || 'AI Market Forecast available in PROFESSIONAL / SOVEREIGN - Upgrade');
         showToast(data?.error || 'Upgrade required');
@@ -2340,6 +2384,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
       if (!res.ok || data?.success === false || !data?.forecast) {
+        rollback();
         setFcError(data?.error || 'Unable to compute market forecast.');
         return;
       }
@@ -2379,6 +2424,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       setFcCreatedAt(fcCreated);
       showToast(`Market forecast ready for ${data.forecast.city} (-1 credit, ${nextLeft} left).`);
     } catch {
+      rollback();
       setFcError('Network error connecting to AI Market Forecast.');
     } finally {
       setIsGettingForecast(false);
@@ -2604,6 +2650,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
 
     setDdError(null);
+    const rollback = applyOptimisticPieceDeduction(2);
     setIsRunningDd(true);
     try {
       const res = await fetch('/api/app?action=run-due-diligence', {
@@ -2625,6 +2672,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 403) {
+        rollback();
         applyServerLockFromResponse(data);
         setDdError(data?.error || 'AI Due Diligence available in PROFESSIONAL / SOVEREIGN - Upgrade');
         showToast(data?.error || 'Upgrade required');
@@ -2632,6 +2680,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
       if (!res.ok || data?.success === false || !data?.result) {
+        rollback();
         setDdError(data?.error || 'Unable to run Due Diligence.');
         return;
       }
@@ -2671,6 +2720,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       setDdCreatedAt(ddCreated);
       showToast(`Due Diligence ready for ${data.result.city}: Score ${data.result.riskScore}/100 (-2 credits, ${nextLeft} left).`);
     } catch {
+      rollback();
       setDdError('Network error connecting to AI Due Diligence.');
     } finally {
       setIsRunningDd(false);
@@ -2900,6 +2950,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
 
     setOptError(null);
+    const rollback = applyOptimisticPieceDeduction(2);
     setIsRunningOpt(true);
     try {
       const res = await fetch('/api/app?action=optimize-portfolio', {
@@ -2917,6 +2968,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 403) {
+        rollback();
         applyServerLockFromResponse(data);
         setOptError(data?.error || 'Global Portfolio Optimizer available in PROFESSIONAL / SOVEREIGN - Upgrade');
         showToast(data?.error || 'Upgrade required');
@@ -2924,6 +2976,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
       if (!res.ok || data?.success === false || !data?.result) {
+        rollback();
         setOptError(data?.error || 'Unable to optimize portfolio.');
         return;
       }
@@ -2963,6 +3016,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       setOptCreatedAt(optCreated);
       showToast(`Portfolio optimized (${data.result.blendedCapRate}% blended cap) (-2 credits, ${nextLeft} left).`);
     } catch {
+      rollback();
       setOptError('Network error connecting to Global Portfolio Optimizer.');
     } finally {
       setIsRunningOpt(false);
@@ -3184,6 +3238,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
 
     setAdvError(null);
+    const rollback = applyOptimisticPieceDeduction(2);
     setIsAskingAdvisor(true);
     try {
       const res = await fetch('/api/app?action=ask-advisor', {
@@ -3202,6 +3257,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 403) {
+        rollback();
         applyServerLockFromResponse(data);
         setAdvError(data?.error || 'Institutional AI Advisor available in PROFESSIONAL / SOVEREIGN - Upgrade');
         showToast(data?.error || 'Upgrade required');
@@ -3209,6 +3265,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
       if (!res.ok || data?.success === false || !data?.result) {
+        rollback();
         setAdvError(data?.error || 'Unable to generate Institutional Advisor memo.');
         return;
       }
@@ -3248,6 +3305,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       setAdvCreatedAt(advCreated);
       showToast(`Advisor memo ready for ${data.result.city} (-2 credits, ${nextLeft} left).`);
     } catch {
+      rollback();
       setAdvError('Network error connecting to Institutional AI Advisor.');
     } finally {
       setIsAskingAdvisor(false);
@@ -3868,6 +3926,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     }
 
     setCityError(null);
+    const rollback = applyOptimisticPieceDeduction(1);
     setIsAnalyzingCity(true);
     try {
       const res = await fetch('/api/app?action=city-analyze', {
@@ -3882,6 +3941,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 403 || !res.ok || !data?.success || !data?.cityCard) {
+        rollback();
         if (data?.locked) {
           applyServerLockFromResponse(data);
           setIsAddCityOpen(false);
@@ -3942,6 +4002,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       setCitySuggestions([]);
       showToast(`Added ${card.city} (${card.grossYield}% Gross Estimated) • 1 credit deducted`);
     } catch {
+      rollback();
       setCityError('City not found, please select from list');
     } finally {
       setIsAnalyzingCity(false);
@@ -4118,6 +4179,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       }
     };
 
+    // INSTANT optimistic quota deduction
+    const rollback = applyOptimisticPieceDeduction(1);
+
     // INSTANT local estimate (<300ms) — never block UI waiting for server
     buildLocalFallback('Estimate - server updating', true);
 
@@ -4178,18 +4242,21 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
       const data = await res.json().catch(() => ({}));
       if (res.status === 429) {
+        rollback();
         const msg = data?.error || 'Rate limit exceeded. Please wait before retrying.';
         setAnalysisError(`HTTP 429: ${msg}`);
         showToast(msg);
         return;
       }
       if (res.status === 400) {
+        rollback();
         const msg = data?.error || 'Invalid inputs. Check acquisition and expense values.';
         setAnalysisError(`HTTP 400: ${msg}`);
         showToast(msg);
         return;
       }
       if (res.status === 403 && data?.locked) {
+        rollback();
         applyServerLockFromResponse(data);
         const msg = data?.error || 'No analyses left. Renew / Upgrade.';
         setAnalysisError(`HTTP 403: ${msg}`);
@@ -4198,6 +4265,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
       if (!res.ok || data?.success === false) {
+        rollback();
         const msg = data?.error || `Server error (HTTP ${res.status})`;
         if (res.status === 403) {
           applyServerLockFromResponse(data);
@@ -4306,6 +4374,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         data?.analyses_left ?? data?.license?.analysesLeft ?? Math.max(0, analysesRemaining - 1);
       showToast(`Analysis complete. 1 credit deducted (${nextRemaining} left).`);
     } catch {
+      rollback();
       // Keep the instant local estimate displayed with subtle updating note — no blocking timeout error banner
       setAnalysisSyncNote('Estimate - server updating');
     } finally {
@@ -5096,6 +5165,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       }
 
       const freeCfg = PLANS.free;
+      const returnedAnalysesLeft = typeof data.analyses_left === 'number'
+        ? data.analyses_left
+        : Math.max(0, 3 - Number(data.free_analyses_used ?? user.analysesUsed ?? 0));
       onUpdateUser({
         ...user,
         plan: 'free',
@@ -5107,11 +5179,14 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         subscriptionStatus: 'free',
         subscriptionEndsAt: null,
         subscriptionExpiry: null,
-        analysesUsed: 0,
+        analysesUsed: Number(data.free_analyses_used ?? user.analysesUsed ?? 0),
         successfulAnalyses: 0,
-        freeAnalyses: freeCfg.analysesLimit,
-        freeAnalysesLeft: freeCfg.analysesLimit,
-        analysesLeft: freeCfg.analysesLimit,
+        freeAnalyses: returnedAnalysesLeft,
+        freeAnalysesLeft: returnedAnalysesLeft,
+        analysesLeft: returnedAnalysesLeft,
+        planAnalysesLeft: 0,
+        extraCredits: typeof data.extra_credits === 'number' ? data.extra_credits : user.extraCredits,
+        creditsBalance: typeof data.extra_credits === 'number' ? data.extra_credits : user.creditsBalance,
         cancelStatus: 'refunded',
         cancellationEligibility: data.cancellationEligibility ?? null,
       });
@@ -8050,160 +8125,37 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       </div>
                     ) : (
                     <>
-                    {/* 1-on-1 Dedicated Analyst Desk - Ask Analyst (Async Chat Thread) */}
-                    <div className="p-4 rounded-xl bg-white/[0.02] border border-[#D4AF37]/30 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                    {/* Dedicated Analyst Desk Access Card */}
+                    <div className="p-5 rounded-2xl bg-[#09090D] border border-[#D4AF37]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
                         <div className="flex items-center gap-2 text-xs font-mono font-bold text-[#D4AF37]">
                           <MessageSquare className="w-4 h-4" />
-                          <span>1-on-1 Dedicated Analyst Desk - Ask Analyst</span>
+                          <span>1-on-1 Dedicated Institutional Analyst Desk</span>
                           {analystUnread > 0 && (
                             <span className="px-2 py-0.5 rounded-full bg-emerald-500 text-black text-[10px] font-black">
                               ({analystUnread}) New Reply
                             </span>
                           )}
                         </div>
+                        <p className="text-xs text-zinc-400 font-mono leading-relaxed">
+                          Direct private communication with your assigned real estate analyst. Consult on acquisitions, cap benchmarks, and underwriting models in dedicated In-App Messages.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <a
+                          href="mailto:loomorastudios@gmail.com"
+                          className="px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-300 hover:text-white text-xs font-mono transition flex items-center gap-1.5"
+                        >
+                          <Mail className="w-3.5 h-3.5 text-[#D4AF37]" />
+                          <span>Email</span>
+                        </a>
                         <button
                           type="button"
-                          onClick={handleOpenAnalystChat}
-                          className="px-3 py-1 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#D4AF37] text-[11px] font-mono font-bold cursor-pointer"
+                          onClick={() => window.dispatchEvent(new Event('aqari:open-messages'))}
+                          className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-black font-bold text-xs font-mono transition cursor-pointer flex items-center gap-1.5 shadow-md"
                         >
-                          {analystChatOpen ? 'Refresh Thread' : 'Open Chat History'}
-                        </button>
-                      </div>
-
-                      {analystThread && analystThread.messages.length > 0 && (
-                        <div className="max-h-60 overflow-y-auto space-y-2.5 p-3 rounded-xl bg-black/50 border border-white/10">
-                          {analystThread.messages.map((m) => (
-                            <div
-                              key={m.id}
-                              className={`flex flex-col ${m.sender === 'client' ? 'items-end' : 'items-start'}`}
-                            >
-                              <div
-                                className={`max-w-[85%] rounded-xl px-3 py-2 text-xs font-mono space-y-1 ${
-                                  m.sender === 'client'
-                                    ? 'bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-white'
-                                    : 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-100'
-                                }`}
-                              >
-                                <div className="text-[10px] font-bold uppercase text-zinc-400">
-                                  {m.sender === 'client' ? 'You' : 'DARZONIQ Dedicated Analyst'} •{' '}
-                                  {new Date(m.timestamp).toLocaleString('en-US', {
-                                    month: 'short',
-                                    day: 'numeric',
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </div>
-                                {m.attachedAnalysisTitle && (
-                                  <div className="text-[10px] px-2 py-1 rounded bg-black/40 border border-white/10 text-[#D4AF37]">
-                                    Attached: {m.attachedAnalysisTitle}
-                                  </div>
-                                )}
-                                {m.replyByDate && (
-                                  <div className="text-[10px] text-amber-300" style={EN_INPUT_STYLE}>
-                                    Need reply by:{' '}
-                                    {(() => {
-                                      const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(m.replyByDate.trim());
-                                      return parts ? `${parts[2]}/${parts[3]}/${parts[1]}` : m.replyByDate;
-                                    })()}
-                                  </div>
-                                )}
-                                <div className="whitespace-pre-wrap leading-relaxed">{m.text}</div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs font-mono">
-                        <select
-                          value={analystAttachedId}
-                          onChange={(e) => setAnalystAttachedId(e.target.value)}
-                          className="px-3 py-2 rounded-lg bg-black/60 border border-white/10 text-white outline-none"
-                        >
-                          <option value="">Attach Saved Analysis (optional)</option>
-                          {savedAnalyses.map((sa) => (
-                            <option key={sa.id} value={sa.id}>
-                              {sa.property} ({sa.city}) - {sa.capRate}% Cap
-                            </option>
-                          ))}
-                        </select>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-zinc-400 shrink-0">Need reply by:</span>
-                          <input
-                            type="date"
-                            lang="en"
-                            dir="ltr"
-                            placeholder="MM/DD/YYYY"
-                            style={EN_INPUT_STYLE}
-                            value={analystReplyBy}
-                            onChange={(e) => setAnalystReplyBy(e.target.value)}
-                            className="flex-1 px-2.5 py-2 rounded-lg bg-black/60 border border-white/10 text-white text-xs font-mono outline-none"
-                          />
-                        </div>
-                      </div>
-
-                      <textarea
-                        rows={2}
-                        lang="en"
-                        value={analystMsgInput}
-                        onChange={(e) => setAnalystMsgInput(e.target.value)}
-                        placeholder="Ask your analyst about a deal, market, portfolio..."
-                        className="w-full p-2.5 rounded-lg bg-black/50 border border-white/10 text-xs font-mono text-white outline-none focus:border-[#D4AF37]"
-                      />
-
-                      {/* Fixed Non-Editable Direct Analyst Desk Contact Card */}
-                      <div
-                        className="p-3 rounded-xl bg-black/50 border border-[#D4AF37]/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs font-mono"
-                        style={EN_INPUT_STYLE}
-                      >
-                        <div className="flex flex-wrap items-center gap-3">
-                          <span className="inline-flex items-center gap-1.5 text-zinc-200">
-                            <Mail className="w-3.5 h-3.5 text-[#D4AF37]" />
-                            <a
-                              href="mailto:loomorastudios@gmail.com"
-                              className="hover:text-[#D4AF37] underline"
-                            >
-                              loomorastudios@gmail.com
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard?.writeText('loomorastudios@gmail.com');
-                                showToast('Copied loomorastudios@gmail.com');
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-[#D4AF37] hover:text-black text-[10px] font-bold text-zinc-300 cursor-pointer transition"
-                            >
-                              Copy
-                            </button>
-                          </span>
-                          <span className="inline-flex items-center gap-2 text-zinc-200">
-                            <button
-                              type="button"
-                              onClick={() => window.dispatchEvent(new Event('aqari:open-messages'))}
-                              className="px-2.5 py-0.5 rounded bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-black text-[10px] font-bold transition cursor-pointer"
-                            >
-                              In-App Messages
-                            </button>
-                          </span>
-                        </div>
-                        <span className="text-[10px] text-zinc-400">
-                          Direct Institutional Analyst Desk
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[11px] font-mono text-zinc-400">
-                          Replies arrive directly in this chat + email notification.
-                        </span>
-                        <button
-                          type="button"
-                          disabled={isSendingAnalystMsg}
-                          onClick={handleSendAnalystChat}
-                          className="px-4 py-2 rounded-lg bg-[#D4AF37] text-black font-bold text-xs font-mono cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>{isSendingAnalystMsg ? 'Sending...' : 'Send Question'}</span>
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>Open Messages</span>
                         </button>
                       </div>
                     </div>
@@ -12139,7 +12091,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         5. How to Cancel: Settings &gt; SUBSCRIPTION &amp; CANCELLATION. If eligible, Cancel button enabled. If not eligible, automatically locked with reason.
                       </p>
                       <p>
-                        6. What Happens After Cancellation: Plan reverts to FREE (3 analyses), paid analyses deactivated, refund ({refundTiersStr}) issued to original payment method via Paddle in 5-10 business days.
+                        6. What Happens After Cancellation: Plan reverts to FREE (remaining free analyses only, 3 minus already used), paid analyses deactivated, refund of amount paid issued to original payment method via Paddle in 5-10 business days.
                       </p>
                       <p>
                         7. No Partial Refunds for unused days or unused analyses. By purchasing, you agree to this policy.
