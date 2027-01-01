@@ -1998,6 +1998,8 @@ interface ServerUserRecord {
   contract_end_date?: string | null;
   white_label_enabled?: boolean;
   custom_api_enabled?: boolean;
+  custom_package_id?: string | null;
+  custom_features?: string[] | null;
   admin_locked?: boolean;
   admin_lock_reason?: string | null;
 }
@@ -2484,6 +2486,13 @@ function hydrateUserRecord(raw: any, email: string): ServerUserRecord {
     contract_end_date: contractEndDate,
     white_label_enabled: whiteLabelEnabled,
     custom_api_enabled: customApiEnabled,
+    custom_package_id:
+      typeof raw?.custom_package_id === 'string' && raw.custom_package_id.trim()
+        ? raw.custom_package_id.trim()
+        : null,
+    custom_features: Array.isArray(raw?.custom_features)
+      ? raw.custom_features.map((f: any) => String(f).trim()).filter(Boolean)
+      : null,
     admin_locked: Boolean(raw?.admin_locked),
     admin_lock_reason:
       typeof raw?.admin_lock_reason === 'string' && raw.admin_lock_reason.trim()
@@ -7494,18 +7503,53 @@ export default async function handler(req: any, res: any) {
               },
             ];
 
+        const normalizeCustomFeatures = (raw: any): string[] => {
+          if (Array.isArray(raw)) {
+            return raw.map((f) => String(f || '').trim()).filter(Boolean).slice(0, 40);
+          }
+          if (typeof raw === 'string' && raw.trim()) {
+            return raw
+              .split(/[,\n]+/)
+              .map((f) => f.trim())
+              .filter(Boolean)
+              .slice(0, 40);
+          }
+          if (raw && typeof raw === 'object') {
+            return Object.entries(raw)
+              .filter(([, v]) => Boolean(v))
+              .map(([k]) => k.trim())
+              .filter(Boolean)
+              .slice(0, 40);
+          }
+          return [];
+        };
+
+        const customFeatures = normalizeCustomFeatures(
+          body.features ?? body.customFeatures ?? body.entitlements
+        );
+        const customPackageId =
+          String(body.customPackageId || body.custom_package_id || body.packageId || '').trim() ||
+          `pkg_cust_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const targetUserRec = await getUserCoreFromStore(targetEmail).catch(() => null);
+        const targetUserId = targetUserRec?.userId || getUserIdForEmail(targetEmail);
+
         const paddleRequestPayload = {
           items: itemsPayload,
           ...(customerId ? { customer_id: customerId } : {}),
           collection_mode: 'automatic',
           custom_data: {
             type: 'custom_enterprise_payment',
+            customPackageId,
             paymentId,
+            userId: targetUserId,
             email: targetEmail,
+            login_email: targetEmail,
             org,
             plan,
             pieces,
             days,
+            durationDays: days,
+            features: customFeatures,
             amount,
             requestId,
           },
@@ -9393,6 +9437,8 @@ export default async function handler(req: any, res: any) {
           custom_storage_gb: dbUser.custom_storage_gb ?? null,
           sla_level: dbUser.sla_level ?? null,
           contract_end_date: dbUser.contract_end_date ?? null,
+          custom_package_id: dbUser.custom_package_id ?? null,
+          custom_features: Array.isArray(dbUser.custom_features) ? dbUser.custom_features : null,
           branding: dbUser.branding || null,
         };
 
@@ -10144,6 +10190,128 @@ export default async function handler(req: any, res: any) {
               user: sanitizeUserForClient(updatedCreditUser),
               license: creditLicense,
               features: creditFeatures,
+            });
+          }
+
+          if (String(txnData?.custom_data?.type || '') === 'custom_enterprise_payment') {
+            const cd = txnData?.custom_data || {};
+            const entPieces = Math.max(1, Number(cd.pieces || 100) || 100);
+            const entDays = Math.max(1, Number(cd.durationDays ?? cd.days ?? 365) || 365);
+            const entPlan = String(cd.plan || 'Enterprise Custom').trim();
+            const entPackageId = String(cd.customPackageId || cd.paymentId || txnData.id).trim();
+            const entFeatures: string[] = Array.isArray(cd.features)
+              ? cd.features.map((f: any) => String(f || '').trim()).filter(Boolean)
+              : typeof cd.features === 'string' && cd.features.trim()
+              ? cd.features.split(/[,\n]+/).map((f: string) => f.trim()).filter(Boolean)
+              : [];
+            const paymentDateRaw = txnData?.billed_at || txnData?.completed_at || txnData?.created_at;
+            const paymentDateMs = paymentDateRaw && Number.isFinite(Date.parse(String(paymentDateRaw)))
+              ? Date.parse(String(paymentDateRaw))
+              : Date.now();
+            const entExpiryMs = paymentDateMs + entDays * 24 * 60 * 60 * 1000;
+            const entAmount = Number.isFinite(amountUSD) && amountUSD > 0 ? amountUSD : Number(cd.amount || 0);
+            const existingEntUser = await getUserFromDb(loginEmail).catch(() => null);
+            const payRes = await savePayment(String(txnData.id), {
+              order_id: String(txnData.id),
+              login_email: loginEmail,
+              payment_email: paymentEmail || loginEmail,
+              plan: 'institutional',
+              plan_display: entPlan,
+              period: entDays >= 300 ? 'yearly' : 'monthly',
+              purchase_type: 'plan',
+              analyses: entPieces,
+              amount: entAmount,
+              currency: String(txnData?.currency_code || 'USD').toUpperCase(),
+              status: 'completed',
+              test_mode: verifiedBaseUrl.includes('sandbox'),
+              used_at: paymentDateMs,
+            });
+            let updatedEntUser: ServerUserRecord;
+            if (!payRes.ok) {
+              const existingOrder = await getPayment(String(txnData.id));
+              if (existingOrder) {
+                return await returnExistingUsedOrder(existingOrder);
+              }
+              updatedEntUser = existingEntUser || (await getOrCreateServerUser(loginEmail));
+            } else {
+              const targetRec = existingEntUser || (await getOrCreateServerUser(loginEmail));
+              const prevActiveLeft =
+                targetRec.plan !== 'free' && targetRec.license_end && targetRec.license_end > Date.now()
+                  ? Math.max(0, Number(targetRec.analyses_left || 0))
+                  : Math.max(0, Number(targetRec.extra_credits || 0));
+              const nextBalance = prevActiveLeft + entPieces;
+              const featuresLower = entFeatures.map((f) => f.toLowerCase());
+              const hasFeatureList = featuresLower.length > 0;
+              const enableWhiteLabel = hasFeatureList
+                ? featuresLower.some((f) => f.includes('white') || f.includes('brand') || f.includes('all'))
+                : true;
+              const enableApi = hasFeatureList
+                ? featuresLower.some((f) => f.includes('api') || f.includes('all'))
+                : true;
+              const { user: activatedEnt } = await updatePlanInStore({
+                emailOrUserId: loginEmail,
+                newPlan: 'institutional',
+                period: entDays >= 300 ? 'yearly' : 'monthly',
+                reason: `Auto-activated ${entPlan} (${entPackageId}) via verifyPayment`,
+                adminEmail: 'paddle-verify',
+                licenseStart: paymentDateMs,
+                licenseEnd: entExpiryMs,
+                analysesTotal: nextBalance,
+                analysesUsed: 0,
+                analysesLeft: nextBalance,
+                patch: {
+                  billing_period: entDays >= 300 ? 'yearly' : 'monthly',
+                  custom_package_id: entPackageId,
+                  custom_features: entFeatures.length ? entFeatures : null,
+                  custom_analyses_limit: nextBalance,
+                  contract_end_date: new Date(entExpiryMs).toISOString(),
+                  white_label_enabled: enableWhiteLabel,
+                  custom_api_enabled: enableApi,
+                  admin_locked: false,
+                  admin_lock_reason: null,
+                  cancel_status: 'none',
+                  status: 'active',
+                },
+                ip: getClientIp(req),
+                actionName: 'verify-custom-enterprise',
+              });
+              updatedEntUser = (activatedEnt as any) || targetRec;
+              await appendOrderRecordToDb({
+                txn_id: String(txnData.id),
+                email: loginEmail,
+                name: targetRec.name || loginEmail.split('@')[0],
+                plan: entPlan,
+                amount: entAmount,
+                currency: String(txnData?.currency_code || 'USD').toUpperCase(),
+                pieces: entPieces,
+                date: new Date(paymentDateMs).toISOString(),
+                source: 'Custom',
+                status: 'completed',
+                activated_by: 'paddle-verify',
+                discount_code: txnData?.discount_id || null,
+              }).catch(() => {});
+            }
+            const entLicense = await computeServerLicenseStatus(updatedEntUser, pricing);
+            return res.status(200).json({
+              success: true,
+              verified: true,
+              purchase_type: 'plan',
+              customPackageId: entPackageId,
+              durationDays: entDays,
+              piecesAdded: entPieces,
+              features: entFeatures,
+              plan: entPlan,
+              plan_name: entPlan,
+              planKey: 'institutional',
+              analyses_left: entLicense.analysesLeft,
+              analyses_total: entLicense.analysesLimit,
+              expiry_date: new Date(entExpiryMs).toISOString(),
+              contract_end_date: new Date(entExpiryMs).toISOString(),
+              transaction_id: String(txnData.id),
+              order_id: String(txnData.id),
+              login_email: updatedEntUser.email,
+              user: sanitizeUserForClient(updatedEntUser),
+              license: entLicense,
             });
           }
 
@@ -16648,12 +16816,22 @@ export default async function handler(req: any, res: any) {
             duplicateIgnored = true;
             finalUserRecord = existingDb || (await getOrCreateServerUser(targetEmail));
           } else if (String(dataObj?.custom_data?.type || '') === 'custom_enterprise_payment') {
-            const entNow = Date.now();
-            const entPieces = Math.max(1, Number(dataObj?.custom_data?.pieces || 100) || 100);
-            const entDays = Math.max(1, Number(dataObj?.custom_data?.days || 365) || 365);
-            const entPlan = String(dataObj?.custom_data?.plan || 'Enterprise Custom').trim();
+            const cd = dataObj?.custom_data || {};
+            const paymentDateRaw = dataObj?.billed_at || dataObj?.completed_at || dataObj?.created_at;
+            const entNow = paymentDateRaw && Number.isFinite(Date.parse(String(paymentDateRaw)))
+              ? Date.parse(String(paymentDateRaw))
+              : Date.now();
+            const entPieces = Math.max(1, Number(cd.pieces || 100) || 100);
+            const entDays = Math.max(1, Number(cd.durationDays ?? cd.days ?? 365) || 365);
+            const entPlan = String(cd.plan || 'Enterprise Custom').trim();
+            const entPackageId = String(cd.customPackageId || cd.paymentId || orderId).trim();
+            const entFeatures: string[] = Array.isArray(cd.features)
+              ? cd.features.map((f: any) => String(f || '').trim()).filter(Boolean)
+              : typeof cd.features === 'string' && cd.features.trim()
+              ? cd.features.split(/[,\n]+/).map((f: string) => f.trim()).filter(Boolean)
+              : [];
             const entExpiryMs = entNow + entDays * 24 * 60 * 60 * 1000;
-            const entAmount = Number.isFinite(amountUSD) && amountUSD > 0 ? amountUSD : 0;
+            const entAmount = Number.isFinite(amountUSD) && amountUSD > 0 ? amountUSD : Number(cd.amount || 0);
 
             const payRes = await savePayment(orderId, {
               order_id: orderId,
@@ -16675,23 +16853,38 @@ export default async function handler(req: any, res: any) {
               finalUserRecord = existingDb || (await getOrCreateServerUser(targetEmail));
             } else {
               const targetRec = existingDb || (await getOrCreateServerUser(targetEmail));
-              const extraCredits = Math.max(0, Number(targetRec.extra_credits || 0));
+              const prevActiveLeft =
+                targetRec.plan !== 'free' && targetRec.license_end && targetRec.license_end > Date.now()
+                  ? Math.max(0, Number(targetRec.analyses_left || 0))
+                  : Math.max(0, Number(targetRec.extra_credits || 0));
+              const nextBalance = prevActiveLeft + entPieces;
+              const featuresLower = entFeatures.map((f) => f.toLowerCase());
+              const hasFeatureList = featuresLower.length > 0;
+              const enableWhiteLabel = hasFeatureList
+                ? featuresLower.some((f) => f.includes('white') || f.includes('brand') || f.includes('all'))
+                : true;
+              const enableApi = hasFeatureList
+                ? featuresLower.some((f) => f.includes('api') || f.includes('all'))
+                : true;
               const { user: activatedEnt } = await updatePlanInStore({
                 emailOrUserId: targetEmail,
                 newPlan: 'institutional',
                 period: entDays >= 300 ? 'yearly' : 'monthly',
-                reason: `Auto-activated ${entPlan} via Paddle webhook`,
+                reason: `Auto-activated ${entPlan} (${entPackageId}) via Paddle webhook`,
                 adminEmail: 'paddle-webhook',
                 licenseStart: entNow,
                 licenseEnd: entExpiryMs,
-                analysesTotal: entPieces + extraCredits,
+                analysesTotal: nextBalance,
                 analysesUsed: 0,
-                analysesLeft: entPieces + extraCredits,
+                analysesLeft: nextBalance,
                 patch: {
                   billing_period: entDays >= 300 ? 'yearly' : 'monthly',
-                  custom_analyses_limit: entPieces,
-                  white_label_enabled: true,
-                  custom_api_enabled: true,
+                  custom_package_id: entPackageId,
+                  custom_features: entFeatures.length ? entFeatures : null,
+                  custom_analyses_limit: nextBalance,
+                  contract_end_date: new Date(entExpiryMs).toISOString(),
+                  white_label_enabled: enableWhiteLabel,
+                  custom_api_enabled: enableApi,
                   admin_locked: false,
                   admin_lock_reason: null,
                   cancel_status: 'none',
@@ -16721,8 +16914,18 @@ export default async function handler(req: any, res: any) {
                 action: 'custom_activation',
                 adminEmail: 'paddle-webhook',
                 targetEmail,
-                reason: `Auto-activated ${entPlan} (${entPieces} pieces, ${entDays}d, $${entAmount})`,
-                details: { orderId, plan: entPlan, pieces: entPieces, days: entDays, amount: entAmount },
+                reason: `Auto-activated ${entPlan} (${entPackageId}, ${entPieces} pieces added, ${entDays}d, $${entAmount})`,
+                details: {
+                  orderId,
+                  customPackageId: entPackageId,
+                  plan: entPlan,
+                  pieces: entPieces,
+                  previousBalance: prevActiveLeft,
+                  newBalance: nextBalance,
+                  durationDays: entDays,
+                  features: entFeatures,
+                  amount: entAmount,
+                },
                 ip: getClientIp(req),
               }).catch(() => {});
               await invalidateAdminStatsCache().catch(() => {});

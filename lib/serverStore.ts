@@ -179,6 +179,8 @@ export interface ServerUserRecord {
   contract_end_date?: string | null;
   white_label_enabled?: boolean;
   custom_api_enabled?: boolean;
+  custom_package_id?: string | null;
+  custom_features?: string[] | null;
   successful_analyses?: number;
   has_reported_issue?: boolean;
   issue_description?: string | null;
@@ -1064,6 +1066,13 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
     contract_end_date: contractEndDate,
     white_label_enabled: whiteLabelEnabled,
     custom_api_enabled: customApiEnabled,
+    custom_package_id:
+      typeof raw?.custom_package_id === 'string' && raw.custom_package_id.trim()
+        ? raw.custom_package_id.trim()
+        : null,
+    custom_features: Array.isArray(raw?.custom_features)
+      ? raw.custom_features.map((f: any) => String(f).trim()).filter(Boolean)
+      : null,
     successful_analyses: Math.max(0, Number(raw?.successful_analyses ?? 0)),
     has_reported_issue: Boolean(raw?.has_reported_issue),
     issue_description: typeof raw?.issue_description === 'string' ? raw.issue_description : null,
