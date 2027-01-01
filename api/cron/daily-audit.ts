@@ -117,11 +117,11 @@ export default async function handler(req: any, res: any) {
     });
 
     await runCheck('logo_assets', 'external', async () => {
-      const reqFiles = ['public/logo-main.png', 'public/icon-192.png', 'public/icon-512.png'];
+      const reqFiles = ['public/logo-main.png', 'public/darzoniq-icon-v3-192.png', 'public/darzoniq-icon-v3-512.png'];
       const missing = reqFiles.filter((f) => !fs.existsSync(f));
       return {
         status: missing.length === 0 ? 'pass' : 'fail',
-        details: missing.length === 0 ? 'Gold A icons verified' : `Missing: ${missing.join(', ')}`,
+        details: missing.length === 0 ? 'DARZONIQ v3 icons verified' : `Missing: ${missing.join(', ')}`,
       };
     });
 

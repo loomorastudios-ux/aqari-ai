@@ -163,6 +163,7 @@ import {
   getClientIdForEmail,
   isClientIdFormat,
   resolveEmailByIdentifierFromDb,
+  saveAgeConfirmationToDb,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -207,6 +208,7 @@ import {
   isPlaceholderPriceId,
   isValidPaddlePriceId,
   getMissingServerEnvDiagnostics,
+  REQUIRED_PADDLE_PRICE_ENVS,
   PADDLE_QUANTITY_LOCK_MESSAGE,
   ensurePaddleCustomerId,
   enforcePaddlePriceQuantityOne,
@@ -6908,6 +6910,7 @@ export default async function handler(req: any, res: any) {
           page: nPage,
           limit: nLimit,
         });
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
@@ -7696,10 +7699,11 @@ export default async function handler(req: any, res: any) {
 
         await createNotificationInDb({
           user_email: targetEmail,
-          type: 'enterprise_payment',
+          type: 'payment_link',
           title: `Enterprise Payment Link Ready (${currencyCode} ${amount})`,
           body: `${plan}: ${pieces} analyses, ${days} days. Open Messages to complete payment.`,
           link: '/app?tab=messages',
+          important: true,
           dedupeKey: `ent_pay:${idempotencyKey}`,
         }).catch(() => {});
 
@@ -7863,10 +7867,11 @@ export default async function handler(req: any, res: any) {
 
         await createNotificationInDb({
           user_email: targetEmail,
-          type: 'enterprise_payment',
+          type: rawPaymentLink ? 'payment_link' : 'admin_message',
           title: rawPaymentLink ? 'Enterprise Payment Link Sent' : 'Enterprise Team Reply',
           body: composedText.slice(0, 180),
           link: '/app?tab=messages',
+          important: Boolean(rawPaymentLink),
           ...(idempotencyKey ? { dedupeKey: `ent_reply:${idempotencyKey}` } : {}),
         }).catch(() => {});
 
@@ -14900,7 +14905,18 @@ export default async function handler(req: any, res: any) {
           });
         }
         const updated = await markClientThreadReadInDb(targetEmail, messageId || undefined);
+        // Also clear unread message/payment-link Bell notifications in Redis when client opens Messages
+        try {
+          const nRes = await getNotificationsFromDb({ email: targetEmail, page: 1, limit: 100 });
+          const msgTypes = new Set(['payment_link', 'enterprise_payment', 'admin_message', 'analyst_reply']);
+          await Promise.all(
+            nRes.notifications
+              .filter((n) => !n.is_read && msgTypes.has(String(n.type || '')))
+              .map((n) => markNotificationReadInDb({ id: n.id, email: targetEmail }).catch(() => null))
+          );
+        } catch {}
         const unreadForClient = Number(updated?.unreadForClient || 0);
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
@@ -15459,18 +15475,24 @@ export default async function handler(req: any, res: any) {
       case 'marksecurityseen':
       case 'mark-security-seen':
       case 'markauditseen':
-      case 'mark-audit-seen': {
+      case 'mark-audit-seen':
+      case 'dismissauditreport':
+      case 'dismiss-audit-report':
+      case 'auditdismiss':
+      case 'audit-dismiss': {
         const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
         if (!adminAuth.ok) {
           return res.status(adminAuth.status).json({ ok: false, success: false, error: adminAuth.error });
         }
         const reportId = String(parsedBody?.id || parsedBody?.reportId || getQueryParam(req, url, 'id') || 'all').trim();
         const resultMeta = await markAuditReportSeenInDb(reportId);
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
           id: reportId,
           seen_at: resultMeta.seen_at,
+          alreadyDismissed: resultMeta.alreadyDismissed,
           hidden_from_security: true,
           updated: resultMeta.updated,
         });
@@ -15660,22 +15682,44 @@ export default async function handler(req: any, res: any) {
           };
         });
 
-        await runCheck('paddle_keys_9_of_9', 'internal', async () => {
-          const keys = [
+        await runCheck('paddle_keys_real', 'internal', async () => {
+          const corePaddleKeys = [
             'PADDLE_API_KEY',
             'PADDLE_WEBHOOK_SECRET',
             'PADDLE_ENVIRONMENT',
             'VITE_PADDLE_CLIENT_TOKEN',
-            'VITE_PADDLE_ENV',
-            'PADDLE_PRICE_STARTER',
-            'PADDLE_PRICE_PRO',
-            'PADDLE_PRICE_SOVEREIGN',
-            'PADDLE_PRICE_CREDITS_10',
+            'VITE_PADDLE_ENVIRONMENT',
+            ...REQUIRED_PADDLE_PRICE_ENVS,
           ];
-          const presentCount = keys.filter((k) => Boolean(cleanEnvValue(getEnv(k)))).length;
+          const missingKeys = corePaddleKeys.filter((k) => {
+            const val = cleanEnvValue(getEnv(k));
+            if (!val) return true;
+            if (k.startsWith('PADDLE_PRICE_ID_')) {
+              return isPlaceholderPriceId(val) || !isValidPaddlePriceId(val);
+            }
+            return false;
+          });
+          const presentCount = corePaddleKeys.length - missingKeys.length;
           return {
-            status: presentCount === 9 ? 'pass' : presentCount >= 4 ? 'warn' : 'fail',
-            details: `${presentCount}/9 Paddle env keys present (values hidden)`,
+            status: missingKeys.length === 0 ? 'pass' : presentCount >= 5 ? 'warn' : 'fail',
+            details:
+              missingKeys.length === 0
+                ? `${presentCount}/${corePaddleKeys.length} real Paddle env keys configured`
+                : `${presentCount}/${corePaddleKeys.length} real Paddle env keys configured (missing: ${missingKeys.join(', ')})`,
+          };
+        });
+
+        await runCheck('cron_and_push_env', 'internal', async () => {
+          const missingOps: string[] = [];
+          if (!cleanEnvValue(getEnv('CRON_SECRET'))) missingOps.push('CRON_SECRET');
+          if (!cleanEnvValue(getEnv('VAPID_PUBLIC_KEY'))) missingOps.push('VAPID_PUBLIC_KEY');
+          if (!cleanEnvValue(getEnv('VAPID_PRIVATE_KEY'))) missingOps.push('VAPID_PRIVATE_KEY');
+          return {
+            status: missingOps.length === 0 ? 'pass' : 'warn',
+            details:
+              missingOps.length === 0
+                ? 'CRON_SECRET + VAPID push keys configured'
+                : `Missing: ${missingOps.join(', ')}`,
           };
         });
 
@@ -15798,11 +15842,11 @@ export default async function handler(req: any, res: any) {
 
         await runCheck('logo_files', 'external', async () => {
           const fsMod = await import('node:fs');
-          const reqFiles = ['public/logo-main.png', 'public/icon-192.png', 'public/icon-512.png'];
+          const reqFiles = ['public/logo-main.png', 'public/darzoniq-icon-v3-192.png', 'public/darzoniq-icon-v3-512.png'];
           const missing = reqFiles.filter((f) => !fsMod.existsSync(f));
           return {
             status: missing.length === 0 ? 'pass' : 'fail',
-            details: missing.length === 0 ? 'All 3 Gold A logo files present' : `Missing: ${missing.join(', ')}`,
+            details: missing.length === 0 ? 'All 3 DARZONIQ v3 logo files present' : `Missing: ${missing.join(', ')}`,
           };
         });
 
@@ -20846,6 +20890,14 @@ Return JSON with:
         }
         const acceptedIso = new Date().toISOString();
         if (calculatedAge < 18) {
+          const resolvedUid = existingUser?.userId || getUserIdForEmail(sessionEmail);
+          await saveAgeConfirmationToDb({
+            email: sessionEmail,
+            userId: resolvedUid,
+            birthYear: birthYearNum,
+            ageConfirmedAt: acceptedIso,
+            underageBlocked: true,
+          });
           await updateServerUser(
             sessionEmail,
             {
@@ -20859,6 +20911,7 @@ Return JSON with:
             },
             { syncCredits: false }
           );
+          await invalidateAdminStatsCache().catch(() => {});
           await destroySession(req, res);
           clearEntitlementCookie(res);
           return res.status(403).json({
@@ -20879,6 +20932,14 @@ Return JSON with:
             error: 'You must confirm you are 18+ and agree to Terms & Privacy.',
           });
         }
+        const resolvedAdultUid = existingUser?.userId || getUserIdForEmail(sessionEmail);
+        await saveAgeConfirmationToDb({
+          email: sessionEmail,
+          userId: resolvedAdultUid,
+          birthYear: birthYearNum,
+          ageConfirmedAt: acceptedIso,
+          underageBlocked: false,
+        });
         await updateServerUser(
           sessionEmail,
           {

@@ -14,6 +14,7 @@ export interface AppNotificationItem {
   title: string;
   body: string;
   link: string;
+  important?: boolean;
   is_read: boolean;
   created_at: string;
 }
@@ -146,8 +147,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       try {
         if (append) setLoading(true);
         const res = await fetch(
-          `/api/app?action=notifyGet&email=${encodeURIComponent(email)}&page=${targetPage}&limit=${PAGE_LIMIT}`,
-          { method: 'GET' }
+          `/api/app?action=notifyGet&email=${encodeURIComponent(email)}&page=${targetPage}&limit=${PAGE_LIMIT}&t=${Date.now()}`,
+          { method: 'GET', cache: 'no-store', credentials: 'include' }
         );
         if (!res.ok) return;
         const data = await res.json();
@@ -249,8 +250,15 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       }
     };
     window.addEventListener('aqari:incoming-notification', onCustomIncoming);
-    return () => window.removeEventListener('aqari:incoming-notification', onCustomIncoming);
-  }, [email, isMobile, showIncomingWhatsAppCard]);
+    const onRefresh = () => {
+      void fetchNotifications(1, false);
+    };
+    window.addEventListener('aqari:notifications-updated', onRefresh);
+    return () => {
+      window.removeEventListener('aqari:incoming-notification', onCustomIncoming);
+      window.removeEventListener('aqari:notifications-updated', onRefresh);
+    };
+  }, [email, isMobile, showIncomingWhatsAppCard, fetchNotifications]);
 
   // Poll every 30s (NOT faster)
   useEffect(() => {
@@ -514,7 +522,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                     </div>
                   );
                 }
-                return visibleItems.map((n) => (
+                return visibleItems.map((n) => {
+                  const isImportant = Boolean(
+                    n.important || n.type === 'payment_link' || n.type === 'enterprise_payment'
+                  );
+                  return (
                   <div
                     key={n.id}
                     onClick={() => handleNotificationClick(n)}
@@ -524,7 +536,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                       if (e.key === 'Enter' || e.key === ' ') handleNotificationClick(n);
                     }}
                     className={`w-full text-right px-3.5 py-3 transition-colors hover:bg-zinc-50 flex items-start gap-3 cursor-pointer ${
-                      n.is_read ? 'bg-white' : 'bg-[#E7F8EE]/60'
+                      isImportant
+                        ? 'bg-amber-50/90 border-r-4 border-[#D4AF37]'
+                        : n.is_read
+                        ? 'bg-white'
+                        : 'bg-[#E7F8EE]/60'
                     }`}
                   >
                     <img
@@ -534,8 +550,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-zinc-900 truncate">
-                          DARZONIQ AI - الإدارة
+                        <span className="text-xs font-bold text-zinc-900 truncate flex items-center gap-1.5">
+                          <span>DARZONIQ AI - الإدارة</span>
+                          {isImportant && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500 text-black text-[9px] font-bold uppercase shrink-0">
+                              مهم
+                            </span>
+                          )}
                         </span>
                         <span className="text-[10px] text-zinc-500 shrink-0">
                           {formatNotifyTime(n.created_at)}
@@ -568,7 +589,8 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                       )}
                     </div>
                   </div>
-                ));
+                  );
+                });
               })()}
             </div>
 

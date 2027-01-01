@@ -34,6 +34,7 @@ import {
   hydratePricingConfig,
   getAppSettingsFromDb,
   saveAppSettingsToDb,
+  createNotificationInDb,
 } from '../lib/serverStore.js';
 import { exportAllData } from '../lib/backup.js';
 import { calculateUnderwriting, computePortfolioAggregation } from '../lib/underwriting.js';
@@ -2105,6 +2106,16 @@ export default async function handler(req: any, res: any) {
             });
 
         if (!reused) {
+          await createNotificationInDb({
+            user_email: targetEmail,
+            type: isPaymentLink ? 'payment_link' : 'admin_message',
+            title: isPaymentLink ? 'رابط دفع مخصص من دارزونيك' : 'رسالة جديدة من إدارة دارزونيك',
+            body: text.slice(0, 180),
+            link: '/app?tab=messages',
+            important: isPaymentLink,
+            dedupeKey: `analyst_reply:${explicitIdem || msg.id}`,
+          }).catch(() => {});
+
           sendWebPushToUser({
             email: targetEmail,
             title: isPaymentLink ? 'رابط دفع مخصص من دارزونيك' : 'رسالة جديدة من إدارة دارزونيك',

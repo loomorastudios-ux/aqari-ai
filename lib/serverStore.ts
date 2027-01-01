@@ -1172,7 +1172,24 @@ export async function getUser(userIdOrEmail: string): Promise<ServerUserRecord |
     const hydrated = hydrateUserRecord(parsed, email);
     // Keep effective analyses_left synchronized if credits:{userId} counter exists
     const uid = hydrated.userId || getUserIdForEmail(email);
-    const credRaw = await redis.get<string>(creditsKey(uid));
+    const [credRaw, ageUidRaw, ageEmailRaw] = await Promise.all([
+      redis.get<string>(creditsKey(uid)),
+      redis.get<string>(`aqari:age:uid:${uid}`),
+      redis.get<string>(`aqari:age:email:${email}`),
+    ]);
+    const ageRec = safeParseJson<{
+      birthYear?: number;
+      ageConfirmedAt?: string;
+      underageBlocked?: boolean;
+    }>(ageUidRaw || ageEmailRaw);
+    if (ageRec && typeof ageRec.birthYear === 'number' && ageRec.ageConfirmedAt) {
+      hydrated.birthYear = Math.floor(ageRec.birthYear);
+      hydrated.ageConfirmedAt = String(ageRec.ageConfirmedAt);
+      hydrated.age_confirmed_18_plus = !ageRec.underageBlocked;
+      if (ageRec.underageBlocked) {
+        hydrated.underage_blocked = true;
+      }
+    }
     if (credRaw !== null && credRaw !== undefined) {
       const credNum = Math.max(0, Number(credRaw));
       if (Number.isFinite(credNum)) {
@@ -1183,6 +1200,69 @@ export async function getUser(userIdOrEmail: string): Promise<ServerUserRecord |
       }
     }
     return hydrated;
+  });
+}
+
+export async function saveAgeConfirmationToDb(params: {
+  email: string;
+  userId?: string;
+  birthYear: number;
+  ageConfirmedAt: string;
+  underageBlocked?: boolean;
+}): Promise<{
+  email: string;
+  userId: string;
+  birthYear: number;
+  ageConfirmedAt: string;
+  underageBlocked: boolean;
+}> {
+  const email = normalizeEmail(params.email);
+  const uid = String(params.userId || getUserIdForEmail(email)).trim();
+  const payload = {
+    email,
+    userId: uid,
+    birthYear: Math.floor(params.birthYear),
+    ageConfirmedAt: String(params.ageConfirmedAt),
+    underageBlocked: Boolean(params.underageBlocked),
+    updatedAt: new Date().toISOString(),
+  };
+  await withRedis(async (redis) => {
+    const raw = JSON.stringify(payload);
+    const tx = redis.multi();
+    tx.set(`aqari:age:email:${email}`, raw);
+    tx.set(`aqari:age:uid:${uid}`, raw);
+    await tx.exec();
+  });
+  return payload;
+}
+
+export async function getAgeConfirmationFromDb(params: {
+  email?: string;
+  userId?: string;
+}): Promise<{
+  birthYear: number;
+  ageConfirmedAt: string;
+  underageBlocked: boolean;
+} | null> {
+  const email = normalizeEmail(params.email || '');
+  const uid = String(params.userId || (email ? getUserIdForEmail(email) : '')).trim();
+  if (!email && !uid) return null;
+  return withRedis(async (redis) => {
+    const [byUid, byEmail] = await Promise.all([
+      uid ? redis.get<string>(`aqari:age:uid:${uid}`) : Promise.resolve(null),
+      email ? redis.get<string>(`aqari:age:email:${email}`) : Promise.resolve(null),
+    ]);
+    const parsed = safeParseJson<{
+      birthYear?: number;
+      ageConfirmedAt?: string;
+      underageBlocked?: boolean;
+    }>(byUid || byEmail);
+    if (!parsed || typeof parsed.birthYear !== 'number' || !parsed.ageConfirmedAt) return null;
+    return {
+      birthYear: Math.floor(parsed.birthYear),
+      ageConfirmedAt: String(parsed.ageConfirmedAt),
+      underageBlocked: Boolean(parsed.underageBlocked),
+    };
   });
 }
 
@@ -1336,6 +1416,30 @@ export async function getAllServerUsersFromDb(): Promise<ServerUserRecord[]> {
         const parsed = safeParseJson(legacyRaws?.[i]);
         if (parsed) {
           users.push(hydrateUserRecord(parsed, missingEmails[i]));
+        }
+      }
+    }
+
+    if (users.length > 0) {
+      const ageEmailKeys = users.map((u) => `aqari:age:email:${normalizeEmail(u.email)}`);
+      const ageUidKeys = users.map((u) => `aqari:age:uid:${u.userId || getUserIdForEmail(u.email)}`);
+      const [ageByEmails, ageByUids] = await Promise.all([
+        redis.mget<string[]>(...ageEmailKeys).catch(() => []),
+        redis.mget<string[]>(...ageUidKeys).catch(() => []),
+      ]);
+      for (let i = 0; i < users.length; i++) {
+        const ageRec = safeParseJson<{
+          birthYear?: number;
+          ageConfirmedAt?: string;
+          underageBlocked?: boolean;
+        }>(ageByUids?.[i] || ageByEmails?.[i]);
+        if (ageRec && typeof ageRec.birthYear === 'number' && ageRec.ageConfirmedAt) {
+          users[i].birthYear = Math.floor(ageRec.birthYear);
+          users[i].ageConfirmedAt = String(ageRec.ageConfirmedAt);
+          users[i].age_confirmed_18_plus = !ageRec.underageBlocked;
+          if (ageRec.underageBlocked) {
+            users[i].underage_blocked = true;
+          }
         }
       }
     }
@@ -4453,6 +4557,7 @@ export interface AppNotificationRecord {
   title: string;
   body: string;
   link: string;
+  important?: boolean;
   is_read: boolean;
   created_at: string;
 }
@@ -4500,6 +4605,7 @@ export async function createNotificationInDb(input: {
   title: string;
   body?: string;
   link?: string;
+  important?: boolean;
   dedupeKey?: string;
 }): Promise<AppNotificationRecord & { deduped?: boolean }> {
   const rawType = String(input.type || 'info').trim() || 'info';
@@ -4514,6 +4620,10 @@ export async function createNotificationInDb(input: {
     : !rawTarget || rawTarget === 'all' || rawTarget === '*'
     ? 'all'
     : normalizeEmail(rawTarget);
+  const isImportant =
+    input.important !== undefined
+      ? Boolean(input.important)
+      : rawType === 'payment_link' || rawType === 'enterprise_payment';
   const record: AppNotificationRecord = {
     id: `ntf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
     user_email: targetEmail,
@@ -4521,6 +4631,7 @@ export async function createNotificationInDb(input: {
     title: String(input.title || '').trim(),
     body: String(input.body || '').trim(),
     link: String(input.link || '/').trim() || '/',
+    important: isImportant,
     is_read: false,
     created_at: new Date().toISOString(),
   };
@@ -5068,8 +5179,10 @@ export async function saveAuditReportToDb(report: FullAuditReportRecord): Promis
     hidden_from_security: Boolean(report.hidden_from_security),
   };
   await withRedis(async (redis) => {
+    const serialized = JSON.stringify(normalized);
     const tx = redis.multi();
-    tx.lpush(AUDIT_REPORTS_LIST_KEY, JSON.stringify(normalized));
+    tx.set(`aqari:audit_report:${normalized.id}`, serialized);
+    tx.lpush(AUDIT_REPORTS_LIST_KEY, serialized);
     tx.ltrim(AUDIT_REPORTS_LIST_KEY, 0, 99);
     await tx.exec();
   });
@@ -5079,20 +5192,35 @@ export async function saveAuditReportToDb(report: FullAuditReportRecord): Promis
 export async function getAuditReportsFromDb(limit = 50): Promise<FullAuditReportRecord[]> {
   const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
   return withRedis(async (redis) => {
-    const rawItems = await redis.lrange(AUDIT_REPORTS_LIST_KEY, 0, safeLimit - 1);
-    return (Array.isArray(rawItems) ? rawItems : [])
+    const [rawItems, seenMembersRaw] = await Promise.all([
+      redis.lrange(AUDIT_REPORTS_LIST_KEY, 0, safeLimit - 1),
+      redis.smembers(SECURITY_SEEN_IDS_KEY).catch(() => []),
+    ]);
+    const seenIds = new Set<string>(
+      Array.isArray(seenMembersRaw) ? seenMembersRaw.map((x) => String(x || '').trim()).filter(Boolean) : []
+    );
+    const reports = (Array.isArray(rawItems) ? rawItems : [])
       .map((x) => safeParseJson<FullAuditReportRecord>(x))
-      .filter((x): x is FullAuditReportRecord => Boolean(x && x.id))
-      .map((r) => ({
+      .filter((x): x is FullAuditReportRecord => Boolean(x && x.id));
+    if (reports.length === 0) return [];
+    const dismissedKeys = reports.map((r) => `aqari:audit_report_dismissed:${r.id}`);
+    const dismissedVals = await redis.mget<string[]>(...dismissedKeys).catch(() => []);
+    return reports.map((r, idx) => {
+      const dismissedIso = dismissedVals?.[idx] ? String(dismissedVals[idx]) : null;
+      const isSeen = Boolean(r.seen_at || r.hidden_from_security || seenIds.has(r.id) || dismissedIso);
+      return {
         ...r,
         created_at: r.created_at || r.finished_at || r.started_at,
-        seen_at: r.seen_at || null,
-        hidden_from_security: Boolean(r.hidden_from_security || r.seen_at),
-      }));
+        seen_at: r.seen_at || dismissedIso || null,
+        hidden_from_security: isSeen,
+      };
+    });
   });
 }
 
-export async function markAuditReportSeenInDb(reportId: string): Promise<{ updated: boolean; seen_at: string }> {
+export async function markAuditReportSeenInDb(
+  reportId: string
+): Promise<{ updated: boolean; alreadyDismissed: boolean; seen_at: string }> {
   const target = String(reportId || '').trim();
   const nowIso = new Date().toISOString();
   return withRedis(async (redis) => {
@@ -5101,12 +5229,31 @@ export async function markAuditReportSeenInDb(reportId: string): Promise<{ updat
       .map((x) => safeParseJson<FullAuditReportRecord>(x))
       .filter((x): x is FullAuditReportRecord => Boolean(x && x.id));
     let changed = false;
+    let alreadyDismissed = false;
+
+    if (target && target !== 'all') {
+      const existingDismissed = await redis.get<string>(`aqari:audit_report_dismissed:${target}`).catch(() => null);
+      if (existingDismissed) {
+        alreadyDismissed = true;
+      }
+      const existingReportRaw = await redis.get<string>(`aqari:audit_report:${target}`).catch(() => null);
+      const existingReport = safeParseJson<FullAuditReportRecord>(existingReportRaw);
+      if (existingReport) {
+        const seenVal = existingReport.seen_at || existingDismissed || nowIso;
+        await redis.set(
+          `aqari:audit_report:${target}`,
+          JSON.stringify({ ...existingReport, seen_at: seenVal, hidden_from_security: true })
+        );
+      }
+    }
+
     const next = list.map((r) => {
       if (!target || target === 'all' || r.id === target) {
         if (!r.seen_at || !r.hidden_from_security) {
           changed = true;
           return { ...r, seen_at: r.seen_at || nowIso, hidden_from_security: true };
         }
+        alreadyDismissed = true;
       }
       return r;
     });
@@ -5118,18 +5265,22 @@ export async function markAuditReportSeenInDb(reportId: string): Promise<{ updat
       }
       await tx.exec();
     }
-    // Permanently track seen IDs (even for log-derived security alerts or empty audit reports list)
+    // Permanently track dismissed IDs in Redis so dismiss is always idempotent (200, never 404)
     if (!target || target === 'all') {
       await redis.set(SECURITY_SEEN_BEFORE_KEY, nowIso);
       for (const r of list) {
         await redis.sadd(SECURITY_SEEN_IDS_KEY, r.id);
+        await redis.set(`aqari:audit_report_dismissed:${r.id}`, r.seen_at || nowIso);
       }
       changed = true;
     } else {
       await redis.sadd(SECURITY_SEEN_IDS_KEY, target);
-      changed = true;
+      if (!alreadyDismissed) {
+        await redis.set(`aqari:audit_report_dismissed:${target}`, nowIso);
+        changed = true;
+      }
     }
-    return { updated: changed, seen_at: nowIso };
+    return { updated: changed, alreadyDismissed, seen_at: nowIso };
   });
 }
 

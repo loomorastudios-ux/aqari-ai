@@ -951,6 +951,8 @@ export function getMissingServerEnvDiagnostics(): {
   paddleWebhookSecretConfigured: boolean;
   sessionSecretConfigured: boolean;
   resendApiKeyConfigured: boolean;
+  cronSecretConfigured: boolean;
+  vapidConfigured: boolean;
 } {
   const coreKeys = [
     'ADMIN_TOKEN',
@@ -991,6 +993,10 @@ export function getMissingServerEnvDiagnostics(): {
   const missingExtraPieces = extraCreditKeys.filter((k) => !configured[k]);
   const extraPiecesConfigured = missingExtraPieces.length === 0;
   const allPaddlePricesConfigured = missingPaddlePrices.length === 0;
+  const cronSecretConfigured = Boolean(cleanEnvStr(getEnv('CRON_SECRET')));
+  const vapidConfigured = Boolean(
+    cleanEnvStr(getEnv('VAPID_PUBLIC_KEY')) && cleanEnvStr(getEnv('VAPID_PRIVATE_KEY'))
+  );
 
   return {
     missing,
@@ -1006,6 +1012,8 @@ export function getMissingServerEnvDiagnostics(): {
     paddleWebhookSecretConfigured: Boolean(configured.PADDLE_WEBHOOK_SECRET),
     sessionSecretConfigured: Boolean(configured.SESSION_SECRET),
     resendApiKeyConfigured: Boolean(configured.RESEND_API_KEY),
+    cronSecretConfigured,
+    vapidConfigured,
   };
 }
 

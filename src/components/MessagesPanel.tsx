@@ -192,6 +192,9 @@ export const MessagesPanel: React.FC<MessagesPanelProps> = ({
           )
         );
         onUnreadChange?.(serverUnread);
+        try {
+          window.dispatchEvent(new Event('aqari:notifications-updated'));
+        } catch {}
       }
     } catch {
       // Keep UI responsive; next poll retries cleanly

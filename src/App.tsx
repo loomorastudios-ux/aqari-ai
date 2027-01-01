@@ -986,8 +986,18 @@ function AppContent() {
       cancellationEligibility: meData?.cancellationEligibility ?? data?.cancellationEligibility ?? null,
       termsAcceptedAt: meData?.terms_accepted_at ?? data?.user?.terms_accepted_at ?? existing?.termsAcceptedAt ?? null,
       ageConfirmed18Plus: Boolean(meData?.age_confirmed_18_plus ?? data?.user?.age_confirmed_18_plus ?? existing?.ageConfirmed18Plus),
-      birthYear: typeof (meData?.birthYear ?? data?.user?.birthYear ?? existing?.birthYear) === 'number' ? Number(meData?.birthYear ?? data?.user?.birthYear ?? existing?.birthYear) : null,
-      ageConfirmedAt: meData?.ageConfirmedAt ?? data?.user?.ageConfirmedAt ?? existing?.ageConfirmedAt ?? null,
+      birthYear:
+        meData && 'birthYear' in meData
+          ? typeof meData.birthYear === 'number'
+            ? Number(meData.birthYear)
+            : null
+          : typeof (data?.user?.birthYear ?? existing?.birthYear) === 'number'
+          ? Number(data?.user?.birthYear ?? existing?.birthYear)
+          : null,
+      ageConfirmedAt:
+        meData && 'ageConfirmedAt' in meData
+          ? meData.ageConfirmedAt || null
+          : data?.user?.ageConfirmedAt ?? existing?.ageConfirmedAt ?? null,
       underageBlocked: Boolean(meData?.underage_blocked ?? data?.user?.underage_blocked ?? existing?.underageBlocked),
       marketingUnsubscribed: Boolean(meData?.marketing_unsubscribed ?? data?.user?.marketing_unsubscribed ?? existing?.marketingUnsubscribed),
       expiryEmailSent: false,
@@ -4521,17 +4531,7 @@ function AppContent() {
           </div>
         </div>
       )}
-      {user?.email &&
-        (!user.birthYear || !user.ageConfirmedAt) &&
-        (() => {
-          try {
-            const raw = localStorage.getItem(`aqari_terms_gate_v1:${user.email.trim().toLowerCase()}`);
-            const parsed = raw ? JSON.parse(raw) : null;
-            return !parsed?.accepted || !parsed?.birthYear || !parsed?.ageConfirmedAt;
-          } catch {
-            return true;
-          }
-        })() && (
+      {user?.email && (!user.birthYear || !user.ageConfirmedAt) && (
           <AgeTermsGateModal
             userEmail={user.email}
             lang={lang}
