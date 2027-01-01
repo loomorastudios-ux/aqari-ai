@@ -123,15 +123,15 @@ export const CinematicSplash: React.FC<CinematicSplashProps> = ({ lang = 'en' })
               style={{ animationDelay: '0.35s' }}
               className="dz-draw"
             />
+            {/* Subtle inner gold glow outline after draw completes */}
+            <path
+              pathLength={1}
+              d="M52 80 L108 80 C150 80 162 104 162 128 C162 156 146 174 108 174 L52 174 Z"
+              fill="url(#dzGoldStroke)"
+              className="dz-svg-tint"
+              aria-hidden="true"
+            />
           </svg>
-
-          {/* Soft crossfade to exact attached gold logo once lines complete */}
-          <img
-            src="/logo-main.png"
-            alt="DARZONIQ AI"
-            className="dz-emblem-fill pointer-events-none absolute inset-0 w-full h-full object-contain rounded-2xl"
-            style={{ clipPath: 'inset(0% 0% 31% 0%)' }}
-          />
         </div>
 
         {/* Staggered DARZONIQ letters fading up */}

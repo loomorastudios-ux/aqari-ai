@@ -348,8 +348,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         filter: nextFilter,
         page: String(nextPage),
         limit: '20',
+        t: String(Date.now()),
       }).toString();
-      const res = await fetch(`/api/app?${qs}`, { credentials: 'include' });
+      const res = await fetch(`/api/app?${qs}`, { credentials: 'include', cache: 'no-store' });
       if (res.status === 403 || res.status === 401) {
         handleAdminUnauthorized();
         return;
@@ -1219,11 +1220,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setActionMsg(null);
     try {
       const [appDetailRes, forensicRes] = await Promise.all([
-        fetch(`/api/app?action=adminGetUser&email=${encodeURIComponent(email)}`, {
+        fetch(`/api/app?action=adminGetUser&email=${encodeURIComponent(email)}&t=${Date.now()}`, {
           credentials: 'include',
+          cache: 'no-store',
         }),
-        fetch(`/api/admin?action=user&email=${encodeURIComponent(email)}`, {
+        fetch(`/api/admin?action=user&email=${encodeURIComponent(email)}&t=${Date.now()}`, {
           credentials: 'include',
+          cache: 'no-store',
         }),
       ]);
       if (appDetailRes.ok) {
@@ -1231,9 +1234,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const forensicData = forensicRes.ok ? await forensicRes.json() : {};
         const fu = forensicData?.user || {};
         const u = appData.user || {};
+        const birthYear =
+          typeof u.birthYear === 'number'
+            ? u.birthYear
+            : typeof fu.birthYear === 'number'
+            ? fu.birthYear
+            : null;
+        const ageConfirmedAt = u.ageConfirmedAt || fu.ageConfirmedAt || null;
+        const underageBlocked = Boolean(u.underage_blocked ?? fu.underage_blocked);
         const merged = {
           ...fu,
           ...u,
+          birthYear,
+          age:
+            typeof birthYear === 'number'
+              ? Math.max(0, new Date().getUTCFullYear() - birthYear)
+              : null,
+          ageConfirmed: Boolean(typeof birthYear === 'number' && ageConfirmedAt && !underageBlocked),
+          ageConfirmedAt,
+          underage_blocked: underageBlocked,
           displayPlan: u.plan || fu.displayPlan || 'FREE',
           planKey: u.planKey || fu.plan || 'free',
         };
@@ -2220,6 +2239,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <span className="text-zinc-500">Expiry: </span>
                         <span className="text-zinc-300">{expStr ? String(expStr).slice(0, 10) : '-'}</span>
                       </div>
+                      <div className="col-span-2">
+                        <span className="text-zinc-500">Age: </span>
+                        {u.underage_blocked ? (
+                          <span className="text-rose-400 font-bold">Under 18 Blocked ({u.age ?? '—'})</span>
+                        ) : u.ageConfirmed && typeof u.age === 'number' ? (
+                          <span className="text-emerald-300 font-bold">{u.age} ✓ Confirmed</span>
+                        ) : (
+                          <span className="text-amber-300 font-bold">Pending</span>
+                        )}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -2247,6 +2276,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <th className="py-3 px-4">Expiry Date</th>
                   <th className="py-3 px-4">Pieces</th>
                   <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Age</th>
                   <th className="py-3 px-4">Total Paid ($)</th>
                   <th className="py-3 px-4">Action</th>
                 </tr>
@@ -2254,13 +2284,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <tbody className="divide-y divide-white/[0.06] text-zinc-300">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="py-8 text-center text-zinc-500">
+                    <td colSpan={9} className="py-8 text-center text-zinc-500">
                       Loading forensic user database...
                     </td>
                   </tr>
                 ) : users.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="py-8 text-center text-zinc-500">
+                    <td colSpan={9} className="py-8 text-center text-zinc-500">
                       No matching user records found.
                     </td>
                   </tr>
@@ -2319,6 +2349,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           >
                             {u.status}
                           </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          {u.underage_blocked ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300">
+                              Under 18 ({u.age ?? '—'})
+                            </span>
+                          ) : u.ageConfirmed && typeof u.age === 'number' ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300">
+                              {u.age} ✓
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300">
+                              Pending
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-emerald-400 font-bold">
                           ${u.totalPaidUSD || 0}
@@ -4089,7 +4134,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </strong>{' '}
                   (Used {selectedUser.analysesCount ?? selectedUser.analyses_used ?? 0} /{' '}
                   {selectedUser.totalAnalyses ?? selectedUser.analyses_total ?? 0}) • Last Active:{' '}
-                  {selectedUser.lastActive ? String(selectedUser.lastActive).slice(0, 10) : '-'}
+                  {selectedUser.lastActive ? String(selectedUser.lastActive).slice(0, 10) : '-'} • Age:{' '}
+                  {selectedUser.underage_blocked ? (
+                    <strong className="text-rose-400">Under 18 Blocked ({selectedUser.age ?? '—'})</strong>
+                  ) : selectedUser.ageConfirmed && typeof selectedUser.age === 'number' ? (
+                    <strong className="text-emerald-300">
+                      {selectedUser.age} (Confirmed {String(selectedUser.ageConfirmedAt || '').slice(0, 10)})
+                    </strong>
+                  ) : (
+                    <strong className="text-amber-300">Pending</strong>
+                  )}
                 </div>
               </div>
 

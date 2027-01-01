@@ -6616,12 +6616,14 @@ export default async function handler(req: any, res: any) {
               created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
               birthYear: typeof u.birthYear === 'number' ? u.birthYear : null,
               age: typeof u.birthYear === 'number' ? Math.max(0, new Date().getUTCFullYear() - u.birthYear) : null,
+              ageConfirmed: Boolean(typeof u.birthYear === 'number' && u.ageConfirmedAt && !u.underage_blocked),
               ageConfirmedAt: u.ageConfirmedAt || null,
               underage_blocked: Boolean(u.underage_blocked),
             };
           })
         );
 
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
@@ -6670,6 +6672,7 @@ export default async function handler(req: any, res: any) {
         const daysLeft =
           pk === 'free' || !endMs ? null : Math.max(0, Math.ceil((endMs - now) / (24 * 60 * 60 * 1000)));
         const usage = await getUserFeatureUsageFromDb(qEmail).catch(() => null);
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
@@ -6694,6 +6697,7 @@ export default async function handler(req: any, res: any) {
             created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
             birthYear: typeof (u as any).birthYear === 'number' ? (u as any).birthYear : null,
             age: typeof (u as any).birthYear === 'number' ? Math.max(0, new Date().getUTCFullYear() - (u as any).birthYear) : null,
+            ageConfirmed: Boolean(typeof (u as any).birthYear === 'number' && (u as any).ageConfirmedAt && !(u as any).underage_blocked),
             ageConfirmedAt: (u as any).ageConfirmedAt || null,
             underage_blocked: Boolean((u as any).underage_blocked),
           },
@@ -7173,7 +7177,37 @@ export default async function handler(req: any, res: any) {
         const allReqs = await getEnterpriseInquiriesFromDb();
         const total = allReqs.length;
         const startIdx = (pageVal - 1) * limitVal;
-        const slice = allReqs.slice(startIdx, startIdx + limitVal);
+        const sliceRaw = allReqs.slice(startIdx, startIdx + limitVal);
+        const nowTs = Date.now();
+        const slice = await Promise.all(
+          sliceRaw.map(async (item: any) => {
+            const reqEmail = normalizeEmail(item?.corporateEmail || item?.email || '');
+            if (!reqEmail) return item;
+            const liveUser = await getUserFromDb(reqEmail).catch(() => null);
+            if (!liveUser) return item;
+            const livePlan = normalizePlanKey(liveUser.plan);
+            const liveEnd = Number(liveUser.license_end || 0);
+            const isActiveCustom = livePlan === 'institutional' && (!liveEnd || liveEnd > nowTs);
+            if (isActiveCustom) {
+              const expiryIso =
+                liveUser.contract_end_date ||
+                (liveEnd > 0 ? new Date(liveEnd).toISOString() : item.expiry || item.expiryDate || null);
+              const livePieces = Math.max(0, Number(liveUser.analyses_left ?? liveUser.custom_analyses_limit ?? 0));
+              return {
+                ...item,
+                status: 'Active',
+                pieces: livePieces || Number(item.approvedPieces ?? item.pieces ?? 0),
+                approvedPieces: livePieces || Number(item.approvedPieces ?? item.pieces ?? 0),
+                durationDays: Number(item.durationDays ?? item.days ?? item.approvedDays ?? 30),
+                days: Number(item.durationDays ?? item.days ?? item.approvedDays ?? 30),
+                expiry: expiryIso,
+                expiryDate: expiryIso,
+              };
+            }
+            return item;
+          })
+        );
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
@@ -7270,12 +7304,15 @@ export default async function handler(req: any, res: any) {
         const { updated: updatedInquiry } = await updateEnterpriseInquiryStatusInDb({
           requestId,
           email: targetEmail,
-          status: 'approved',
+          status: 'Active',
           actor: adminAuth.email,
           note: String(body.reason || `Approved ${entPlanLabel} (${entPieces} pieces, ${entDays}d)`),
           plan: entPlanLabel,
           pieces: entPieces,
           days: entDays,
+          durationDays: entDays,
+          expiry: expiryIso,
+          expiryDate: expiryIso,
         });
 
         await recordAdminAuditLogEverywhere({
@@ -10290,6 +10327,22 @@ export default async function handler(req: any, res: any) {
                 activated_by: 'paddle-verify',
                 discount_code: txnData?.discount_id || null,
               }).catch(() => {});
+              await updateEnterpriseInquiryStatusInDb({
+                requestId: String(cd.requestId || '').trim() || undefined,
+                email: loginEmail,
+                status: 'Active',
+                actor: 'paddle-verify',
+                note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via payment ${txnData.id}`,
+                plan: entPlan,
+                pieces: nextBalance,
+                days: entDays,
+                durationDays: entDays,
+                expiry: new Date(entExpiryMs).toISOString(),
+                expiryDate: new Date(entExpiryMs).toISOString(),
+                orderId: String(txnData.id),
+                customPackageId: entPackageId,
+              }).catch(() => {});
+              await invalidateAdminStatsCache().catch(() => {});
             }
             const entLicense = await computeServerLicenseStatus(updatedEntUser, pricing);
             return res.status(200).json({
@@ -13117,7 +13170,7 @@ export default async function handler(req: any, res: any) {
             success: true,
             thread,
             recipient: 'loomorastudios@gmail.com',
-            message: 'Sent to Senior Analyst (loomorastudios@gmail.com) - Reply within 24h',
+            message: 'Sent - We will contact you in the in-app chat within 48 hours.',
           });
         }
 
@@ -13285,7 +13338,7 @@ export default async function handler(req: any, res: any) {
           success: true,
           referenceId,
           requestType: reqType,
-          message: `${reqType} request confirmed (${referenceId}). Our analyst desk will respond within 24h.`,
+          message: `${reqType} request confirmed (${referenceId}). We will contact you in the in-app chat within 48 hours.`,
         });
       }
 
@@ -16928,6 +16981,21 @@ export default async function handler(req: any, res: any) {
                 },
                 ip: getClientIp(req),
               }).catch(() => {});
+              await updateEnterpriseInquiryStatusInDb({
+                requestId: String(cd.requestId || '').trim() || undefined,
+                email: targetEmail,
+                status: 'Active',
+                actor: 'paddle-webhook',
+                note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via webhook ${orderId}`,
+                plan: entPlan,
+                pieces: nextBalance,
+                days: entDays,
+                durationDays: entDays,
+                expiry: new Date(entExpiryMs).toISOString(),
+                expiryDate: new Date(entExpiryMs).toISOString(),
+                orderId,
+                customPackageId: entPackageId,
+              }).catch(() => {});
               await invalidateAdminStatsCache().catch(() => {});
             }
           } else if (isCreditPackPurchase && matchedCreditPack) {
@@ -19919,36 +19987,48 @@ Return JSON with:
           });
         }
         const body = parsedBody;
-        const companyCheck = validateSafeText(body.companyName || body.firmName || '', 'companyName', { required: true, maxLen: 120 });
-        const notesCheck = validateSafeText(body.notes || '', 'notes', { maxLen: 2000 });
-        const seatsCheck = validateFiniteNumber(body.seats ?? 50, 'seats', { min: 1, max: 500, defaultValue: 50 });
-        const assetsCheck = validateFiniteNumber(body.assetsCount ?? 1000, 'assetsCount', { min: 1, max: 10000, defaultValue: 1000 });
-        const contactEmail = normalizeEmail(body.email || '');
+        const sessionEmail = normalizeEmail((await getSessionEmailFromReq(req)) || '');
+        const contactEmail = sessionEmail || normalizeEmail(body.email || '');
+        const piecesCheck = validateFiniteNumber(body.pieces ?? body.requestedPieces, 'pieces', {
+          min: 1,
+          max: 1000000,
+          defaultValue: 0,
+        });
+        const rawDuration = Number(body.durationDays ?? body.days ?? 30);
+        const durationDays = rawDuration === 360 ? 360 : rawDuration === 30 ? 30 : 0;
 
-        if (!companyCheck.ok || !notesCheck.ok || !seatsCheck.ok || !assetsCheck.ok || !contactEmail || !contactEmail.includes('@')) {
-          return res.status(400).json({
+        if (!contactEmail || !contactEmail.includes('@')) {
+          return res.status(401).json({
             success: false,
-            error:
-              (!companyCheck.ok && companyCheck.error) ||
-              (!notesCheck.ok && notesCheck.error) ||
-              (!seatsCheck.ok && seatsCheck.error) ||
-              (!assetsCheck.ok && assetsCheck.error) ||
-              'Organization / Company Name and a valid Corporate Email are required.',
+            error: 'Please sign in first to submit a custom package request.',
           });
         }
-        const companyName = companyCheck.value;
-        const seats = Math.round(seatsCheck.value);
-        const assetsCount = Math.round(assetsCheck.value);
-        const notes = notesCheck.value;
+        if (!piecesCheck.ok || piecesCheck.value < 1) {
+          return res.status(400).json({
+            success: false,
+            error: (!piecesCheck.ok && piecesCheck.error) || 'Please enter a valid number of pieces (1 or more).',
+          });
+        }
+        if (!durationDays) {
+          return res.status(400).json({
+            success: false,
+            error: 'Duration must be 30 or 360 days.',
+          });
+        }
 
+        const pieces = Math.round(piecesCheck.value);
+        const existingUser = await getUserFromDb(contactEmail).catch(() => null);
         const now = Date.now();
         const inquiry = {
           id: `ent_${now.toString(36).toUpperCase()}`,
-          companyName,
           email: contactEmail,
-          seats,
-          assetsCount,
-          notes,
+          userId: existingUser?.userId || existingUser?.client_id || undefined,
+          clientId: existingUser?.client_id || undefined,
+          pieces,
+          durationDays,
+          days: durationDays,
+          companyName: existingUser?.name || contactEmail.split('@')[0],
+          status: 'Pending',
           createdAt: new Date(now).toISOString(),
         };
 
@@ -19957,22 +20037,22 @@ Return JSON with:
         await createNotificationInDb({
           user_email: 'loomorastudios@gmail.com',
           type: 'enterprise_request',
-          title: `طلب مؤسسة جديد من ${contactEmail}`,
-          body: `${companyName} — مقاعد: ${seats}، عقارات: ${assetsCount}`,
+          title: `طلب باقة مخصصة جديد من ${contactEmail}`,
+          body: `القطع: ${pieces} — المدة: ${durationDays} يوم`,
           link: '/admin',
         }).catch(() => {});
 
         await dispatchEmailAlert({
           to: 'loomorastudios@gmail.com',
-          subject: `DARZONIQ ENTERPRISE Contract Inquiry (${inquiry.id}) - ${companyName}`,
-          text: `Organization: ${companyName}\nCorporate Email: ${contactEmail}\nRequested Seats (Custom per contract): ${seats}\nPortfolio Assets Scope (Custom per contract): ${assetsCount}\nNotes:\n${notes || 'N/A'}\nSubmitted: ${inquiry.createdAt}`,
+          subject: `DARZONIQ Custom Package Request (${inquiry.id}) - ${pieces} pieces / ${durationDays} days`,
+          text: `Email: ${contactEmail}\nRequested Pieces: ${pieces}\nDuration: ${durationDays} days\nSubmitted: ${inquiry.createdAt}`,
           eventType: 'enterprise_inquiry',
         }).catch(() => {});
 
         return res.status(200).json({
           success: true,
           inquiry,
-          message: 'Request sent. We will contact you within 24h at your Corporate Email.',
+          message: 'We will contact you in the in-app chat within 48 hours.',
         });
       }
 
@@ -20810,10 +20890,14 @@ Return JSON with:
           },
           { syncCredits: false }
         );
+        await invalidateAdminStatsCache().catch(() => {});
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
           birthYear: birthYearNum,
+          age: calculatedAge,
+          ageConfirmed: true,
           ageConfirmedAt: acceptedIso,
           terms_accepted_at: acceptedIso,
           age_confirmed_18_plus: true,

@@ -93,13 +93,10 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
   const [refundAccepted, setRefundAccepted] = useState<boolean>(false);
   const [highlightPolicy, setHighlightPolicy] = useState<boolean>(false);
 
-  // Enterprise Contract Inquiry Modal State
+  // Custom Package Request Modal State (pieces + duration only)
   const [showEnterpriseModal, setShowEnterpriseModal] = useState<boolean>(false);
-  const [entCompany, setEntCompany] = useState<string>('');
-  const [entEmail, setEntEmail] = useState<string>('');
-  const [entSeats, setEntSeats] = useState<string>('50');
-  const [entAssets, setEntAssets] = useState<string>('1000');
-  const [entNotes, setEntNotes] = useState<string>('');
+  const [entPieces, setEntPieces] = useState<string>('500');
+  const [entDurationDays, setEntDurationDays] = useState<30 | 360>(30);
   const [entSubmitting, setEntSubmitting] = useState<boolean>(false);
   const [entSuccessMsg, setEntSuccessMsg] = useState<string | null>(null);
   const [copiedDeskEmail, setCopiedDeskEmail] = useState<boolean>(false);
@@ -395,8 +392,14 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
   const handleSubmitEnterpriseInquiry = async (e: React.FormEvent) => {
     e.preventDefault();
     setEntSuccessMsg(null);
-    if (!entCompany.trim() || !entEmail.trim()) {
-      showError('Please enter your Organization / Company Name and Corporate Email.');
+    if (!user?.email) {
+      showError(isAr ? 'يرجى تسجيل الدخول أولاً لإرسال طلب باقة مخصصة.' : 'Please sign in first to submit a custom package request.');
+      onOpenAuth();
+      return;
+    }
+    const parsedPieces = Math.floor(Number(sanitizeEnglishDigitsOnly(entPieces) || 0));
+    if (!Number.isFinite(parsedPieces) || parsedPieces < 1) {
+      showError(isAr ? 'يرجى إدخال عدد القطع (1 أو أكثر).' : 'Please enter a valid number of pieces (1 or more).');
       return;
     }
     setEntSubmitting(true);
@@ -404,25 +407,25 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
       const res = await fetch('/api/app?action=enterprise-request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
-          companyName: entCompany.trim(),
-          email: entEmail.trim(),
-          seats: Number(sanitizeEnglishDigitsOnly(entSeats) || 50),
-          assetsCount: Number(sanitizeEnglishDigitsOnly(entAssets) || 1000),
-          notes: entNotes.trim(),
+          email: user.email,
+          pieces: parsedPieces,
+          durationDays: entDurationDays,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        showError(data?.error || 'Unable to submit enterprise request.');
+        showError(data?.error || (isAr ? 'تعذر إرسال طلب الباقة المخصصة.' : 'Unable to submit custom package request.'));
         return;
       }
-      const confirmText = 'Request sent. We will contact you within 24h at your Corporate Email.';
+      const confirmText = isAr
+        ? 'سنتواصل معك عبر المحادثة داخل التطبيق خلال 48 ساعة.'
+        : 'We will contact you in the in-app chat within 48 hours.';
       setEntSuccessMsg(confirmText);
       showSuccess(confirmText);
-      setEntNotes('');
     } catch (err: any) {
-      showError(err?.message || 'Network error submitting enterprise request.');
+      showError(err?.message || (isAr ? 'خطأ في الشبكة أثناء إرسال الطلب.' : 'Network error submitting custom package request.'));
     } finally {
       setEntSubmitting(false);
     }
@@ -1163,9 +1166,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
               <Briefcase className="w-4 h-4" />
               <span>DARZONIQ ENTERPRISE CONTRACT DESK</span>
             </div>
-            <h3 className="text-xl font-bold text-white">Contact via Email / Messages</h3>
+            <h3 className="text-xl font-bold text-white">
+              {isAr ? 'طلب باقة مخصصة' : 'Request Custom Package'}
+            </h3>
             <p className="text-xs text-zinc-400 mt-1">
-              Enterprise access has no online self-serve checkout or public fee. Final pricing, analysis quotas, team seats, portfolio caps, API limits &amp; SLA are configured per written contract directly with our Admin desk.
+              {isAr
+                ? 'اختر عدد القطع المطلوبة والمدة فقط. سنتواصل معك عبر المحادثة داخل التطبيق خلال 48 ساعة.'
+                : 'Select only your required pieces count and duration. We will contact you in the in-app chat within 48 hours.'}
             </p>
             {entSuccessMsg && (
               <div className="mt-4 p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-mono flex items-start gap-2">
@@ -1173,80 +1180,59 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
                 <span>{entSuccessMsg}</span>
               </div>
             )}
-            <form onSubmit={handleSubmitEnterpriseInquiry} className="mt-4 space-y-3.5">
+            <form onSubmit={handleSubmitEnterpriseInquiry} className="mt-5 space-y-4">
               <div>
-                <label className="block text-[11px] font-mono text-zinc-300 mb-1">Organization / Fund Name *</label>
+                <label className="block text-[11px] font-mono text-zinc-300 mb-1.5">
+                  {isAr ? 'عدد القطع المطلوبة *' : 'Number of Pieces *'}
+                </label>
                 <input
-                  type="text"
+                  type="number"
+                  inputMode="numeric"
+                  dir="ltr"
+                  lang="en"
                   required
-                  value={entCompany}
-                  onChange={(e) => setEntCompany(e.target.value)}
-                  placeholder="e.g. Muscat Sovereign Capital LLC"
-                  className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 text-sm text-white focus:border-sky-400 outline-none"
+                  min={1}
+                  max={1000000}
+                  value={entPieces}
+                  onChange={(e) => setEntPieces(sanitizeEnglishDigitsOnly(e.target.value))}
+                  placeholder="500"
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
+                  className="w-full px-3.5 py-3 rounded-xl bg-black/60 border border-white/15 text-base text-white font-mono focus:border-sky-400 outline-none"
                 />
               </div>
+
               <div>
-                <label className="block text-[11px] font-mono text-zinc-300 mb-1">Corporate Email *</label>
-                <input
-                  type="email"
-                  required
-                  value={entEmail}
-                  onChange={(e) => setEntEmail(e.target.value)}
-                  placeholder="e.g. ceo@yourfund.com"
-                  className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 text-sm text-white focus:border-sky-400 outline-none"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-mono text-zinc-300 mb-1">Requested Team Seats</label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    dir="ltr"
-                    lang="en"
-                    min={1}
-                    max={500}
-                    placeholder="50"
-                    value={entSeats}
-                    onChange={(e) => setEntSeats(sanitizeEnglishDigitsOnly(e.target.value))}
-                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                    className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 text-sm text-white font-mono focus:border-sky-400 outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-mono text-zinc-300 mb-1">Requested Portfolio Assets</label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    dir="ltr"
-                    lang="en"
-                    min={1}
-                    max={10000}
-                    placeholder="1000"
-                    value={entAssets}
-                    onChange={(e) => setEntAssets(sanitizeEnglishDigitsOnly(e.target.value))}
-                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                    className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 text-sm text-white font-mono focus:border-sky-400 outline-none"
-                  />
+                <label className="block text-[11px] font-mono text-zinc-300 mb-1.5">
+                  {isAr ? 'المدة *' : 'Duration *'}
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  {([30, 360] as const).map((d) => {
+                    const selected = entDurationDays === d;
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setEntDurationDays(d)}
+                        className={`py-3 px-4 rounded-xl border text-sm font-mono font-bold transition cursor-pointer ${
+                          selected
+                            ? 'bg-sky-500/20 border-sky-400 text-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.2)]'
+                            : 'bg-black/60 border-white/15 text-zinc-300 hover:border-white/30'
+                        }`}
+                      >
+                        <span dir="ltr">{d}</span> {isAr ? 'يوم' : 'days'}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <div>
-                <label className="block text-[11px] font-mono text-zinc-300 mb-1">ERP/CRM, Custom Risk Model &amp; SLA Notes</label>
-                <textarea
-                  rows={3}
-                  value={entNotes}
-                  onChange={(e) => setEntNotes(e.target.value)}
-                  placeholder="Specify ERP/CRM integration needs, custom underwriting templates, or onboarding timeline..."
-                  className="w-full px-3 py-2.5 rounded-xl bg-black/60 border border-white/15 text-sm text-white focus:border-sky-400 outline-none"
-                />
-              </div>
+
               <button
                 type="submit"
                 disabled={entSubmitting}
                 className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-black font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
               >
                 {entSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
-                <span>Submit Enterprise Contract Request</span>
+                <span>{isAr ? 'إرسال طلب الباقة المخصصة' : 'Submit Custom Package Request'}</span>
               </button>
             </form>
 

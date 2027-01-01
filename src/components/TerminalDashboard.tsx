@@ -3536,7 +3536,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       setAnalystAttachedId('');
       setAnalystReplyBy('');
       setAnalystChatOpen(true);
-      showToast('Sent - Analyst will reply within 24h');
+      showToast('Sent - We will contact you in the in-app chat within 48 hours.');
     } catch {
       showToast('Network error sending message to analyst.');
     } finally {

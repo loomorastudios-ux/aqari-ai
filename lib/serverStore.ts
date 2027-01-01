@@ -1029,7 +1029,7 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
     terms_accepted_at: raw?.terms_accepted_at || null,
     age_confirmed_18_plus: Boolean(raw?.age_confirmed_18_plus),
     birthYear: typeof raw?.birthYear === 'number' && Number.isFinite(raw.birthYear) ? Math.floor(raw.birthYear) : null,
-    ageConfirmedAt: raw?.ageConfirmedAt || raw?.terms_accepted_at || null,
+    ageConfirmedAt: raw?.ageConfirmedAt || null,
     underage_blocked: Boolean(raw?.underage_blocked),
     marketing_unsubscribed: Boolean(raw?.marketing_unsubscribed),
     marketing_unsubscribed_at: raw?.marketing_unsubscribed_at || null,
@@ -2044,6 +2044,11 @@ export interface AdminUserSummary {
   lastActive: string | null;
   createdAt: string | null;
   totalPaidUSD: number;
+  birthYear: number | null;
+  age: number | null;
+  ageConfirmed: boolean;
+  ageConfirmedAt: string | null;
+  underage_blocked: boolean;
 }
 
 function projectAdminUserSummary(u: ServerUserRecord, now = Date.now()): AdminUserSummary {
@@ -2125,6 +2130,11 @@ function projectAdminUserSummary(u: ServerUserRecord, now = Date.now()): AdminUs
         : null,
     createdAt: createdIso,
     totalPaidUSD: Number(u.total_paid_usd || 0),
+    birthYear: typeof u.birthYear === 'number' ? u.birthYear : null,
+    age: typeof u.birthYear === 'number' ? Math.max(0, new Date().getUTCFullYear() - u.birthYear) : null,
+    ageConfirmed: Boolean(typeof u.birthYear === 'number' && u.ageConfirmedAt && !u.underage_blocked),
+    ageConfirmedAt: u.ageConfirmedAt || null,
+    underage_blocked: Boolean(u.underage_blocked),
   };
 }
 
@@ -2821,12 +2831,17 @@ export async function getEnterpriseInquiriesFromDb(): Promise<any[]> {
 export async function updateEnterpriseInquiryStatusInDb(params: {
   requestId?: string;
   email?: string;
-  status: 'approved' | 'rejected' | 'pending' | 'resolved';
+  status: 'Active' | 'active' | 'approved' | 'rejected' | 'pending' | 'resolved';
   actor?: string;
   note?: string;
   plan?: string;
   pieces?: number;
   days?: number;
+  durationDays?: number;
+  expiry?: string;
+  expiryDate?: string;
+  orderId?: string;
+  customPackageId?: string;
 }): Promise<{ updated: any | null; list: any[] }> {
   return withRedis(async (redis) => {
     const raw = await redis.get<string>(ENTERPRISE_INQUIRIES_KEY);
@@ -2835,26 +2850,40 @@ export async function updateEnterpriseInquiryStatusInDb(params: {
     const reqId = String(params.requestId || '').trim();
     const targetEmail = normalizeEmail(params.email || '');
     const nowIso = new Date().toISOString();
+    const isActivating =
+      params.status === 'Active' || params.status === 'active' || params.status === 'approved';
+    const effDays = params.durationDays ?? params.days ?? 30;
+    const effExpiry = params.expiry || params.expiryDate || null;
     let updated: any | null = null;
     const nextList = list.map((item) => {
       if (!item) return item;
       const itemId = String(item.id || item.requestId || '').trim();
       const itemEmail = normalizeEmail(item.corporateEmail || item.email || '');
-      const matches =
-        (reqId && itemId && itemId === reqId) ||
-        (!reqId && targetEmail && itemEmail && itemEmail === targetEmail);
-      if (matches && !updated) {
+      const itemStatus = String(item.status || 'Pending').toLowerCase();
+      const matchesById = Boolean(reqId && itemId && itemId === reqId);
+      const matchesByEmail = Boolean(
+        !reqId && targetEmail && itemEmail && itemEmail === targetEmail && itemStatus !== 'rejected'
+      );
+      if ((matchesById || matchesByEmail) && !updated) {
         updated = {
           ...item,
           status: params.status,
           updatedAt: nowIso,
-          ...(params.status === 'approved'
+          ...(isActivating
             ? {
+                activatedAt: nowIso,
                 approvedAt: nowIso,
                 approvedBy: params.actor || 'admin',
                 approvedPlan: params.plan || 'Enterprise Custom',
-                approvedPieces: params.pieces ?? 999,
-                approvedDays: params.days ?? 30,
+                ...(typeof params.pieces === 'number'
+                  ? { pieces: params.pieces, approvedPieces: params.pieces }
+                  : {}),
+                durationDays: effDays,
+                days: effDays,
+                approvedDays: effDays,
+                ...(effExpiry ? { expiry: effExpiry, expiryDate: effExpiry } : {}),
+                ...(params.orderId ? { orderId: params.orderId } : {}),
+                ...(params.customPackageId ? { customPackageId: params.customPackageId } : {}),
               }
             : {}),
           ...(params.status === 'rejected'

@@ -102,6 +102,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [desktopSidebarVisible, setDesktopSidebarVisible] = useState(true);
   const [isScrolledDesktop, setIsScrolledDesktop] = useState(false);
+  const [desktopSidebarSettled, setDesktopSidebarSettled] = useState(false);
   const [activeSectionId, setActiveSectionId] = useState<string>('properties');
   const [emailCopied, setEmailCopied] = useState(false);
   const [messagesOpen, setMessagesOpen] = useState(false);
@@ -146,11 +147,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   useEffect(() => {
-    const handleScroll = () => {
+    let rafId = 0;
+    let debounceTimer = 0;
+
+    const applyScrollState = () => {
       if (typeof window === 'undefined') return;
       const y = window.scrollY;
-      setIsScrolledDesktop(y > 140);
-      setIsScrolledMobile(y >= 600);
+      // Strict hysteresis (show >= 700, hide <= 500) to prevent scroll-boundary flicker
+      setIsScrolledDesktop((prev) => (y >= 700 ? true : y <= 500 ? false : prev));
+      setIsScrolledMobile((prev) => (y >= 700 ? true : y <= 500 ? false : prev));
 
       let currentActive = 'properties';
       const viewportOffset = 180;
@@ -162,15 +167,37 @@ export const Navbar: React.FC<NavbarProps> = ({
           currentActive = link.id;
         }
       }
-      setActiveSectionId(currentActive);
+      setActiveSectionId((prev) => (prev === currentActive ? prev : currentActive));
     };
 
-    handleScroll();
+    const handleScroll = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        if (debounceTimer) window.clearTimeout(debounceTimer);
+        debounceTimer = window.setTimeout(applyScrollState, 50);
+      });
+    };
+
+    applyScrollState();
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+    };
   }, []);
 
-  // Auto show/hide on mobile (<1024px) based on scrollY >= 600 without fighting manual user preference
+  // Wait until docked sidebar finishes sliding in before dimming desktop topnav
+  useEffect(() => {
+    if (isScrolledDesktop && desktopSidebarVisible) {
+      const t = window.setTimeout(() => setDesktopSidebarSettled(true), 300);
+      return () => window.clearTimeout(t);
+    }
+    setDesktopSidebarSettled(false);
+    return undefined;
+  }, [isScrolledDesktop, desktopSidebarVisible]);
+
+  // Auto show/hide on mobile (<1024px) using hysteresis state without fighting manual user preference
   useEffect(() => {
     if (typeof window === 'undefined' || window.innerWidth >= 1024) return;
     if (isScrolledMobile) {
@@ -313,24 +340,32 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <TooltipProvider delayDuration={200}>
-      {/* Desktop Docked Left Sidebar on Scroll */}
-      {isScrolledDesktop && (
-        <>
-          {!desktopSidebarVisible ? (
-            <button
-              type="button"
-              onClick={() => setDesktopSidebarVisible(true)}
-              className="hidden lg:flex fixed left-4 top-4 z-50 items-center gap-2 px-3 py-2.5 rounded-xl bg-black/90 border border-[#D4AF37]/50 text-[#D4AF37] text-xs font-mono font-bold shadow-xl hover:bg-zinc-900 cursor-pointer transition"
-              aria-label="Show navigation sidebar"
-            >
-              <PanelLeftOpen className="w-4 h-4" />
-              <span>{isAr ? 'القائمة' : 'Menu'}</span>
-            </button>
-          ) : (
-            <aside
-              aria-label="Docked Section Navigation Sidebar"
-              className="hidden lg:flex fixed left-3 top-3 bottom-3 w-60 z-40 flex-col justify-between rounded-2xl bg-black/95 border border-white/15 backdrop-blur-2xl p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)]"
-            >
+      {/* Desktop Docked Left Sidebar on Scroll (always mounted for smooth transition, hysteresis 700/500) */}
+      <div className="hidden lg:block">
+        <button
+          type="button"
+          onClick={() => setDesktopSidebarVisible(true)}
+          aria-hidden={!(isScrolledDesktop && !desktopSidebarVisible)}
+          className={`fixed left-4 top-4 z-50 flex items-center gap-2 px-3 py-2.5 rounded-xl bg-black/90 border border-[#D4AF37]/50 text-[#D4AF37] text-xs font-mono font-bold shadow-xl hover:bg-zinc-900 cursor-pointer transition-all duration-300 ease-out ${
+            isScrolledDesktop && !desktopSidebarVisible
+              ? 'opacity-100 translate-x-0 pointer-events-auto'
+              : 'opacity-0 -translate-x-4 pointer-events-none'
+          }`}
+          aria-label="Show navigation sidebar"
+        >
+          <PanelLeftOpen className="w-4 h-4" />
+          <span>{isAr ? 'القائمة' : 'Menu'}</span>
+        </button>
+
+        <aside
+          aria-label="Docked Section Navigation Sidebar"
+          aria-hidden={!(isScrolledDesktop && desktopSidebarVisible)}
+          className={`fixed left-3 top-3 bottom-3 w-60 z-40 flex flex-col justify-between rounded-2xl bg-black/95 border border-white/15 backdrop-blur-2xl p-4 shadow-[0_20px_60px_rgba(0,0,0,0.85)] transition-all duration-300 ease-out will-change-transform ${
+            isScrolledDesktop && desktopSidebarVisible
+              ? 'translate-x-0 opacity-100 pointer-events-auto'
+              : '-translate-x-[115%] opacity-0 pointer-events-none'
+          }`}
+        >
               <div className="space-y-4 overflow-y-auto pr-1">
                 <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
                   <a
@@ -471,9 +506,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 )}
               </div>
             </aside>
-          )}
-        </>
-      )}
+      </div>
 
       {/* Mobile (<1024px) Scroll-Triggered Left Sidebar (260px max 80vw, overlay z-40, toggle z-50) */}
       <div className="lg:hidden">
@@ -755,8 +788,8 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         <nav
           aria-label="Primary Navigation"
-          className={`bg-black/85 backdrop-blur-2xl border-b border-white/[0.08] px-3 sm:px-5 lg:px-8 py-2.5 transition-all ${
-            isScrolledDesktop ? 'lg:hidden' : ''
+          className={`bg-black/85 backdrop-blur-2xl border-b border-white/[0.08] px-3 sm:px-5 lg:px-8 py-2.5 transition-opacity duration-300 ease-out ${
+            desktopSidebarSettled ? 'lg:opacity-0 lg:pointer-events-none' : 'lg:opacity-100'
           }`}
         >
           <div className="max-w-7xl mx-auto w-full min-w-0">

@@ -1056,6 +1056,7 @@ export default async function handler(req: any, res: any) {
               refundEvaluation: refundEval,
               birthYear: typeof u.birthYear === 'number' ? u.birthYear : null,
               age: typeof u.birthYear === 'number' ? Math.max(0, new Date().getUTCFullYear() - u.birthYear) : null,
+              ageConfirmed: Boolean(typeof u.birthYear === 'number' && u.ageConfirmedAt && !u.underage_blocked),
               ageConfirmedAt: u.ageConfirmedAt || null,
               underage_blocked: Boolean(u.underage_blocked),
             };
