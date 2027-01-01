@@ -180,7 +180,7 @@ export const CREDIT_COSTS: Record<CreditActionKey, number> = {
   'run-analysis': 1,
   'find-deals': 1,
   'get-forecast': 1,
-  'export': 1,
+  'export': 0,
   'extract-from-file': 1,
   'run-file-analysis': 1,
   'studio-generate': 2,

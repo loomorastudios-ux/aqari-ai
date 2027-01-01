@@ -984,10 +984,10 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
             </div>
             <h3 className="text-lg font-bold text-white">Need Extra Pieces Without Changing Your Plan?</h3>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Pieces deduct by compute cost: Standard Underwriting / Deal Finder / Forecast / File Extraction / PDF Export ={' '}
+              Pieces deduct only for analysis runs: Standard Underwriting / Deal Finder / Forecast / File Extraction ={' '}
               <strong className="text-white">{CREDIT_COSTS['run-analysis']} Piece</strong> • AI Due Diligence / Portfolio Optimizer / Advisor / AI Studio ={' '}
               <strong className="text-white">{CREDIT_COSTS['run-due-diligence']} Pieces</strong> • Multi-Document Due Diligence Audit ={' '}
-              <strong className="text-white">{CREDIT_COSTS['due-diligence-docs']} Pieces</strong>. Standalone Extra Pieces have zero day expiry and remain active even if your main plan expires.
+              <strong className="text-white">{CREDIT_COSTS['due-diligence-docs']} Pieces</strong>. PDF, Excel &amp; Memorandum exports cost <strong className="text-emerald-300">0 Pieces</strong> (included with active tier permissions). Standalone Extra Pieces never expire by days.
             </p>
             {user && (
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs font-mono text-emerald-300">

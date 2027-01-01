@@ -56,7 +56,12 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   const hasMeFeatures = Array.isArray(user?.features) && user.features.length > 0;
   const planKey = normalizePlanKey(user?.plan);
   const planCfg = PLANS[planKey];
-  const isActiveUser = Boolean(user && user.subscriptionStatus !== 'expired');
+  const isActiveUser = Boolean(
+    user &&
+      user.subscriptionStatus !== 'expired' &&
+      !user.packageExpired &&
+      !(user.locked && (user.lockReason === 'expired' || user.status === 'expired'))
+  );
   const canExportPdf = Boolean(isActiveUser && canUseFeature(planKey, 'pdfExport'));
   const isWatermarkedTier = planKey === 'free';
   const currentSavedCount = (user?.savedAnalyses || []).length;
@@ -130,7 +135,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
       downloadMemorandumPdf({
         title: property.title,
         city: property.city,
-        userEmail: user?.email || 'licensed@aqari.ai',
+        userEmail: user?.email || 'licensed@darzoniq.ai',
         planDisplay: planCfg.displayName,
         metricsLines,
         notes: property.microLocationText,
@@ -222,8 +227,8 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                   <Download className="w-4 h-4 text-[#D4AF37]" />
                   <span>
                     {isWatermarkedTier
-                      ? 'EXPORT 1-PAGE FREE PREVIEW (1 cr)'
-                      : 'EXPORT PDF (1 cr)'}
+                      ? 'EXPORT 1-PAGE FREE PREVIEW'
+                      : 'EXPORT PDF'}
                   </span>
                 </>
               )}
@@ -415,7 +420,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                   ? 'EXPORT PDF (UPGRADE)'
                   : downloadSuccess
                   ? 'PDF EXPORTED'
-                  : 'EXPORT PDF (1 cr)'}
+                  : 'EXPORT PDF'}
               </span>
             </button>
             {onSaveAnalysis && (

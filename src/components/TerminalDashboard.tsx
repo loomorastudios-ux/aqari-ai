@@ -855,22 +855,31 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   );
   const countdownText = !isFreePlan && endsAt ? formatTimeLeft(msRemaining) : null;
 
-  const analysesRemaining = isPackageExpired
-    ? creditsBalance
-    : !isCreditsLoaded
-    ? 0
-    : license.analysesLeft;
   const planAnalysesRemaining = isPackageExpired
+    ? 0
+    : !isCreditsLoaded
     ? 0
     : typeof user.planAnalysesLeft === 'number'
     ? Math.max(0, user.planAnalysesLeft)
-    : Math.max(0, analysesRemaining - creditsBalance);
+    : Math.max(0, license.analysesLeft - creditsBalance);
+  const analysesRemaining = !isCreditsLoaded
+    ? 0
+    : isPackageExpired
+    ? creditsBalance
+    : typeof user.planAnalysesLeft === 'number'
+    ? planAnalysesRemaining + creditsBalance
+    : Math.max(0, license.analysesLeft);
+  const isPlanExpiredBlocked = Boolean(
+    isPackageExpired ||
+      (user.locked && (user.lockReason === 'expired' || user.status === 'expired'))
+  );
   const isAccountLocked = Boolean(
     (user.locked && !isCreditsOnlyMode) ||
       (isPackageExpired && creditsBalance <= 0) ||
       (!isPackageExpired && isCreditsLoaded && analysesRemaining <= 0)
   );
-  const canUsePackageFeatures = !isAccountLocked && !isPackageExpired;
+  // Exports and non-metered plan features depend strictly on active plan + not expired (never on pieces balance).
+  const canUsePackageFeatures = !isPlanExpiredBlocked;
   const lockReasonKind: 'expired' | 'exhausted' | null = isAccountLocked
     ? isPackageExpired || user.lockReason === 'expired' || user.status === 'expired'
       ? 'expired'
@@ -879,8 +888,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const analysesLeftStr = !isCreditsLoaded
     ? 'Loading...'
     : isCreditsOnlyMode
-    ? `${creditsBalance} Credits (Package Expired)`
-    : `${analysesRemaining} analyses left`;
+    ? `${analysesRemaining} Pieces (Plan: 0 + Extra: ${creditsBalance} • Package Expired)`
+    : creditsBalance > 0
+    ? `${analysesRemaining} Pieces (Plan: ${planAnalysesRemaining} + Extra: ${creditsBalance})`
+    : `${analysesRemaining} Pieces`;
 
   const meFeatures: string[] = useMemo(() => {
     if (Array.isArray(user.features) && user.features.length > 0) {
@@ -922,14 +933,33 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     (isFreePlan && analysesRemaining <= 0
       ? 'You used your 3 free analyses. Buy a plan or credits to continue.'
       : isCreditsOnlyMode
-      ? `Your ${planDisplayName} plan expired. You still have ${creditsBalance} Credits. Buy a plan to unlock full features, or continue with credits.`
+      ? `Your ${planDisplayName} plan expired. You still have ${creditsBalance} Extra Pieces. Buy a plan to unlock full features, or continue with Extra Pieces.`
       : isPackageExpired
       ? `Your ${planDisplayName} expired${expiryDateFormatted ? ` on ${expiryDateFormatted}` : ''}. Renew to continue. No auto-charge was made.`
-      : `No analyses left for ${planDisplayName}. Buy a plan or credits to continue.`);
+      : `No Pieces left for ${planDisplayName}. Buy a plan or Extra Pieces to continue.`);
+
+  const expiredBannerMessage = `Your ${planDisplayName} expired${expiryDateFormatted ? ` on ${expiryDateFormatted}` : ''}. Renew to export or continue.`;
 
   const applyServerLockFromResponse = (data: any) => {
     if (!data?.locked) return;
-    const nextLeft = typeof data.analyses_left === 'number' ? data.analyses_left : 0;
+    const isExp = Boolean(
+      data.package_expired ?? (data.status === 'expired' || data.reason === 'expired')
+    );
+    const nextExtra =
+      typeof data.extra_credits === 'number'
+        ? data.extra_credits
+        : typeof data.credits_balance === 'number'
+        ? data.credits_balance
+        : creditsBalance;
+    const nextPlanLeft = isExp
+      ? 0
+      : typeof data.plan_analyses_left === 'number'
+      ? data.plan_analyses_left
+      : typeof data.analyses_left === 'number'
+      ? Math.max(0, data.analyses_left - nextExtra)
+      : 0;
+    const nextLeft =
+      typeof data.analyses_left === 'number' ? data.analyses_left : nextPlanLeft + nextExtra;
     onUpdateUser({
       ...user,
       status: data.status || data.reason || 'exhausted',
@@ -939,8 +969,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       analysesLeft: nextLeft,
       freeAnalyses: nextLeft,
       freeAnalysesLeft: nextLeft,
-      packageExpired: Boolean(data.package_expired ?? (data.status === 'expired')),
-      subscriptionStatus: data.status === 'expired' ? 'expired' : user.subscriptionStatus,
+      planAnalysesLeft: nextPlanLeft,
+      extraCredits: nextExtra,
+      creditsBalance: nextExtra,
+      packageExpired: isExp,
+      subscriptionStatus: isExp ? 'expired' : user.subscriptionStatus,
     });
   };
 
@@ -958,7 +991,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const canMemorandumPdf =
     canUsePackageFeatures && canUseFeature(license.planKey, 'memorandumPdf');
   const canWhiteLabelReports =
-    canUsePackageFeatures && canUseFeature(license.planKey, 'whiteLabelReports');
+    canUsePackageFeatures &&
+    (license.planKey === 'institutional'
+      ? user.whiteLabelEnabled !== false
+      : canUseFeature(license.planKey, 'whiteLabelReports'));
   const canPortfolioAgg =
     canUsePackageFeatures &&
     (meFeatures.includes('Multi-asset Portfolio Aggregation') || canUseFeature(license.planKey, 'portfolioAggregation'));
@@ -986,7 +1022,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
     canUsePackageFeatures && canUseFeature(license.planKey, 'globalOptimizer');
   const canInstitutionalAdvisor =
     canUsePackageFeatures && canUseFeature(license.planKey, 'institutionalAdvisor');
-  const canSaveProperty = !isAccountLocked && maxSaved > 0;
+  const canSaveProperty = !isPlanExpiredBlocked && maxSaved > 0;
 
   const loadWebhookLogs = async () => {
     if (!isOwnerAdmin) return;
@@ -2169,7 +2205,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
 
-      const nextLeft = Number(data.analyses_left ?? Math.max(0, analysesRemaining - 1));
+      const nextExtraCredits =
+        typeof data.extra_credits === 'number'
+          ? data.extra_credits
+          : planAnalysesRemaining > 0
+          ? creditsBalance
+          : Math.max(0, creditsBalance - 1);
+      const nextPlanLeft =
+        typeof data.plan_analyses_left === 'number'
+          ? data.plan_analyses_left
+          : isPackageExpired
+          ? 0
+          : Math.max(0, planAnalysesRemaining - 1);
+      const nextLeft = Number(data.analyses_left ?? nextPlanLeft + nextExtraCredits);
       const nextTotal = Number(data.analyses_total ?? user.analysesTotal ?? license.analysesLimit);
       const createdAtVal = String(data.created_at || data.last_results?.deal_finder?.created_at || new Date().toISOString());
       const dealsArr = Array.isArray(data.deals) ? data.deals : [];
@@ -2182,6 +2230,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         analysesLeft: nextLeft,
         freeAnalyses: nextLeft,
         freeAnalysesLeft: nextLeft,
+        planAnalysesLeft: nextPlanLeft,
+        extraCredits: nextExtraCredits,
+        creditsBalance: nextExtraCredits,
         successfulAnalyses: Number(data.successful_analyses ?? (user.successfulAnalyses ?? 0) + 1),
         cancellationEligibility: data.cancellationEligibility ?? user.cancellationEligibility,
         lastResults: data.last_results ?? user.lastResults,
@@ -2293,7 +2344,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
 
-      const nextLeft = Number(data.analyses_left ?? Math.max(0, analysesRemaining - 1));
+      const nextExtraCredits =
+        typeof data.extra_credits === 'number'
+          ? data.extra_credits
+          : planAnalysesRemaining > 0
+          ? creditsBalance
+          : Math.max(0, creditsBalance - 1);
+      const nextPlanLeft =
+        typeof data.plan_analyses_left === 'number'
+          ? data.plan_analyses_left
+          : isPackageExpired
+          ? 0
+          : Math.max(0, planAnalysesRemaining - 1);
+      const nextLeft = Number(data.analyses_left ?? nextPlanLeft + nextExtraCredits);
       const nextTotal = Number(data.analyses_total ?? user.analysesTotal ?? license.analysesLimit);
       const fcCreated = String(data.created_at || data.forecast?.generatedAt || new Date().toISOString());
       lastHydratedSigRef.current.forecast = `${fcCreated}|${data.forecast.city}|${data.forecast.period}`;
@@ -2304,6 +2367,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         analysesLeft: nextLeft,
         freeAnalyses: nextLeft,
         freeAnalysesLeft: nextLeft,
+        planAnalysesLeft: nextPlanLeft,
+        extraCredits: nextExtraCredits,
+        creditsBalance: nextExtraCredits,
         successfulAnalyses: Number(data.successful_analyses ?? (user.successfulAnalyses ?? 0) + 1),
         cancellationEligibility: data.cancellationEligibility ?? user.cancellationEligibility,
         lastResults: data.last_results ?? user.lastResults,
@@ -2401,8 +2467,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
   const handleExportForecastPdf = async () => {
     if (!fcResult || exportingPdfKey) return;
-    if (isAccountLocked) {
-      showToast(lockBannerMessage);
+    if (isPlanExpiredBlocked) {
+      showToast(expiredBannerMessage);
       onOpenRenewal();
       return;
     }
@@ -2440,7 +2506,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       if (res.status === 403) {
         const err = await res.json().catch(() => ({}));
         if (err?.locked) applyServerLockFromResponse(err);
-        showToast(err?.error || 'PDF quota or tier upgrade required');
+        showToast(err?.error || 'Plan upgrade or active subscription required');
         onOpenRenewal();
         return;
       }
@@ -2450,6 +2516,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ...user,
         ...(typeof nextLeft === 'number'
           ? { analysesLeft: nextLeft, freeAnalyses: nextLeft, freeAnalysesLeft: nextLeft }
+          : {}),
+        ...(typeof data?.plan_analyses_left === 'number' ? { planAnalysesLeft: data.plan_analyses_left } : {}),
+        ...(typeof data?.extra_credits === 'number'
+          ? { extraCredits: data.extra_credits, creditsBalance: data.extra_credits }
           : {}),
         ...(typeof data?.analyses_used === 'number' ? { analysesUsed: data.analyses_used } : {}),
         ...(typeof data?.pdfs_used === 'number' ? { pdfsUsed: data.pdfs_used } : {}),
@@ -2566,7 +2636,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
 
-      const nextLeft = Number(data.analyses_left ?? Math.max(0, analysesRemaining - 2));
+      const nextExtraCredits =
+        typeof data.extra_credits === 'number'
+          ? data.extra_credits
+          : planAnalysesRemaining >= 2
+          ? creditsBalance
+          : Math.max(0, creditsBalance - Math.max(0, 2 - planAnalysesRemaining));
+      const nextPlanLeft =
+        typeof data.plan_analyses_left === 'number'
+          ? data.plan_analyses_left
+          : isPackageExpired
+          ? 0
+          : Math.max(0, planAnalysesRemaining - 2);
+      const nextLeft = Number(data.analyses_left ?? nextPlanLeft + nextExtraCredits);
       const nextTotal = Number(data.analyses_total ?? user.analysesTotal ?? license.analysesLimit);
       const ddCreated = String(data.created_at || data.result?.generatedAt || new Date().toISOString());
       lastHydratedSigRef.current.due_diligence = `${ddCreated}|${data.result.city}|${data.result.riskScore}`;
@@ -2577,6 +2659,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         analysesLeft: nextLeft,
         freeAnalyses: nextLeft,
         freeAnalysesLeft: nextLeft,
+        planAnalysesLeft: nextPlanLeft,
+        extraCredits: nextExtraCredits,
+        creditsBalance: nextExtraCredits,
         successfulAnalyses: Number(data.successful_analyses ?? (user.successfulAnalyses ?? 0) + 1),
         cancellationEligibility: data.cancellationEligibility ?? user.cancellationEligibility,
         lastResults: data.last_results ?? user.lastResults,
@@ -2665,8 +2750,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
   const handleExportDueDiligencePdf = async () => {
     if (!ddResult || exportingPdfKey) return;
-    if (isAccountLocked) {
-      showToast(lockBannerMessage);
+    if (isPlanExpiredBlocked) {
+      showToast(expiredBannerMessage);
       onOpenRenewal();
       return;
     }
@@ -2704,7 +2789,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       const data = await res.json().catch(() => ({}));
       if (res.status === 403) {
         if (data?.locked) applyServerLockFromResponse(data);
-        showToast(data?.error || 'PDF quota or tier upgrade required');
+        showToast(data?.error || 'Plan upgrade or active subscription required');
         onOpenRenewal();
         return;
       }
@@ -2713,6 +2798,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ...user,
         ...(typeof nextLeft === 'number'
           ? { analysesLeft: nextLeft, freeAnalyses: nextLeft, freeAnalysesLeft: nextLeft }
+          : {}),
+        ...(typeof data?.plan_analyses_left === 'number' ? { planAnalysesLeft: data.plan_analyses_left } : {}),
+        ...(typeof data?.extra_credits === 'number'
+          ? { extraCredits: data.extra_credits, creditsBalance: data.extra_credits }
           : {}),
         ...(typeof data?.analyses_used === 'number' ? { analysesUsed: data.analyses_used } : {}),
         ...(typeof data?.pdfs_used === 'number' ? { pdfsUsed: data.pdfs_used } : {}),
@@ -2839,7 +2928,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
 
-      const nextLeft = Number(data.analyses_left ?? Math.max(0, analysesRemaining - 2));
+      const nextExtraCredits =
+        typeof data.extra_credits === 'number'
+          ? data.extra_credits
+          : planAnalysesRemaining >= 2
+          ? creditsBalance
+          : Math.max(0, creditsBalance - Math.max(0, 2 - planAnalysesRemaining));
+      const nextPlanLeft =
+        typeof data.plan_analyses_left === 'number'
+          ? data.plan_analyses_left
+          : isPackageExpired
+          ? 0
+          : Math.max(0, planAnalysesRemaining - 2);
+      const nextLeft = Number(data.analyses_left ?? nextPlanLeft + nextExtraCredits);
       const nextTotal = Number(data.analyses_total ?? user.analysesTotal ?? license.analysesLimit);
       const optCreated = String(data.created_at || data.result?.generatedAt || new Date().toISOString());
       lastHydratedSigRef.current.portfolio_optimizer = `${optCreated}|${(data.result.cities || []).join(',')}|${data.result.totalCapital}`;
@@ -2850,6 +2951,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         analysesLeft: nextLeft,
         freeAnalyses: nextLeft,
         freeAnalysesLeft: nextLeft,
+        planAnalysesLeft: nextPlanLeft,
+        extraCredits: nextExtraCredits,
+        creditsBalance: nextExtraCredits,
         successfulAnalyses: Number(data.successful_analyses ?? (user.successfulAnalyses ?? 0) + 1),
         cancellationEligibility: data.cancellationEligibility ?? user.cancellationEligibility,
         lastResults: data.last_results ?? user.lastResults,
@@ -2941,8 +3045,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
   const handleExportOptimizerPdf = async () => {
     if (!optResult || exportingPdfKey) return;
-    if (isAccountLocked) {
-      showToast(lockBannerMessage);
+    if (isPlanExpiredBlocked) {
+      showToast(expiredBannerMessage);
       onOpenRenewal();
       return;
     }
@@ -2988,6 +3092,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ...user,
         ...(typeof nextLeft === 'number'
           ? { analysesLeft: nextLeft, freeAnalyses: nextLeft, freeAnalysesLeft: nextLeft }
+          : {}),
+        ...(typeof data?.plan_analyses_left === 'number' ? { planAnalysesLeft: data.plan_analyses_left } : {}),
+        ...(typeof data?.extra_credits === 'number'
+          ? { extraCredits: data.extra_credits, creditsBalance: data.extra_credits }
           : {}),
         ...(typeof data?.analyses_used === 'number' ? { analysesUsed: data.analyses_used } : {}),
         ...(typeof data?.pdfs_used === 'number' ? { pdfsUsed: data.pdfs_used } : {}),
@@ -3105,7 +3213,19 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         return;
       }
 
-      const nextLeft = Number(data.analyses_left ?? Math.max(0, analysesRemaining - 2));
+      const nextExtraCredits =
+        typeof data.extra_credits === 'number'
+          ? data.extra_credits
+          : planAnalysesRemaining >= 2
+          ? creditsBalance
+          : Math.max(0, creditsBalance - Math.max(0, 2 - planAnalysesRemaining));
+      const nextPlanLeft =
+        typeof data.plan_analyses_left === 'number'
+          ? data.plan_analyses_left
+          : isPackageExpired
+          ? 0
+          : Math.max(0, planAnalysesRemaining - 2);
+      const nextLeft = Number(data.analyses_left ?? nextPlanLeft + nextExtraCredits);
       const nextTotal = Number(data.analyses_total ?? user.analysesTotal ?? license.analysesLimit);
       const advCreated = String(data.created_at || data.result?.generatedAt || new Date().toISOString());
       lastHydratedSigRef.current.advisor = `${advCreated}|${data.result.city}|${data.result.budget}`;
@@ -3116,6 +3236,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         analysesLeft: nextLeft,
         freeAnalyses: nextLeft,
         freeAnalysesLeft: nextLeft,
+        planAnalysesLeft: nextPlanLeft,
+        extraCredits: nextExtraCredits,
+        creditsBalance: nextExtraCredits,
         successfulAnalyses: Number(data.successful_analyses ?? (user.successfulAnalyses ?? 0) + 1),
         cancellationEligibility: data.cancellationEligibility ?? user.cancellationEligibility,
         lastResults: data.last_results ?? user.lastResults,
@@ -3206,8 +3329,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
   const handleExportAdvisorPdf = async () => {
     if (!advResult || exportingPdfKey) return;
-    if (isAccountLocked) {
-      showToast(lockBannerMessage);
+    if (isPlanExpiredBlocked) {
+      showToast(expiredBannerMessage);
       onOpenRenewal();
       return;
     }
@@ -3253,6 +3376,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ...user,
         ...(typeof nextLeft === 'number'
           ? { analysesLeft: nextLeft, freeAnalyses: nextLeft, freeAnalysesLeft: nextLeft }
+          : {}),
+        ...(typeof data?.plan_analyses_left === 'number' ? { planAnalysesLeft: data.plan_analyses_left } : {}),
+        ...(typeof data?.extra_credits === 'number'
+          ? { extraCredits: data.extra_credits, creditsBalance: data.extra_credits }
           : {}),
         ...(typeof data?.analyses_used === 'number' ? { analysesUsed: data.analyses_used } : {}),
         ...(typeof data?.pdfs_used === 'number' ? { pdfsUsed: data.pdfs_used } : {}),
@@ -3425,6 +3552,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
   const handleExportDealPdf = async (deal: DealFinderDeal) => {
     if (exportingPdfKey) return;
+    if (isPlanExpiredBlocked) {
+      showToast(expiredBannerMessage);
+      onOpenRenewal();
+      return;
+    }
     if (!canPdfExport) {
       showToast('Available in PROFESSIONAL / SOVEREIGN - Upgrade');
       onOpenRenewal();
@@ -3459,7 +3591,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       if (res.status === 403) {
         const err = await res.json().catch(() => ({}));
-        showToast(err?.error || 'PDF quota or tier upgrade required');
+        showToast(err?.error || 'Plan upgrade or active subscription required');
         onOpenRenewal();
         return;
       }
@@ -3469,6 +3601,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ...user,
         ...(typeof nextLeft === 'number'
           ? { analysesLeft: nextLeft, freeAnalyses: nextLeft, freeAnalysesLeft: nextLeft }
+          : {}),
+        ...(typeof data?.plan_analyses_left === 'number' ? { planAnalysesLeft: data.plan_analyses_left } : {}),
+        ...(typeof data?.extra_credits === 'number'
+          ? { extraCredits: data.extra_credits, creditsBalance: data.extra_credits }
           : {}),
         ...(typeof data?.analyses_used === 'number' ? { analysesUsed: data.analyses_used } : {}),
         ...(typeof data?.pdfs_used === 'number' ? { pdfsUsed: data.pdfs_used } : {}),
@@ -3761,8 +3897,20 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ? data.custom_cities
         : [data.cityCard, ...customCities.filter((c) => c.city.toLowerCase() !== data.cityCard.city.toLowerCase())];
 
+      const nextExtraCredits =
+        typeof data.extra_credits === 'number'
+          ? data.extra_credits
+          : planAnalysesRemaining > 0
+          ? creditsBalance
+          : Math.max(0, creditsBalance - 1);
+      const nextPlanLeft =
+        typeof data.plan_analyses_left === 'number'
+          ? data.plan_analyses_left
+          : isPackageExpired
+          ? 0
+          : Math.max(0, planAnalysesRemaining - 1);
       const nextLeft = Number(
-        data.analyses_left ?? data.license?.analysesLeft ?? Math.max(0, analysesRemaining - 1)
+        data.analyses_left ?? data.license?.analysesLeft ?? nextPlanLeft + nextExtraCredits
       );
 
       onUpdateUser({
@@ -3773,6 +3921,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         freeAnalyses: nextLeft,
         freeAnalysesLeft: nextLeft,
         analysesLeft: nextLeft,
+        planAnalysesLeft: nextPlanLeft,
+        extraCredits: nextExtraCredits,
+        creditsBalance: nextExtraCredits,
         successfulAnalyses: data.successful_analyses ?? (user.successfulAnalyses ?? 0) + 1,
         cancellationEligibility: data.cancellationEligibility ?? user.cancellationEligibility,
       });
@@ -4631,8 +4782,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   // Backend-enforced Institutional PDF Memorandum Export
   const handleExportPDF = async (title: string, key = 'main') => {
     if (exportingPdfKey) return;
-    if (isAccountLocked) {
-      showToast(lockBannerMessage);
+    if (isPlanExpiredBlocked) {
+      showToast(expiredBannerMessage);
       onOpenRenewal();
       return;
     }
@@ -4664,7 +4815,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       if (res.status === 403) {
         const err = await res.json().catch(() => ({}));
         if (err?.locked) applyServerLockFromResponse(err);
-        showToast(err?.error || 'PDF quota or plan upgrade required');
+        showToast(err?.error || 'Plan upgrade or active subscription required');
         onOpenRenewal();
         return;
       }
@@ -4674,6 +4825,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         ...user,
         ...(typeof nextLeft === 'number'
           ? { analysesLeft: nextLeft, freeAnalyses: nextLeft, freeAnalysesLeft: nextLeft }
+          : {}),
+        ...(typeof data?.plan_analyses_left === 'number' ? { planAnalysesLeft: data.plan_analyses_left } : {}),
+        ...(typeof data?.extra_credits === 'number'
+          ? { extraCredits: data.extra_credits, creditsBalance: data.extra_credits }
           : {}),
         ...(typeof data?.analyses_used === 'number' ? { analysesUsed: data.analyses_used } : {}),
         ...(typeof data?.pdfs_used === 'number' ? { pdfsUsed: data.pdfs_used } : {}),
@@ -4694,8 +4849,8 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   // Paid-only Excel (.csv) Model Export
   const handleExportExcel = async (title: string) => {
     if (isExportingExcel) return;
-    if (isAccountLocked) {
-      showToast(lockBannerMessage);
+    if (isPlanExpiredBlocked) {
+      showToast(expiredBannerMessage);
       onOpenRenewal();
       return;
     }
@@ -5099,7 +5254,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-amber-950/70 border border-amber-500/50 text-xs font-mono text-amber-200 font-bold uppercase cursor-pointer tabular-nums min-w-0 max-w-[145px] sm:max-w-none min-h-[36px]"
             >
               <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-              <span className="truncate">{creditsBalance} Credits</span>
+              <span className="truncate">{analysesRemaining} Pieces</span>
             </button>
           ) : (
             <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-mono tabular-nums min-w-0 max-w-[145px] sm:max-w-none">
@@ -5218,30 +5373,32 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     </div>
                     {creditsBalance > 0 && (
                       <div className="text-emerald-400 text-[10px] font-bold">
-                        {creditsBalance} Credits Available (Never Expire)
+                        {analysesRemaining} Total Pieces (Plan: 0 + Extra: {creditsBalance} • Never Expire)
                       </div>
                     )}
                   </div>
                 ) : isFreePlan ? (
                   <>
                     <div className="text-[#D4AF37] font-bold leading-snug">
-                      FREE (No Time Expiry) • {analysesRemaining} / 3 runs left
+                      FREE (No Time Expiry) • {analysesRemaining} Total Pieces
                     </div>
                     <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-gradient-to-r from-[#D4AF37] to-emerald-400 transition-all duration-500 rounded-full"
-                        style={{ width: `${Math.min(100, Math.round((analysesRemaining / 3) * 100))}%` }}
+                        style={{ width: `${Math.min(100, Math.round((planAnalysesRemaining / 3) * 100))}%` }}
                       />
                     </div>
                     {creditsBalance > 0 && (
-                      <div className="text-[10px] text-emerald-400">+{creditsBalance} Extra Credits (Never Expire)</div>
+                      <div className="text-[10px] text-emerald-400">
+                        Plan: {planAnalysesRemaining} + Extra: {creditsBalance} = {analysesRemaining} Total
+                      </div>
                     )}
                   </>
                 ) : (
                   <>
                     <div className="text-[#D4AF37] font-bold leading-snug">
                       {isCreditsLoaded
-                        ? `${planDisplayName} • ${daysLeft}d left • ${planAnalysesRemaining} plan left`
+                        ? `${planDisplayName} • ${daysLeft}d left • ${analysesRemaining} Pieces`
                         : `${planDisplayName} • ${daysLeft} days left - Loading...`}
                     </div>
                     <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
@@ -5255,8 +5412,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         Ends {expiryDateFormatted} (No auto-renew){countdownText ? ` • ${countdownText}` : ''}
                       </div>
                     )}
-                    {creditsBalance > 0 && (
-                      <div className="text-[10px] text-emerald-400">+{creditsBalance} Extra Credits (Never Expire)</div>
+                    {isCreditsLoaded && (
+                      <div className="text-[10px] text-emerald-400">
+                        Plan: {planAnalysesRemaining} + Extra: {creditsBalance} = {analysesRemaining} Total
+                      </div>
                     )}
                   </>
                 )}
@@ -7291,10 +7450,10 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                                 {exportingPdfKey === 'main'
                                   ? 'Exporting...'
                                   : canMemorandumPdf
-                                  ? 'EXPORT MEMORANDUM PDF (-1 CREDIT)'
+                                  ? 'EXPORT MEMORANDUM PDF'
                                   : license.planKey === 'free'
-                                  ? 'EXPORT 1-PAGE FREE PREVIEW PDF (-1 CREDIT)'
-                                  : 'EXPORT INVESTMENT PDF (-1 CREDIT)'}
+                                  ? 'EXPORT 1-PAGE FREE PREVIEW PDF'
+                                  : 'EXPORT INVESTMENT PDF'}
                               </span>
                             </Button>
                             {canExcelExport ? (
@@ -8245,7 +8404,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isCreditsLoaded ? `${analysesRemaining} Pieces` : 'Loading...'}</strong>
                 </div>
               </div>
 
@@ -8609,13 +8768,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                             </button>
                             <button
                               type="button"
-                              disabled={isAccountLocked || exportingPdfKey !== null}
+                              disabled={isPlanExpiredBlocked || exportingPdfKey !== null}
                               onClick={() => handleExportDealPdf(deal)}
                               className="w-full px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-bold text-xs cursor-pointer transition flex items-center justify-center gap-1 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               {exportingPdfKey === `deal:${deal.id}` ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (!canPdfExport || isAccountLocked) ? (
+                              ) : (!canPdfExport || isPlanExpiredBlocked) ? (
                                 <Lock className="w-3.5 h-3.5" />
                               ) : null}
                               <span>{exportingPdfKey === `deal:${deal.id}` ? 'Exporting...' : 'Export PDF'}</span>
@@ -8698,13 +8857,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                               </button>
                               <button
                                 type="button"
-                                disabled={isAccountLocked || exportingPdfKey !== null}
+                                disabled={isPlanExpiredBlocked || exportingPdfKey !== null}
                                 onClick={() => handleExportDealPdf(deal)}
                                 className="px-2.5 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-bold text-[11px] cursor-pointer transition flex items-center gap-1 min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 {exportingPdfKey === `deal:${deal.id}` ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
-                                ) : (!canPdfExport || isAccountLocked) ? (
+                                ) : (!canPdfExport || isPlanExpiredBlocked) ? (
                                   <Lock className="w-3 h-3" />
                                 ) : null}
                                 <span>{exportingPdfKey === `deal:${deal.id}` ? 'Exporting...' : 'Export PDF'}</span>
@@ -8756,7 +8915,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isCreditsLoaded ? `${analysesRemaining} Pieces` : 'Loading...'}</strong>
                 </div>
               </div>
 
@@ -9135,13 +9294,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked || exportingPdfKey !== null}
+                      disabled={isPlanExpiredBlocked || exportingPdfKey !== null}
                       onClick={handleExportForecastPdf}
                       className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {exportingPdfKey === 'forecast' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (!canPdfExport || isAccountLocked) ? (
+                      ) : (!canPdfExport || isPlanExpiredBlocked) ? (
                         <Lock className="w-3.5 h-3.5" />
                       ) : (
                         <Download className="w-3.5 h-3.5" />
@@ -9189,7 +9348,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isCreditsLoaded ? `${analysesRemaining} Pieces` : 'Loading...'}</strong>
                 </div>
               </div>
 
@@ -9599,13 +9758,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked || exportingPdfKey !== null}
+                      disabled={isPlanExpiredBlocked || exportingPdfKey !== null}
                       onClick={handleExportDueDiligencePdf}
                       className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {exportingPdfKey === 'dd' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (!canPdfExport || isAccountLocked) ? (
+                      ) : (!canPdfExport || isPlanExpiredBlocked) ? (
                         <Lock className="w-3.5 h-3.5" />
                       ) : (
                         <Download className="w-3.5 h-3.5" />
@@ -9650,14 +9809,30 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   ownershipType: ddOwnershipType,
                 }}
                 persistedDocResult={user.lastResults?.due_diligence_docs || null}
-                onResultCreated={(docResult, billingPatch) => {
+                onResultCreated={(docResult, billingPatch: any) => {
+                  const bpLeft = typeof billingPatch?.analysesLeft === 'number' ? billingPatch.analysesLeft : analysesRemaining;
+                  const bpExtra =
+                    typeof billingPatch?.extraCredits === 'number'
+                      ? billingPatch.extraCredits
+                      : planAnalysesRemaining > 0
+                      ? creditsBalance
+                      : Math.max(0, bpLeft);
+                  const bpPlanLeft =
+                    typeof billingPatch?.planAnalysesLeft === 'number'
+                      ? billingPatch.planAnalysesLeft
+                      : isPackageExpired
+                      ? 0
+                      : Math.max(0, bpLeft - bpExtra);
                   onUpdateUser({
                     ...user,
                     ...(typeof billingPatch?.analysesLeft === 'number'
                       ? {
-                          analysesLeft: billingPatch.analysesLeft,
-                          freeAnalyses: billingPatch.analysesLeft,
-                          freeAnalysesLeft: billingPatch.analysesLeft,
+                          analysesLeft: bpLeft,
+                          freeAnalyses: bpLeft,
+                          freeAnalysesLeft: bpLeft,
+                          planAnalysesLeft: bpPlanLeft,
+                          extraCredits: bpExtra,
+                          creditsBalance: bpExtra,
                         }
                       : {}),
                     ...(typeof billingPatch?.analysesUsed === 'number'
@@ -9691,7 +9866,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isCreditsLoaded ? `${analysesRemaining} Pieces` : 'Loading...'}</strong>
                 </div>
               </div>
 
@@ -10081,13 +10256,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked || exportingPdfKey !== null}
+                      disabled={isPlanExpiredBlocked || exportingPdfKey !== null}
                       onClick={handleExportOptimizerPdf}
                       className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {exportingPdfKey === 'optimizer' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (!canPdfExport || isAccountLocked) ? (
+                      ) : (!canPdfExport || isPlanExpiredBlocked) ? (
                         <Lock className="w-3.5 h-3.5" />
                       ) : (
                         <Download className="w-3.5 h-3.5" />
@@ -10135,7 +10310,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </h2>
                 </div>
                 <div className="text-xs font-mono text-zinc-400">
-                  Pieces Remaining: <strong className="text-[#D4AF37]">{isAccountLocked ? '0 Pieces' : `${analysesRemaining} Pieces`}</strong>
+                  Pieces Remaining: <strong className="text-[#D4AF37]">{isCreditsLoaded ? `${analysesRemaining} Pieces` : 'Loading...'}</strong>
                 </div>
               </div>
 
@@ -10433,13 +10608,13 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
 
                     <button
                       type="button"
-                      disabled={isAccountLocked || exportingPdfKey !== null}
+                      disabled={isPlanExpiredBlocked || exportingPdfKey !== null}
                       onClick={handleExportAdvisorPdf}
                       className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer transition flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {exportingPdfKey === 'advisor' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (!canPdfExport || isAccountLocked) ? (
+                      ) : (!canPdfExport || isPlanExpiredBlocked) ? (
                         <Lock className="w-3.5 h-3.5" />
                       ) : (
                         <Download className="w-3.5 h-3.5" />
@@ -10482,6 +10657,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 planDisplay={license.displayName}
                 currentCurrency={currentCurrency}
                 isAccountLocked={isAccountLocked}
+                isPlanExpired={isPlanExpiredBlocked}
                 lockBannerMessage={lockBannerMessage}
                 analysesLeftStr={analysesLeftStr}
                 canPdfExport={canPdfExport}
@@ -10491,14 +10667,30 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 isFreeTier={license.planKey === 'free'}
                 branding={canWhiteLabelReports ? user.branding || null : null}
                 persistedReport={user.lastResults?.file_analysis || null}
-                onReportCreated={(report, billingPatch) => {
+                onReportCreated={(report, billingPatch: any) => {
+                  const bpLeft = typeof billingPatch?.analysesLeft === 'number' ? billingPatch.analysesLeft : analysesRemaining;
+                  const bpExtra =
+                    typeof billingPatch?.extraCredits === 'number'
+                      ? billingPatch.extraCredits
+                      : planAnalysesRemaining > 0
+                      ? creditsBalance
+                      : Math.max(0, bpLeft);
+                  const bpPlanLeft =
+                    typeof billingPatch?.planAnalysesLeft === 'number'
+                      ? billingPatch.planAnalysesLeft
+                      : isPackageExpired
+                      ? 0
+                      : Math.max(0, bpLeft - bpExtra);
                   onUpdateUser({
                     ...user,
                     ...(typeof billingPatch?.analysesLeft === 'number'
                       ? {
-                          analysesLeft: billingPatch.analysesLeft,
-                          freeAnalyses: billingPatch.analysesLeft,
-                          freeAnalysesLeft: billingPatch.analysesLeft,
+                          analysesLeft: bpLeft,
+                          freeAnalyses: bpLeft,
+                          freeAnalysesLeft: bpLeft,
+                          planAnalysesLeft: bpPlanLeft,
+                          extraCredits: bpExtra,
+                          creditsBalance: bpExtra,
                         }
                       : {}),
                     ...(typeof billingPatch?.analysesUsed === 'number'
@@ -10557,18 +10749,36 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                 aiListingsUsed={user.aiListingsUsed ?? 0}
                 aiListingLimit={user.aiListingLimit ?? PLANS[license.planKey].aiListingLimit}
                 isAccountLocked={isAccountLocked}
+                isPlanExpired={isPlanExpiredBlocked}
                 isFreeTier={license.planKey === 'free'}
+                canPdfExport={canPdfExport}
                 canMemorandumPdf={canMemorandumPdf}
                 branding={canWhiteLabelReports ? user.branding || null : null}
                 persistedDraft={user.lastResults?.property_studio || null}
-                onUsageUpdate={(patch) => {
+                onUsageUpdate={(patch: any) => {
+                  const pLeft = typeof patch.analysesLeft === 'number' ? patch.analysesLeft : analysesRemaining;
+                  const pExtra =
+                    typeof patch.extraCredits === 'number'
+                      ? patch.extraCredits
+                      : planAnalysesRemaining > 0
+                      ? creditsBalance
+                      : Math.max(0, pLeft);
+                  const pPlanLeft =
+                    typeof patch.planAnalysesLeft === 'number'
+                      ? patch.planAnalysesLeft
+                      : isPackageExpired
+                      ? 0
+                      : Math.max(0, pLeft - pExtra);
                   onUpdateUser({
                     ...user,
                     ...(typeof patch.analysesLeft === 'number'
                       ? {
-                          analysesLeft: patch.analysesLeft,
-                          freeAnalyses: patch.analysesLeft,
-                          freeAnalysesLeft: patch.analysesLeft,
+                          analysesLeft: pLeft,
+                          freeAnalyses: pLeft,
+                          freeAnalysesLeft: pLeft,
+                          planAnalysesLeft: pPlanLeft,
+                          extraCredits: pExtra,
+                          creditsBalance: pExtra,
                         }
                       : {}),
                     ...(typeof patch.analysesUsed === 'number'
@@ -10583,14 +10793,30 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   });
                 }}
                 onOpenRenewal={onOpenRenewal}
-                onDraftSaved={(draft, billingPatch) => {
+                onDraftSaved={(draft, billingPatch: any) => {
+                  const bpLeft = typeof billingPatch?.analysesLeft === 'number' ? billingPatch.analysesLeft : analysesRemaining;
+                  const bpExtra =
+                    typeof billingPatch?.extraCredits === 'number'
+                      ? billingPatch.extraCredits
+                      : planAnalysesRemaining > 0
+                      ? creditsBalance
+                      : Math.max(0, bpLeft);
+                  const bpPlanLeft =
+                    typeof billingPatch?.planAnalysesLeft === 'number'
+                      ? billingPatch.planAnalysesLeft
+                      : isPackageExpired
+                      ? 0
+                      : Math.max(0, bpLeft - bpExtra);
                   onUpdateUser({
                     ...user,
                     ...(typeof billingPatch?.analysesLeft === 'number'
                       ? {
-                          analysesLeft: billingPatch.analysesLeft,
-                          freeAnalyses: billingPatch.analysesLeft,
-                          freeAnalysesLeft: billingPatch.analysesLeft,
+                          analysesLeft: bpLeft,
+                          freeAnalyses: bpLeft,
+                          freeAnalysesLeft: bpLeft,
+                          planAnalysesLeft: bpPlanLeft,
+                          extraCredits: bpExtra,
+                          creditsBalance: bpExtra,
                         }
                       : {}),
                     ...(typeof billingPatch?.analysesUsed === 'number'
@@ -11403,48 +11629,50 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </Card>
                 </FadeInCard>
 
-                {/* CARD 2: MY CREDITS */}
+                {/* CARD 2: TOTAL BALANCE (PLAN + EXTRA) */}
                 <FadeInCard>
                   <Card className="p-5 sm:p-6 rounded-3xl border border-emerald-500/30 bg-black/60 h-full flex flex-col justify-between gap-4">
                     <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] pb-3.5">
                       <div>
                         <div className="text-[10px] font-mono uppercase tracking-[0.18em] text-emerald-400">
-                          CARD 2 • MY CREDITS
+                          CARD 2 • TOTAL BALANCE (PLAN + EXTRA)
                         </div>
                         <h3 className="text-xl font-bold text-white mt-1">
                           <span className="text-emerald-400 font-mono">
-                            {isCreditsLoaded ? <CountUpNumber value={creditsBalance} /> : '--'}
+                            {isCreditsLoaded ? <CountUpNumber value={analysesRemaining} /> : '--'}
                           </span>{' '}
-                          Credits Balance
+                          Total Pieces
                         </h3>
                       </div>
                       <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold uppercase bg-emerald-500/15 border border-emerald-500/40 text-emerald-300">
-                        Expires: Never
+                        Extra: {isCreditsLoaded ? creditsBalance : '--'} (Never Expires)
                       </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-3 font-mono text-xs">
                       <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.06]">
-                        <span className="text-[10px] text-zinc-400 uppercase block mb-1">Credits Expiration</span>
-                        <strong className="text-sm font-bold text-emerald-400">Never Expires</strong>
+                        <span className="text-[10px] text-zinc-400 uppercase block mb-1">Breakdown</span>
+                        <strong className="text-sm font-bold text-emerald-400">
+                          {isCreditsLoaded ? `Plan: ${planAnalysesRemaining} + Extra: ${creditsBalance}` : '--'}
+                        </strong>
                       </div>
                       <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.06]">
                         <span className="text-[10px] text-zinc-400 uppercase block mb-1">Total Available Now</span>
                         <strong className="text-sm font-bold text-white">
-                          {isCreditsLoaded ? `${analysesRemaining} runs` : '--'}
+                          {isCreditsLoaded ? `${analysesRemaining} Pieces` : '--'}
                         </strong>
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1 text-[11px] font-mono text-zinc-400">
-                      <span>Plan analyses deduct first; credits remain safe forever.</span>
+                      <span>Plan pieces deduct first for runs; exports cost 0 pieces.</span>
                       <Button
                         variant="outline"
                         size="sm"
                         onClick={onOpenRenewal}
                         className="border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 shrink-0"
                       >
-                        + Buy Credits
+                        + Buy Extra Pieces
                       </Button>
                     </div>
                   </Card>
@@ -11585,9 +11813,9 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-black/40 border border-white/[0.07] font-mono">
-                      <div className="text-[10px] text-zinc-400 uppercase">PDF Exports / mo</div>
+                      <div className="text-[10px] text-zinc-400 uppercase">PDF Exports (0 Pieces)</div>
                       <div className="text-sm font-bold text-white mt-0.5">
-                        {user.pdfsUsed ?? 0} / {user.investmentPdfLimit ?? PLANS[license.planKey].investmentPdfLimit}
+                        {user.pdfsUsed ?? 0} exported • Plan Gated
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-black/40 border border-white/[0.07] font-mono">
@@ -11745,7 +11973,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   <p className="text-sm font-mono text-zinc-300 tabular-nums">
                     {isFreePlan
                       ? 'Free plan has no time expiry (locks after 3 analyses). Purchased credits never expire.'
-                      : `One-time payment, no renewal — ends ${expiryDateFormatted || `after ${license.daysTotal} days`}. Extra Credits: ${creditsBalance} (Never expire).`}
+                      : `One-time payment, no renewal — ends ${expiryDateFormatted || `after ${license.daysTotal} days`}. Total Balance: ${analysesRemaining} Pieces (Plan: ${planAnalysesRemaining} + Extra: ${creditsBalance}).`}
                   </p>
                   <button
                     type="button"
@@ -11970,9 +12198,11 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                     )}
                   </div>
                   <div>
-                    <span className="text-zinc-500 block mb-0.5">Analyses Quota &amp; Credits</span>
+                    <span className="text-zinc-500 block mb-0.5">Total Pieces (Plan + Extra)</span>
                     <span className="text-emerald-400 font-bold tabular-nums">
-                      {analysesLeftStr} • {creditsBalance} Credits (Never Expire)
+                      {isCreditsLoaded
+                        ? `${analysesRemaining} Total (Plan: ${planAnalysesRemaining} + Extra: ${creditsBalance})`
+                        : 'Loading...'}
                     </span>
                   </div>
                   <div>

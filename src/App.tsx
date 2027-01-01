@@ -1887,7 +1887,7 @@ function AppContent() {
             apiKeyLast4: typeof data.api_key_last4 === 'string' ? data.api_key_last4 : baseUser.apiKeyLast4 ?? null,
             subscriptionPlan: serverPlan,
             subscriptionStatus:
-              serverStatus === 'expired' || serverStatus === 'exhausted'
+              serverPackageExpired || serverStatus === 'expired'
                 ? 'expired'
                 : serverPlan === 'free'
                 ? 'free'

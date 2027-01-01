@@ -32,7 +32,9 @@ interface PropertyStudioTabProps {
   aiListingsUsed?: number;
   aiListingLimit?: number;
   isAccountLocked?: boolean;
+  isPlanExpired?: boolean;
   isFreeTier?: boolean;
+  canPdfExport?: boolean;
   canMemorandumPdf?: boolean;
   branding?: { firmName?: string; logoUrl?: string; accentColor?: string } | null;
   persistedDraft: PropertyStudioDraft | null;
@@ -73,7 +75,9 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
   aiListingsUsed = 0,
   aiListingLimit = 1,
   isAccountLocked = false,
+  isPlanExpired = false,
   isFreeTier = false,
+  canPdfExport = true,
   canMemorandumPdf = false,
   branding = null,
   persistedDraft,
@@ -230,7 +234,8 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
 
   const handleDownloadPdf = async (chosenType: 'listing' | 'memorandum') => {
     if (exportingType) return;
-    if (isAccountLocked) {
+    if (isPlanExpired || !canPdfExport) {
+      setError('Your plan expired or PDF export is locked for your tier.');
       onOpenRenewal?.();
       return;
     }
@@ -719,29 +724,35 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
 
           <button
             type="button"
-            disabled={isAccountLocked || exportingType !== null}
+            disabled={isPlanExpired || exportingType !== null}
             onClick={() => handleDownloadPdf('listing')}
             className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-3 rounded-xl bg-purple-500/20 hover:bg-purple-500 hover:text-black border border-purple-500/40 text-purple-200 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
           >
-            {exportingType === 'listing' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            {exportingType === 'listing' ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isPlanExpired || !canPdfExport ? (
+              <Lock className="w-4 h-4 text-[#D4AF37]" />
+            ) : (
+              <Download className="w-4 h-4" />
+            )}
             <span>
               {exportingType === 'listing'
                 ? 'Exporting...'
                 : isFreeTier
-                ? 'Export Watermarked Listing PDF (-1 CR)'
-                : 'Export Property Listing PDF (-1 CR)'}
+                ? 'Export Watermarked Listing PDF'
+                : 'Export Property Listing PDF'}
             </span>
           </button>
 
           <button
             type="button"
-            disabled={isAccountLocked || exportingType !== null}
+            disabled={isPlanExpired || exportingType !== null}
             onClick={() => handleDownloadPdf('memorandum')}
             className="w-full sm:w-auto min-h-[44px] justify-center px-4 py-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 hover:text-black border border-emerald-500/40 text-emerald-200 font-mono font-bold text-xs cursor-pointer flex items-center gap-2 disabled:opacity-50"
           >
             {exportingType === 'memorandum' ? (
               <Loader2 className="w-4 h-4 animate-spin" />
-            ) : !canMemorandumPdf ? (
+            ) : isPlanExpired || !canMemorandumPdf ? (
               <Lock className="w-4 h-4 text-[#D4AF37]" />
             ) : (
               <FileText className="w-4 h-4" />
@@ -750,7 +761,7 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
               {exportingType === 'memorandum'
                 ? 'Exporting...'
                 : canMemorandumPdf
-                ? 'Export Investment Memo PDF (-1 CR)'
+                ? 'Export Investment Memo PDF'
                 : 'Investment Memo PDF — Upgrade to Professional to unlock'}
             </span>
           </button>

@@ -2228,7 +2228,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <span className="text-zinc-500">Pieces: </span>
                         <span className="text-white font-bold">
                           {remAnalyses}
-                          {extraPieces > 0 ? ` (+${extraPieces} Extra)` : ''}
+                          {extraPieces > 0
+                            ? ` (${Math.max(0, remAnalyses - extraPieces)} Plan + ${extraPieces} Extra)`
+                            : ''}
                         </span>
                       </div>
                       <div>
@@ -2333,7 +2335,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {remAnalyses}
                           {extraPieces > 0 && (
                             <span className="ml-1.5 text-[10px] text-emerald-300">
-                              +{extraPieces} Extra
+                              ({Math.max(0, remAnalyses - extraPieces)} Plan + {extraPieces} Extra)
                             </span>
                           )}
                         </td>

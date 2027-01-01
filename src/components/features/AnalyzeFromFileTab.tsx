@@ -29,6 +29,7 @@ interface AnalyzeFromFileTabProps {
   planDisplay: string;
   currentCurrency: CurrencyCode;
   isAccountLocked: boolean;
+  isPlanExpired?: boolean;
   lockBannerMessage: string;
   analysesLeftStr: string;
   canPdfExport: boolean;
@@ -70,6 +71,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
   planDisplay,
   currentCurrency,
   isAccountLocked,
+  isPlanExpired = false,
   lockBannerMessage,
   analysesLeftStr,
   canPdfExport,
@@ -309,8 +311,8 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
             Image / PDF Quota: <strong className="text-white">{imagePdfUsed} / {imagePdfLimit}</strong>
           </span>
           <span>
-            Credits Remaining:{' '}
-            <strong className="text-[#D4AF37]">{isAccountLocked ? '0 analyses left' : analysesLeftStr}</strong>
+            Pieces Remaining:{' '}
+            <strong className="text-[#D4AF37]">{analysesLeftStr}</strong>
           </span>
         </div>
       </div>
@@ -905,7 +907,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
               disabled={isExportingPdf}
               onClick={async () => {
                 if (isExportingPdf) return;
-                if (!canPdfExport || isAccountLocked) {
+                if (isPlanExpired || !canPdfExport) {
                   onOpenRenewal();
                   return;
                 }
@@ -989,7 +991,7 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
             >
               {isExportingPdf ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
-              ) : canPdfExport && !isAccountLocked ? (
+              ) : canPdfExport && !isPlanExpired ? (
                 <Download className="w-4 h-4" />
               ) : (
                 <Lock className="w-4 h-4" />
@@ -998,8 +1000,8 @@ export const AnalyzeFromFileTab: React.FC<AnalyzeFromFileTabProps> = ({
                 {isExportingPdf
                   ? 'Exporting...'
                   : isFreeTier
-                  ? 'Export Watermarked PDF (-1 CREDIT)'
-                  : 'Export Institutional Memorandum PDF (-1 CREDIT)'}
+                  ? 'Export Watermarked PDF'
+                  : 'Export Institutional Memorandum PDF'}
               </span>
             </button>
 

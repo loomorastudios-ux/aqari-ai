@@ -288,6 +288,15 @@ export const Navbar: React.FC<NavbarProps> = ({
     return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${d.getUTCFullYear()}`;
   })();
 
+  const totalPiecesDisplayNum = license?.analysesLeft ?? 0;
+  const planPiecesBreakdown = isFreePlan
+    ? Math.max(0, totalPiecesDisplayNum - extraPieces)
+    : isExpired
+    ? 0
+    : typeof user?.planAnalysesLeft === 'number'
+    ? Math.max(0, user.planAnalysesLeft)
+    : Math.max(0, totalPiecesDisplayNum - extraPieces);
+
   const piecesLeftDisplay = !user
     ? '--'
     : !isPiecesLoaded
@@ -299,8 +308,8 @@ export const Navbar: React.FC<NavbarProps> = ({
       ? 'تحليلات غير محدودة'
       : 'Unlimited Pieces left'
     : isAr
-    ? `${license?.analysesLeft ?? 0} قطعة متبقية`
-    : `${license?.analysesLeft ?? 0} Pieces left`;
+    ? `${totalPiecesDisplayNum} قطعة`
+    : `${totalPiecesDisplayNum} Pieces`;
 
   const daysLeftDisplay = isFreePlan
     ? isAr
@@ -416,14 +425,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                     >
                       {piecesLeftDisplay}
                     </div>
-                    {extraPieces > 0 && (
+                    {isPiecesLoaded && extraPieces > 0 && (
                       <div
                         dir="ltr"
                         style={{ fontVariantNumeric: 'tabular-nums' }}
-                        className="text-emerald-300 flex items-center gap-1"
+                        className="text-emerald-300 flex items-center gap-1 text-[10px]"
                       >
                         <Coins className="w-3 h-3 shrink-0" />
-                        <span>+{extraPieces} Extra Pieces (No expiry)</span>
+                        <span>Plan: {planPiecesBreakdown} + Extra: {extraPieces}</span>
                       </div>
                     )}
                     {isExpiredLocked && (
@@ -584,13 +593,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                 >
                   {piecesLeftDisplay}
                 </div>
-                {extraPieces > 0 && (
+                {isPiecesLoaded && extraPieces > 0 && (
                   <div
                     dir="ltr"
                     style={{ fontVariantNumeric: 'tabular-nums' }}
-                    className="text-emerald-300"
+                    className="text-emerald-300 text-[10px]"
                   >
-                    +{extraPieces} Extra Pieces (No expiry)
+                    Plan: {planPiecesBreakdown} + Extra: {extraPieces}
                   </div>
                 )}
               </div>
@@ -1034,18 +1043,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                             >
                               {piecesLeftDisplay}
                             </span>
-                            {extraPieces > 0 && (
-                              <>
-                                <span className="text-zinc-500">•</span>
-                                <span
-                                  dir="ltr"
-                                  style={{ fontVariantNumeric: 'tabular-nums' }}
-                                  className="text-emerald-300 font-semibold"
-                                >
-                                  +{extraPieces} Extra
-                                </span>
-                              </>
-                            )}
                             <span className="text-zinc-500">•</span>
                             <span
                               dir="ltr"
@@ -1060,10 +1057,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </TooltipTrigger>
                     <TooltipContent>
                       {isFreePlan
-                        ? `Free plan (no time expiry) • ${piecesLeftDisplay}${extraPieces > 0 ? ` • +${extraPieces} Extra Pieces` : ''}`
+                        ? `Free plan (no time expiry) • ${piecesLeftDisplay}${extraPieces > 0 ? ` (Plan: ${planPiecesBreakdown} + Extra: ${extraPieces})` : ''}`
                         : isExpired
-                        ? `${license.daysTotal}-day pass expired (${extraPieces} standalone Extra Pieces remaining)`
-                        : `${license.daysTotal}-day one-time pass (No auto-renew) • ${license.displayName} (${daysLeft}d remaining)`}
+                        ? `${license.daysTotal}-day pass expired (${totalPiecesDisplayNum} Extra Pieces remaining)`
+                        : `${license.daysTotal}-day one-time pass (No auto-renew) • ${license.displayName} (${daysLeft}d remaining) • ${piecesLeftDisplay}${extraPieces > 0 ? ` (Plan: ${planPiecesBreakdown} + Extra: ${extraPieces})` : ''}`}
                     </TooltipContent>
                   </Tooltip>
                 ) : null}
@@ -1163,7 +1160,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                             </span>
                           </div>
                           <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
-                            <span className="text-zinc-400">{isAr ? 'الرصيد:' : 'Balance:'}</span>
+                            <span className="text-zinc-400">{isAr ? 'الرصيد الكلي:' : 'Total Balance:'}</span>
                             <span
                               dir="ltr"
                               style={{ fontVariantNumeric: 'tabular-nums' }}
@@ -1172,15 +1169,15 @@ export const Navbar: React.FC<NavbarProps> = ({
                               {piecesLeftDisplay}
                             </span>
                           </div>
-                          {extraPieces > 0 && (
-                            <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
-                              <span className="text-zinc-400">{isAr ? 'رصيد إضافي:' : 'Extra Pieces:'}</span>
+                          {isPiecesLoaded && extraPieces > 0 && (
+                            <div className="mt-1 flex items-center justify-between text-[10px] font-mono">
+                              <span className="text-zinc-500">{isAr ? 'التفاصيل:' : 'Breakdown:'}</span>
                               <span
                                 dir="ltr"
                                 style={{ fontVariantNumeric: 'tabular-nums' }}
-                                className="text-emerald-300 font-bold"
+                                className="text-emerald-300 font-semibold"
                               >
-                                +{extraPieces} Pieces
+                                Plan {planPiecesBreakdown} + Extra {extraPieces}
                               </span>
                             </div>
                           )}

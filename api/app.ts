@@ -508,7 +508,7 @@ const CREDIT_COSTS = {
   'run-analysis': 1,
   'find-deals': 1,
   'get-forecast': 1,
-  'export': 1,
+  'export': 0,
   'extract-from-file': 1,
   'run-file-analysis': 1,
   'studio-generate': 2,
@@ -8054,6 +8054,7 @@ export default async function handler(req: any, res: any) {
               is_expired: license.isExpired,
               credits_balance: Math.max(0, Number(u.extra_credits || 0)),
               extra_credits: Math.max(0, Number(u.extra_credits || 0)),
+              plan_analyses_left: Number(lock.planAnalysesLeft || 0),
               analyses_used: Number(u.analyses_used || 0),
               analyses_left: Number(lock.analysesLeft || 0),
               analyses_total: Number(u.analyses_total || 0),
@@ -11552,6 +11553,7 @@ export default async function handler(req: any, res: any) {
           CREDIT_COSTS['find-deals'],
           { preDecrementedRemaining: findDealsCharge.remaining }
         );
+        const nextLock = evaluateLockState(updatedUser);
         const nextLicense = await computeServerLicenseStatus(updatedUser);
         const cancellationEligibility = evaluateCancelRefundEligibility(updatedUser);
 
@@ -11575,10 +11577,12 @@ export default async function handler(req: any, res: any) {
           disclaimer: dealDisclaimer,
           deals: returnedDeals,
           last_results: updatedUser.last_results || {},
-          analyses_left: nextLicense.analysesLeft,
+          analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
           analyses_total: nextLicense.analysesLimit,
           analyses_used: nextLicense.analysesUsed,
-          extra_credits: updatedUser.extra_credits || 0,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           successful_analyses: updatedUser.successful_analyses || 0,
           saved_count: updatedUser.saved_analyses.length,
           maxSaved: PLAN_DEFINITIONS[nextLicense.planKey].savedLimit,
@@ -11866,6 +11870,9 @@ export default async function handler(req: any, res: any) {
           forecast,
           last_results: updatedUser.last_results || {},
           analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_total: nextLicense.analysesLimit,
           analyses_used: nextLicense.analysesUsed,
           successful_analyses: updatedUser.successful_analyses || 0,
@@ -12276,6 +12283,9 @@ export default async function handler(req: any, res: any) {
           result,
           last_results: updatedUser.last_results || {},
           analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_total: nextLicense.analysesLimit,
           analyses_used: nextLicense.analysesUsed,
           successful_analyses: updatedUser.successful_analyses || 0,
@@ -12536,6 +12546,9 @@ export default async function handler(req: any, res: any) {
           result,
           last_results: updatedUser.last_results || {},
           analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_total: nextLicense.analysesLimit,
           analyses_used: nextLicense.analysesUsed,
           successful_analyses: updatedUser.successful_analyses || 0,
@@ -12800,6 +12813,9 @@ export default async function handler(req: any, res: any) {
           result,
           last_results: updatedUser.last_results || {},
           analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_total: nextLicense.analysesLimit,
           analyses_used: nextLicense.analysesUsed,
           successful_analyses: updatedUser.successful_analyses || 0,
@@ -13406,15 +13422,24 @@ export default async function handler(req: any, res: any) {
         const userRecord =
           (await getUserFromDb(email)) ||
           (await getOrCreateServerUser(email));
+        if (userRecord.admin_locked) {
+          return res.status(403).json({
+            success: false,
+            error: userRecord.admin_lock_reason || 'Account locked by Admin.',
+            code: 'ADMIN_LOCKED',
+            locked: true,
+          });
+        }
         const license = await computeServerLicenseStatus(userRecord);
+        const lockState = evaluateLockState(userRecord);
         const quotas = resolveEffectiveQuotas(userRecord);
         const planCfg = PLAN_DEFINITIONS[license.planKey];
 
         const featurePlanKey = getEffectiveFeaturePlanKey(userRecord);
-        if (license.isExpired) {
+        if (license.isExpired || lockState.packageExpired) {
           return res.status(403).json({
             success: false,
-            error: 'Your 30-day plan expired. Buy a plan to unlock exports. No auto-charge was made.',
+            error: 'Your plan expired. Buy a plan to unlock exports. No auto-charge was made.',
             code: 'LICENSE_EXPIRED',
           });
         }
@@ -13480,6 +13505,12 @@ export default async function handler(req: any, res: any) {
             csvContent,
             plan: license.displayName,
             planKey: license.planKey,
+            analyses_left: lockState.analysesLeft,
+            plan_analyses_left: lockState.planAnalysesLeft,
+            extra_credits: lockState.creditsBalance,
+            credits_balance: lockState.creditsBalance,
+            analyses_used: license.analysesUsed,
+            analyses_total: license.analysesLimit,
           });
         }
 
@@ -13514,45 +13545,9 @@ export default async function handler(req: any, res: any) {
               requiredPlan: 'pro',
             });
           }
-          if (quotas.isEnterprise && (quotas.investmentPdfLimit === null || quotas.investmentPdfLimit <= 0)) {
-            return res.status(403).json({
-              success: false,
-              error: 'Enterprise contract custom_listings_limit is not configured yet. Ask your Admin to set report/PDF limits.',
-              code: 'ENTERPRISE_CONTRACT_LIMIT_UNSET',
-            });
-          }
-          const pdfQuota = quotas.investmentPdfLimit ?? 0;
-          const currentPdfsUsed = Math.max(0, Number(userRecord.pdfs_used || 0));
-          if (currentPdfsUsed >= pdfQuota) {
-            return res.status(403).json({
-              success: false,
-              error: `Monthly PDF export limit reached (${currentPdfsUsed}/${pdfQuota} for ${planCfg.displayName}). Upgrade your plan for additional PDF exports.`,
-              code: 'PDF_QUOTA_EXCEEDED',
-              pdfs_used: currentPdfsUsed,
-              investment_pdf_limit: pdfQuota,
-            });
-          }
         }
 
-        const exportCost = format === 'api' ? 0 : CREDIT_COSTS['export'];
-        const creditCheck = ensureCreditsForAction(userRecord, exportCost);
-        if (!creditCheck.ok) {
-          return res.status(creditCheck.status).json({
-            ...creditCheck.payload,
-            plan: license.planKey,
-            displayName: license.displayName,
-          });
-        }
-        const exportCharge = await chargeCreditsAtomically(userRecord, exportCost);
-        if (!exportCharge.ok) {
-          return res.status(exportCharge.status).json({
-            ...exportCharge.payload,
-            plan: license.planKey,
-            displayName: license.displayName,
-          });
-        }
-
-        const propertyTitle = propCheck.value || 'AQARI_Institutional_Asset';
+        const propertyTitle = propCheck.value || 'DARZONIQ_Institutional_Asset';
         const safeName = propertyTitle.replace(/[^a-z0-9_-]+/gi, '_');
         const dateStr = new Date().toISOString().slice(0, 10);
         const isWatermarked = license.planKey === 'free';
@@ -13566,16 +13561,18 @@ export default async function handler(req: any, res: any) {
           : `Generated by DARZONIQ TERMINAL - Licensed to ${email} - ${dateStr}`;
 
         const nextPdfsUsed = Math.max(0, Number(userRecord.pdfs_used || 0)) + (format === 'api' ? 0 : 1);
-        const reportId = `pdf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const nowExportMs = Date.now();
+        const exportIso = new Date(nowExportMs).toISOString();
+        const reportId = `pdf_${nowExportMs}_${Math.random().toString(36).slice(2, 6)}`;
         const pdfEntry: ForensicPdfEntry = {
           id: reportId,
-          timestamp: new Date().toISOString(),
+          timestamp: exportIso,
           property: propertyTitle,
           format,
           watermark,
         };
 
-        const reportFilename = `${safeName}_AQARI_MEMO.${format === 'api' ? 'json' : 'pdf'}`;
+        const reportFilename = `${safeName}_DARZONIQ_MEMO.${format === 'api' ? 'json' : 'pdf'}`;
         await saveReportFileToDb({
           id: reportId,
           ownerId: getUserIdForEmail(email),
@@ -13590,23 +13587,25 @@ export default async function handler(req: any, res: any) {
           generatedAt: pdfEntry.timestamp,
         });
 
-        const updatedUser = await recordUserAnalysis(
-          userRecord,
-          {
-            property: `${propertyTitle} (${format.toUpperCase()})`,
-            city: cityCheck.value || 'Global',
-            priceUSD: priceCheck.value,
-            capRate: Number(body.capRate || 0),
-            cashOnCash: Number(body.cashOnCash || 0),
-            resultSummary: `Exported ${docType === 'memorandum' ? 'Memorandum' : format.toUpperCase()} Report`,
-          },
+        const updatedUser = await updateServerUser(
+          userRecord.email,
           {
             pdfs_used: nextPdfsUsed,
             pdf_downloads: [pdfEntry, ...(userRecord.pdf_downloads || [])].slice(0, 200),
+            timeline: [
+              {
+                id: `tl_${nowExportMs}_${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: exportIso,
+                type: 'pdf_download' as const,
+                message: `Exported ${docType === 'memorandum' ? 'Memorandum' : format.toUpperCase()} Report - ${propertyTitle} (${cityCheck.value || 'Global'})`,
+                actor: userRecord.email,
+              },
+              ...(userRecord.timeline || []),
+            ].slice(0, 200),
           },
-          exportCost,
-          { preDecrementedRemaining: exportCharge.remaining }
+          { syncCredits: false }
         );
+        const nextLock = evaluateLockState(updatedUser);
         const nextLicense = await computeServerLicenseStatus(updatedUser);
 
         return res.status(200).json({
@@ -13623,7 +13622,10 @@ export default async function handler(req: any, res: any) {
           planKey: nextLicense.planKey,
           pdfs_used: nextPdfsUsed,
           investment_pdf_limit: planCfg.investmentPdfLimit,
-          analyses_left: nextLicense.analysesLeft,
+          analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_used: nextLicense.analysesUsed,
           analyses_total: nextLicense.analysesLimit,
         });
@@ -13680,10 +13682,10 @@ export default async function handler(req: any, res: any) {
           });
         }
         if (!isSavedAnalysisExport) {
-          if (lockState.locked || license.isExpired) {
+          if (license.isExpired || lockState.packageExpired) {
             return res.status(403).json({
               success: false,
-              error: lockState.error || 'Your plan expired. Renew to continue.',
+              error: 'Your plan expired. Renew to continue.',
               code: 'PLAN_EXPIRED',
               locked: true,
             });
@@ -13694,6 +13696,18 @@ export default async function handler(req: any, res: any) {
               error: getUpgradeMessage('pdfExport'),
               code: 'FEATURE_LOCKED',
               feature: 'pdfExport',
+            });
+          }
+          if (
+            reportKind === 'studio' &&
+            String(body?.studioInput?.docType || '').toLowerCase() === 'memorandum' &&
+            !canUseFeature(featurePlanKey, 'memorandumPdf')
+          ) {
+            return res.status(403).json({
+              success: false,
+              error: getUpgradeMessage('memorandumPdf'),
+              code: 'FEATURE_LOCKED',
+              feature: 'memorandumPdf',
             });
           }
         }
@@ -18515,13 +18529,17 @@ export default async function handler(req: any, res: any) {
           CREDIT_COSTS['extract-from-file'],
           { preDecrementedRemaining: extractCharge.remaining }
         );
+        const nextLock = evaluateLockState(updatedUser);
         const nextLicense = await computeServerLicenseStatus(updatedUser);
 
         return res.status(200).json({
           success: true,
           extractionId,
           draft,
-          analyses_left: nextLicense.analysesLeft,
+          analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_used: nextLicense.analysesUsed,
           analyses_total: nextLicense.analysesLimit,
           image_pdf_used: nextImagePdfUsed,
@@ -18779,13 +18797,17 @@ export default async function handler(req: any, res: any) {
           CREDIT_COSTS['run-file-analysis'],
           { preDecrementedRemaining: fileCharge.remaining }
         );
+        const nextLock = evaluateLockState(updatedUser);
         const nextLicense = await computeServerLicenseStatus(updatedUser);
 
         return res.status(200).json({
           success: true,
           report,
           last_results: updatedUser.last_results || {},
-          analyses_left: nextLicense.analysesLeft,
+          analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_used: nextLicense.analysesUsed,
           analyses_total: nextLicense.analysesLimit,
           image_pdf_used: nextImagePdfUsed,
@@ -19059,13 +19081,17 @@ STRICT GUARDRAILS:
           studioCreditCost,
           { preDecrementedRemaining: studioCharge.remaining }
         );
+        const nextLock = evaluateLockState(updatedUser);
         const nextLicense = await computeServerLicenseStatus(updatedUser);
 
         return res.status(200).json({
           success: true,
           draft,
           last_results: updatedUser.last_results || {},
-          analyses_left: nextLicense.analysesLeft,
+          analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_used: nextLicense.analysesUsed,
           analyses_total: nextLicense.analysesLimit,
           ai_listings_used: nextAiListingsUsed,
@@ -19498,13 +19524,17 @@ Return JSON with:
           CREDIT_COSTS['due-diligence-docs'],
           { preDecrementedRemaining: ddDocsCharge.remaining }
         );
+        const nextLock = evaluateLockState(updatedUser);
         const nextLicense = await computeServerLicenseStatus(updatedUser);
 
         return res.status(200).json({
           success: true,
           result,
           last_results: updatedUser.last_results || {},
-          analyses_left: nextLicense.analysesLeft,
+          analyses_left: nextLock.analysesLeft,
+          plan_analyses_left: nextLock.planAnalysesLeft,
+          extra_credits: nextLock.creditsBalance,
+          credits_balance: nextLock.creditsBalance,
           analyses_used: nextLicense.analysesUsed,
           analyses_total: nextLicense.analysesLimit,
         });
@@ -20291,6 +20321,7 @@ Return JSON with:
                 is_expired: license.isExpired,
                 credits_balance: Math.max(0, Number(u.extra_credits || 0)),
                 extra_credits: Math.max(0, Number(u.extra_credits || 0)),
+                plan_analyses_left: Number(lock.planAnalysesLeft || 0),
                 analyses_used: Number(u.analyses_used || 0),
                 analyses_left: Number(lock.analysesLeft || 0),
                 analyses_total: Number(u.analyses_total || 0),
