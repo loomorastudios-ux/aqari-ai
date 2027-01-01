@@ -244,7 +244,7 @@ export const FEATURES: HomepageFeatureItem[] = [
     title: 'Deal Finder',
     description: 'Target-yield screening and acquisition price ceilings calibrated to local cap benchmarks.',
     href: '#properties',
-    tierLabel: 'Starter+ (Advanced on Pro)',
+    tierLabel: 'All Plans (Advanced on Pro+)',
   },
   {
     id: 'pdf',

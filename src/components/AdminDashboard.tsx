@@ -4426,8 +4426,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="0"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entAnalysesLimit}
-                    onChange={(e) => setEntAnalysesLimit(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEntAnalysesLimit(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d]/g, ''))}
                     placeholder="null"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/10 text-white tabular-nums"
                   />
@@ -4439,8 +4440,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="0"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entImagePdfLimit}
-                    onChange={(e) => setEntImagePdfLimit(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEntImagePdfLimit(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d]/g, ''))}
                     placeholder="null"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/10 text-white tabular-nums"
                   />
@@ -4452,8 +4454,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="0"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entListingsLimit}
-                    onChange={(e) => setEntListingsLimit(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEntListingsLimit(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d]/g, ''))}
                     placeholder="null"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/10 text-white tabular-nums"
                   />
@@ -4465,8 +4468,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="0"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entPortfolioLimit}
-                    onChange={(e) => setEntPortfolioLimit(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEntPortfolioLimit(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d]/g, ''))}
                     placeholder="null"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/10 text-white tabular-nums"
                   />
@@ -4478,8 +4482,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="0"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entSeats}
-                    onChange={(e) => setEntSeats(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEntSeats(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d]/g, ''))}
                     placeholder="null"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/10 text-white tabular-nums"
                   />
@@ -4491,8 +4496,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="0"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entStorageGb}
-                    onChange={(e) => setEntStorageGb(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEntStorageGb(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d]/g, ''))}
                     placeholder="null"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/10 text-white tabular-nums"
                   />
@@ -4513,9 +4519,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="text"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entContractEndDate}
                     onChange={(e) => setEntContractEndDate(e.target.value)}
-                    placeholder="DD/MM/YYYY or ISO"
+                    placeholder="YYYY-MM-DD"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-white/10 text-white tabular-nums"
                   />
                 </label>
@@ -4526,8 +4533,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     min="0"
                     dir="ltr"
                     lang="en"
+                    inputMode="numeric"
                     value={entExtraCredits}
-                    onChange={(e) => setEntExtraCredits(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEntExtraCredits(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d]/g, ''))}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-black/60 border border-emerald-500/30 text-emerald-300 font-bold tabular-nums"
                   />
                 </label>

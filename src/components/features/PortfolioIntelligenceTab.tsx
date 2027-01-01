@@ -25,7 +25,8 @@ import {
 } from 'recharts';
 import { SafeChartContainer } from '../charts/SafeChartContainer';
 import type { CurrencyCode, PortfolioAssetPostPurchase, SavedAnalysis } from '../../types';
-import { formatPrice } from '../../utils/formatters';
+import { formatPrice, sanitizeEnglishDecimal } from '../../utils/formatters';
+import { BENCHMARKS } from '../../../lib/marketBenchmarks';
 
 interface PortfolioIntelligencePanelProps {
   userEmail: string;
@@ -201,69 +202,97 @@ export const PortfolioIntelligencePanel: React.FC<PortfolioIntelligencePanelProp
               onChange={(e) => setCity(e.target.value)}
               className="px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-white"
             >
-              <option value="Muscat">Muscat</option>
-              <option value="Dubai">Dubai</option>
-              <option value="Riyadh">Riyadh</option>
-              <option value="London">London</option>
-              <option value="Singapore">Singapore</option>
-              <option value="New York">New York</option>
-              <option value="Miami">Miami</option>
+              {BENCHMARKS.map((b) => (
+                <option key={b.city} value={b.city}>
+                  {b.city} ({b.country})
+                </option>
+              ))}
             </select>
             <input
               type="date"
+              lang="en"
+              dir="ltr"
+              data-numeric="true"
               value={purchaseDate}
               onChange={(e) => setPurchaseDate(e.target.value)}
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
             <input
               type="number"
+              lang="en"
+              dir="ltr"
+              inputMode="numeric"
+              data-numeric="true"
               value={purchasePriceUSD}
-              onChange={(e) => setPurchasePriceUSD(e.target.value)}
+              onChange={(e) => setPurchasePriceUSD(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="Purchase Price $"
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
             <input
               type="number"
+              lang="en"
+              dir="ltr"
+              inputMode="numeric"
+              data-numeric="true"
               value={currentValueUSD}
-              onChange={(e) => setCurrentValueUSD(e.target.value)}
+              onChange={(e) => setCurrentValueUSD(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="Current Valuation $"
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
             <input
               type="number"
+              lang="en"
+              dir="ltr"
+              inputMode="numeric"
+              data-numeric="true"
               value={forecastRentMonthlyUSD}
-              onChange={(e) => setForecastRentMonthlyUSD(e.target.value)}
+              onChange={(e) => setForecastRentMonthlyUSD(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="Forecast Rent $/mo"
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
             <input
               type="number"
+              lang="en"
+              dir="ltr"
+              inputMode="numeric"
+              data-numeric="true"
               value={actualRentMonthlyUSD}
-              onChange={(e) => setActualRentMonthlyUSD(e.target.value)}
+              onChange={(e) => setActualRentMonthlyUSD(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="Actual Rent $/mo"
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
             <input
               type="number"
+              lang="en"
+              dir="ltr"
+              inputMode="numeric"
+              data-numeric="true"
               value={loanBalanceUSD}
-              onChange={(e) => setLoanBalanceUSD(e.target.value)}
+              onChange={(e) => setLoanBalanceUSD(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="Loan Balance $"
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
             <input
               type="number"
               step="0.1"
+              lang="en"
+              dir="ltr"
+              inputMode="decimal"
+              data-numeric="true"
               value={interestRatePct}
-              onChange={(e) => setInterestRatePct(e.target.value)}
+              onChange={(e) => setInterestRatePct(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="Loan Rate %"
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
             <input
               type="date"
+              lang="en"
+              dir="ltr"
+              data-numeric="true"
               value={loanMaturityDate}
               onChange={(e) => setLoanMaturityDate(e.target.value)}
-              placeholder="Loan Maturity"
-              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+              placeholder="YYYY-MM-DD"
+              className="px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
             />
           </div>
           <button

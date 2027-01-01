@@ -16,7 +16,8 @@ import type {
   ScenarioCompareInput,
   ScenarioCompareOutput,
 } from '../../types';
-import { formatPrice } from '../../utils/formatters';
+import { formatPrice, parseEnglishNumber } from '../../utils/formatters';
+import { BENCHMARKS } from '../../../lib/marketBenchmarks';
 
 interface ScenarioComparatorTabProps {
   userEmail: string;
@@ -218,31 +219,37 @@ export const ScenarioComparatorTab: React.FC<ScenarioComparatorTabProps> = ({
                   onChange={(e) => updateField(idx, { city: e.target.value })}
                   className="w-full px-2.5 py-2 rounded-xl bg-black/70 border border-white/15 text-white"
                 >
-                  <option value="Muscat">Muscat</option>
-                  <option value="Dubai">Dubai</option>
-                  <option value="Riyadh">Riyadh</option>
-                  <option value="London">London</option>
-                  <option value="Singapore">Singapore</option>
-                  <option value="New York">New York</option>
-                  <option value="Miami">Miami</option>
+                  {BENCHMARKS.map((b) => (
+                    <option key={b.city} value={b.city}>
+                      {b.city} ({b.country})
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
                 <label className="text-[10px] text-zinc-400">Price (USD)</label>
                 <input
                   type="number"
+                  lang="en"
+                  dir="ltr"
+                  inputMode="numeric"
+                  data-numeric="true"
                   value={sc.priceUSD}
-                  onChange={(e) => updateField(idx, { priceUSD: Number(e.target.value) || 0 })}
-                  className="w-full px-2.5 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+                  onChange={(e) => updateField(idx, { priceUSD: parseEnglishNumber(e.target.value, 0) })}
+                  className="w-full px-2.5 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
                 />
               </div>
               <div>
                 <label className="text-[10px] text-zinc-400">Monthly Rent ($)</label>
                 <input
                   type="number"
+                  lang="en"
+                  dir="ltr"
+                  inputMode="numeric"
+                  data-numeric="true"
                   value={sc.monthlyRentUSD}
-                  onChange={(e) => updateField(idx, { monthlyRentUSD: Number(e.target.value) || 0 })}
-                  className="w-full px-2.5 py-2 rounded-xl bg-black/50 border border-white/15 text-white"
+                  onChange={(e) => updateField(idx, { monthlyRentUSD: parseEnglishNumber(e.target.value, 0) })}
+                  className="w-full px-2.5 py-2 rounded-xl bg-black/50 border border-white/15 text-white tabular-nums"
                 />
               </div>
               <div>
@@ -250,16 +257,24 @@ export const ScenarioComparatorTab: React.FC<ScenarioComparatorTabProps> = ({
                 <div className="grid grid-cols-2 gap-1">
                   <input
                     type="number"
+                    lang="en"
+                    dir="ltr"
+                    inputMode="decimal"
+                    data-numeric="true"
                     value={sc.downPaymentPct}
-                    onChange={(e) => updateField(idx, { downPaymentPct: Number(e.target.value) || 0 })}
-                    className="w-full px-1.5 py-2 rounded-lg bg-black/50 border border-white/15 text-white"
+                    onChange={(e) => updateField(idx, { downPaymentPct: parseEnglishNumber(e.target.value, 0) })}
+                    className="w-full px-1.5 py-2 rounded-lg bg-black/50 border border-white/15 text-white tabular-nums"
                   />
                   <input
                     type="number"
                     step="0.1"
+                    lang="en"
+                    dir="ltr"
+                    inputMode="decimal"
+                    data-numeric="true"
                     value={sc.interestRatePct}
-                    onChange={(e) => updateField(idx, { interestRatePct: Number(e.target.value) || 0 })}
-                    className="w-full px-1.5 py-2 rounded-lg bg-black/50 border border-white/15 text-white"
+                    onChange={(e) => updateField(idx, { interestRatePct: parseEnglishNumber(e.target.value, 0) })}
+                    className="w-full px-1.5 py-2 rounded-lg bg-black/50 border border-white/15 text-white tabular-nums"
                   />
                 </div>
               </div>

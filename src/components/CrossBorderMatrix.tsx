@@ -3,7 +3,7 @@ import { CurrencyCode, MarketMatrixRow, User } from '../types';
 import { FALLBACK_CROSS_BORDER_DATA } from '../constants';
 import { formatPrice } from '../utils/formatters';
 import { canUseFeature, isUserPlanExpiredLocked, normalizePlanKey } from '../../lib/plans';
-import { BENCHMARK_SOURCE_DATE } from '../../lib/marketBenchmarks';
+import { BENCHMARK_SOURCE_DATE, getBenchmarkTruthBadge } from '../../lib/marketBenchmarks';
 import { searchGlobalCitiesAutocomplete, WorldCityAutocompleteEntry } from '../../data/cities';
 import { Scale, Activity, Lock, Zap, Search, ExternalLink, X, MapPin, ChevronDown, ChevronUp } from 'lucide-react';
 import {
@@ -77,24 +77,78 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
 
   const [cachedSearchedMap, setCachedSearchedMap] = useState<Map<string, SearchCityResultState>>(() => new Map());
 
+  const effectiveMatrixPlan = isExpiredLocked ? 'free' : planKey;
+  const planVisibleLimit =
+    effectiveMatrixPlan === 'institutional'
+      ? 10
+      : effectiveMatrixPlan === 'enterprise'
+      ? 8
+      : effectiveMatrixPlan === 'pro'
+      ? 6
+      : effectiveMatrixPlan === 'starter'
+      ? 4
+      : 2;
+  const hasUnlimitedSearch = effectiveMatrixPlan === 'institutional';
+  const getRequiredPlanForIndex = (idx: number): 'Starter' | 'Professional' | 'Sovereign' | 'Custom' => {
+    if (idx < 4) return 'Starter';
+    if (idx < 6) return 'Professional';
+    if (idx < 8) return 'Sovereign';
+    return 'Custom';
+  };
   const CORE_CITY_LIMIT = 10;
+  const cityIndexLookup = useMemo(() => {
+    const map = new Map<string, number>();
+    matrixData.forEach((row, idx) => {
+      map.set(row.city.trim().toLowerCase(), idx);
+    });
+    return map;
+  }, [matrixData]);
+
   const trimmedTableQuery = cityQuery.trim().toLowerCase();
-  const filteredMatrixRows = useMemo(() => {
-    if (!trimmedTableQuery) return matrixData;
-    return matrixData.filter(
-      (row) =>
+  const filteredMatrixEntries = useMemo(() => {
+    const all = matrixData.map((row, idx) => ({ row, idx }));
+    if (!trimmedTableQuery) return all;
+    return all.filter(
+      ({ row }) =>
         row.city.toLowerCase().includes(trimmedTableQuery) ||
         row.country.toLowerCase().includes(trimmedTableQuery)
     );
   }, [matrixData, trimmedTableQuery]);
 
-  const visibleRows = isLockedFreeUser
-    ? matrixData.slice(0, 2)
-    : trimmedTableQuery || showAllCities
-    ? filteredMatrixRows
-    : matrixData.slice(0, CORE_CITY_LIMIT);
-  const lockedRows = isLockedFreeUser ? matrixData.slice(2, CORE_CITY_LIMIT) : [];
-  const canToggleExpand = !isLockedFreeUser && !trimmedTableQuery && matrixData.length > CORE_CITY_LIMIT;
+  const visibleEntries = trimmedTableQuery
+    ? filteredMatrixEntries.filter(({ idx }) => hasUnlimitedSearch || idx < planVisibleLimit)
+    : hasUnlimitedSearch && showAllCities
+    ? filteredMatrixEntries
+    : filteredMatrixEntries.slice(0, planVisibleLimit);
+
+  const lockedEntries = trimmedTableQuery
+    ? hasUnlimitedSearch
+      ? []
+      : filteredMatrixEntries.filter(({ idx }) => idx >= planVisibleLimit).slice(0, 12)
+    : hasUnlimitedSearch
+    ? []
+    : filteredMatrixEntries.slice(planVisibleLimit, CORE_CITY_LIMIT);
+
+  const canToggleExpand =
+    hasUnlimitedSearch && !trimmedTableQuery && matrixData.length > CORE_CITY_LIMIT;
+
+  const freshnessStats = useMemo(() => {
+    let freshCount = 0;
+    let latestDate = BENCHMARK_SOURCE_DATE;
+    for (const r of matrixData) {
+      const d = r.updatedDate || BENCHMARK_SOURCE_DATE;
+      if (d > latestDate) latestDate = d;
+      const t = getBenchmarkTruthBadge({
+        lastUpdated: d,
+        sourceDate: d,
+        sourceUrl: r.sourceUrl,
+        confidence: r.confidence,
+        stale: r.verified === false && r.confidence === 'Estimated',
+      });
+      if (t.isVerifiedFresh) freshCount += 1;
+    }
+    return { freshCount, latestDate };
+  }, [matrixData]);
 
   const verifiedCityLookup = useMemo(() => {
     const map = new Map<string, MarketMatrixRow>();
@@ -125,16 +179,30 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
     const key = clean.toLowerCase();
     const verifiedRow = verifiedCityLookup.get(key);
     if (verifiedRow) {
+      const matchedIdx = cityIndexLookup.get(key) ?? 999;
+      if (!hasUnlimitedSearch && matchedIdx >= planVisibleLimit) {
+        const reqPlan = getRequiredPlanForIndex(matchedIdx);
+        setSearchedCity(null);
+        setSearchError(
+          isAr
+            ? `${verifiedRow.city} تتطلب باقة ${reqPlan}+ لعرض بياناتها. قم بالترقية لفتحها.`
+            : `${verifiedRow.city} requires ${reqPlan}+ plan. Upgrade to unlock this market.`
+        );
+        return;
+      }
       setSearchError(null);
-      const isRowVerified = verifiedRow.verified !== false && verifiedRow.confidence !== 'Estimated';
+      const truth = getBenchmarkTruthBadge({
+        lastUpdated: verifiedRow.updatedDate || BENCHMARK_SOURCE_DATE,
+        sourceDate: verifiedRow.updatedDate || BENCHMARK_SOURCE_DATE,
+        sourceUrl: verifiedRow.sourceUrl,
+        confidence: verifiedRow.confidence,
+      });
       setSearchedCity({
         available: true,
-        isVerified: isRowVerified,
-        confidence: isRowVerified ? 'Verified' : 'Estimated',
-        confidencePct: isRowVerified ? 95 : 68,
-        label: isRowVerified
-          ? `Verified • ${verifiedRow.updatedDate || BENCHMARK_SOURCE_DATE}`
-          : `Estimate • ${verifiedRow.updatedDate || BENCHMARK_SOURCE_DATE}`,
+        isVerified: truth.isVerifiedFresh,
+        confidence: truth.isVerifiedFresh ? 'Verified' : 'Estimated',
+        confidencePct: truth.isVerifiedFresh ? 95 : truth.color === 'amber' ? 68 : 40,
+        label: truth.badgeText,
         city: verifiedRow.city,
         country: verifiedRow.country,
         currency: currentCurrency,
@@ -306,9 +374,17 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           <div
             dir="ltr"
             style={{ fontVariantNumeric: 'tabular-nums' }}
-            className="text-xs font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-1.5 rounded-xl"
+            className={`text-xs font-mono px-3.5 py-1.5 rounded-xl border ${
+              freshnessStats.freshCount > 0
+                ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                : 'text-amber-300 bg-amber-500/10 border-amber-500/30'
+            }`}
           >
-            {matrixData.length} Verified Cities • Base: <strong className="text-[#D4AF37]">{currentCurrency}</strong>
+            {planVisibleLimit}/{matrixData.length} Shown ({effectiveMatrixPlan.toUpperCase()}) •{' '}
+            {freshnessStats.freshCount > 0
+              ? `${freshnessStats.freshCount} Fresh`
+              : `Data: ${freshnessStats.latestDate}`}{' '}
+            • Base: <strong className="text-[#D4AF37]">{currentCurrency}</strong>
           </div>
         </div>
       </div>
@@ -369,7 +445,23 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                   </li>
                 ) : (
                   suggestions.map((entry, idx) => {
-                    const isVerifiedMatch = verifiedCityLookup.has(entry.city.toLowerCase());
+                    const entryKey = entry.city.toLowerCase();
+                    const matchedRow = verifiedCityLookup.get(entryKey);
+                    const matchedIdx = cityIndexLookup.get(entryKey);
+                    const isPlanLocked = Boolean(
+                      matchedRow &&
+                        matchedIdx !== undefined &&
+                        !hasUnlimitedSearch &&
+                        matchedIdx >= planVisibleLimit
+                    );
+                    const rowTruth = matchedRow
+                      ? getBenchmarkTruthBadge({
+                          lastUpdated: matchedRow.updatedDate || BENCHMARK_SOURCE_DATE,
+                          sourceDate: matchedRow.updatedDate || BENCHMARK_SOURCE_DATE,
+                          sourceUrl: matchedRow.sourceUrl,
+                          confidence: matchedRow.confidence,
+                        })
+                      : null;
                     const isActive = idx === highlightedIdx;
                     return (
                       <li
@@ -391,12 +483,22 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                         </div>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-mono shrink-0 border ${
-                            isVerifiedMatch
+                            isPlanLocked
+                              ? 'bg-[#D4AF37]/10 text-[#D4AF37] border-[#D4AF37]/40'
+                              : rowTruth?.color === 'green'
                               ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : rowTruth?.color === 'amber'
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                              : rowTruth?.color === 'red'
+                              ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                               : 'bg-white/[0.04] text-zinc-300 border-white/10'
                           }`}
                         >
-                          {isVerifiedMatch ? 'Verified' : 'AI Estimate'}
+                          {isPlanLocked && matchedIdx !== undefined
+                            ? `${getRequiredPlanForIndex(matchedIdx)}+`
+                            : rowTruth
+                            ? rowTruth.label
+                            : 'AI Estimate'}
                         </span>
                       </li>
                     );
@@ -529,14 +631,19 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
       <FadeInCard className="glass-panel overflow-hidden border border-white/[0.08] relative">
         {/* Mobile Stacked Cards (<768px) */}
         <div className="md:hidden divide-y divide-white/[0.08]">
-          {visibleRows.map((row) => {
+          {visibleEntries.map(({ row }) => {
             const convertedPriceSqM = formatPrice(row.basePriceSqMUSD, currentCurrency);
             const goldenVisaDisplay = row.goldenVisaUSD
               ? formatPrice(row.goldenVisaUSD, currentCurrency, { compact: true })
               : 'N/A';
             const isTaxHaven = row.capitalGainsTax.includes('0%');
-            const confLabel = row.confidence || 'Verified';
             const updatedDate = row.updatedDate || BENCHMARK_SOURCE_DATE;
+            const truth = getBenchmarkTruthBadge({
+              lastUpdated: updatedDate,
+              sourceDate: updatedDate,
+              sourceUrl: row.sourceUrl,
+              confidence: row.confidence,
+            });
             return (
               <div key={row.city} className="p-4 space-y-3 font-mono text-xs">
                 <div className="flex items-start justify-between gap-2">
@@ -547,12 +654,14 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                         <span>{row.city}</span>
                         <span
                           className={`px-1.5 py-0.5 rounded text-[9px] ${
-                            confLabel === 'Verified'
+                            truth.color === 'green'
                               ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-amber-500/15 text-amber-300'
+                              : truth.color === 'amber'
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-rose-500/15 text-rose-300'
                           }`}
                         >
-                          [{confLabel}]
+                          [{truth.label}]
                         </span>
                       </div>
                       <div className="text-[11px] text-zinc-400">
@@ -632,17 +741,23 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
             );
           })}
 
-          {lockedRows.map((row) => (
-            <div
-              key={row.city}
-              className="p-4 opacity-30 blur-[2px] select-none pointer-events-none flex items-center justify-between text-xs font-mono"
-            >
-              <span>
-                {row.flag} {row.city}
-              </span>
-              <span>LOCKED</span>
-            </div>
-          ))}
+          {lockedEntries.map(({ row, idx }) => {
+            const reqPlan = getRequiredPlanForIndex(idx);
+            return (
+              <div
+                key={row.city}
+                className="p-4 flex items-center justify-between gap-2 text-xs font-mono bg-white/[0.01]"
+              >
+                <span className="blur-[3px] opacity-45 select-none pointer-events-none">
+                  {row.flag} {row.city} • {row.country}
+                </span>
+                <span className="px-2 py-0.5 rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#D4AF37] text-[10px] font-bold shrink-0 inline-flex items-center gap-1">
+                  <Lock className="w-2.5 h-2.5" />
+                  {reqPlan}+
+                </span>
+              </div>
+            );
+          })}
         </div>
 
         <div className="hidden md:block">
@@ -664,15 +779,20 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
               </TableRow>
             </TableHeader>
             <TableBody className="divide-y divide-white/[0.05] text-zinc-300">
-              {visibleRows.map((row) => {
+              {visibleEntries.map(({ row }) => {
                 const convertedPriceSqM = formatPrice(row.basePriceSqMUSD, currentCurrency);
                 const goldenVisaDisplay = row.goldenVisaUSD
                   ? formatPrice(row.goldenVisaUSD, currentCurrency, { compact: true })
                   : 'N/A';
 
                 const isTaxHaven = row.capitalGainsTax.includes('0%');
-                const confLabel = row.confidence || 'Verified';
                 const updatedDate = row.updatedDate || BENCHMARK_SOURCE_DATE;
+                const truth = getBenchmarkTruthBadge({
+                  lastUpdated: updatedDate,
+                  sourceDate: updatedDate,
+                  sourceUrl: row.sourceUrl,
+                  confidence: row.confidence,
+                });
                 const taxVerified = row.taxVerifiedDate || updatedDate;
 
                 return (
@@ -688,12 +808,14 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                             <span>{row.city}</span>
                             <span
                               className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
-                                confLabel === 'Verified'
+                                truth.color === 'green'
                                   ? 'bg-emerald-500/15 text-emerald-300'
-                                  : 'bg-amber-500/15 text-amber-300'
+                                  : truth.color === 'amber'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-rose-500/15 text-rose-300'
                               }`}
                             >
-                              [{confLabel}]
+                              [{truth.label}]
                             </span>
                           </div>
                           <div
@@ -799,20 +921,30 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                 );
               })}
 
-              {lockedRows.map((row) => (
-                <TableRow key={row.city} className="opacity-30 blur-[2px] select-none pointer-events-none">
-                  <TableCell className="py-4 px-5 whitespace-nowrap">
-                    {row.flag} {row.city}
-                  </TableCell>
-                  <TableCell className="py-4 px-5 whitespace-nowrap">--</TableCell>
-                  <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
-                  <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
-                  <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
-                  <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
-                  <TableCell className="py-4 px-5 whitespace-nowrap">--%</TableCell>
-                  <TableCell className="py-4 px-5 whitespace-nowrap">LOCKED</TableCell>
-                </TableRow>
-              ))}
+              {lockedEntries.map(({ row, idx }) => {
+                const reqPlan = getRequiredPlanForIndex(idx);
+                return (
+                  <TableRow key={row.city} className="bg-white/[0.01]">
+                    <TableCell className="py-4 px-5 whitespace-nowrap">
+                      <span className="blur-[3px] opacity-45 select-none pointer-events-none">
+                        {row.flag} {row.city}
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-4 px-5 whitespace-nowrap blur-[3px] opacity-35 select-none">$--</TableCell>
+                    <TableCell className="py-4 px-5 whitespace-nowrap blur-[3px] opacity-35 select-none">--%</TableCell>
+                    <TableCell className="py-4 px-5 whitespace-nowrap blur-[3px] opacity-35 select-none">--%</TableCell>
+                    <TableCell className="py-4 px-5 whitespace-nowrap blur-[3px] opacity-35 select-none">LOCKED</TableCell>
+                    <TableCell className="py-4 px-5 whitespace-nowrap blur-[3px] opacity-35 select-none">LOCKED</TableCell>
+                    <TableCell className="py-4 px-5 whitespace-nowrap blur-[3px] opacity-35 select-none">--%</TableCell>
+                    <TableCell className="py-4 px-5 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#D4AF37] text-[10px] font-mono font-bold inline-flex items-center gap-1">
+                        <Lock className="w-2.5 h-2.5" />
+                        {reqPlan}+
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>
@@ -845,7 +977,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
 
         <div className="px-5 py-3 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }}>
-            Verified Official Registries: Oman MoHUP, Dubai DLD/FTA, Abu Dhabi DMT, Saudi REGA/ZATCA, Qatar MOJ, IRS/FHFA, UK HMRC, Singapore URA/IRAS (Ref {BENCHMARK_SOURCE_DATE} — Verify locally).
+            Benchmark Reference Sources: Oman MoHUP, Dubai DLD/FTA, Abu Dhabi DMT, Saudi REGA/ZATCA, Qatar MOJ, IRS/FHFA, UK HMRC, Singapore URA/IRAS (Last Data Date: {freshnessStats.latestDate}{freshnessStats.freshCount === 0 ? ' — Aging/Stale, verify locally' : ''}).
           </span>
           <span className="font-bold text-amber-300 shrink-0">
             {isAr
@@ -854,7 +986,7 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           </span>
         </div>
 
-        {isLockedFreeUser && (
+        {!hasUnlimitedSearch && (
           <div className="p-4 bg-gradient-to-r from-black/90 via-zinc-900/95 to-black/90 border-t border-[#D4AF37]/30 flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-mono text-amber-200">
               <Lock className="w-4 h-4 text-[#D4AF37] shrink-0" />
@@ -864,8 +996,8 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                     ? 'انتهت الباقة - جدد للمتابعة'
                     : 'Plan expired - Renew to continue'
                   : isAr
-                  ? 'مدينتان فقط ظاهرتان في المعاينة المجانية. قم بالترقية لفتح الـ 10 أسواق الموثّقة.'
-                  : 'Only 2 benchmark cities visible on Free / Guest preview. Upgrade to unlock all 10 verified cities.'}
+                  ? `باقتك الحالية (${effectiveMatrixPlan.toUpperCase()}) تعرض ${planVisibleLimit} مدن فقط. الترقية تفتح المزيد (Free 2 • Starter 4 • Pro 6 • Sovereign 8 • Custom 10 + بحث ${matrixData.length}).`
+                  : `Your ${effectiveMatrixPlan.toUpperCase()} plan shows ${planVisibleLimit} cities. Limits: Free 2 • Starter 4 • Professional 6 • Sovereign 8 • Custom 10 (+ search ${matrixData.length}).`}
               </span>
             </div>
             {onOpenPricing && (
@@ -882,8 +1014,8 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                       ? 'جدد للمتابعة'
                       : 'Renew to continue'
                     : isAr
-                    ? 'ترقية لفتح جميع الأسواق'
-                    : 'Upgrade to unlock all markets'}
+                    ? 'ترقية لفتح المزيد من المدن'
+                    : 'Upgrade to unlock more cities'}
                 </span>
               </Button>
             )}

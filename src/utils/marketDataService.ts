@@ -10,7 +10,7 @@ import {
   LiveMarketResponse,
   LiveMarketCity,
 } from '../../lib/marketData';
-import { BENCHMARKS, BENCHMARK_SOURCE_DATE, BENCHMARK_SOURCE_NAME } from '../../lib/marketBenchmarks';
+import { BENCHMARKS, BENCHMARK_SOURCE_DATE, BENCHMARK_SOURCE_NAME, getBenchmarkTruthBadge } from '../../lib/marketBenchmarks';
 import type { MarketNewsArticle } from '../../lib/marketNews';
 
 const FX_CACHE_KEY = 'aqari_fx_rates_cache_v2';

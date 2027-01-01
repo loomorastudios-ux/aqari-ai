@@ -172,7 +172,7 @@ export async function runAiBenchmarkResearch(options?: {
 
   const prompt = [
     `Date reference: ${todayIsoDate()}.`,
-    'Research the latest official residential property market statistics and tax/residency laws for these 10 cities:',
+    `Research the latest official residential property market statistics and tax/residency laws for these ${liveBenchmarks.length} cities:`,
     cityListPrompt,
     'ONLY cite authoritative government land registries, tax authorities, and official central statistics (e.g., Oman MoHUP/NCSI, Dubai DLD/FTA, Abu Dhabi DMT, Saudi REGA/ZATCA, Qatar MOJ, UK HMRC/HM Land Registry, US IRS/FHFA/DOF, Singapore URA/IRAS).',
     'If a figure cannot be verified from official sources, set that field to null — NEVER guess or fabricate.',

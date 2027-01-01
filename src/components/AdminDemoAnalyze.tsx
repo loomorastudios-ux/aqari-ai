@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { BarChart3, Sparkles, AlertTriangle, CheckCircle2, Download } from 'lucide-react';
 import { downloadAqariA4Pdf } from '../utils/aqariA4Pdf';
+import { sanitizeEnglishDecimal } from '../utils/formatters';
 
 interface AdminDemoAnalyzeProps {
   adminToken?: string;
@@ -256,20 +257,28 @@ export const AdminDemoAnalyze: React.FC<AdminDemoAnalyzeProps> = ({ adminToken }
             <label className="block text-[11px] text-zinc-400 mb-1">Price (USD) *</label>
             <input
               type="number"
+              lang="en"
+              dir="ltr"
+              inputMode="numeric"
+              data-numeric="true"
               value={price}
-              onChange={(e) => setPrice(e.target.value)}
+              onChange={(e) => setPrice(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="500000"
-              className="w-full rounded-lg border border-white/10 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#D4AF37] focus:outline-none"
+              className="w-full rounded-lg border border-white/10 bg-black/50 px-3 py-2 text-sm text-white tabular-nums focus:border-[#D4AF37] focus:outline-none"
             />
           </div>
           <div>
             <label className="block text-[11px] text-zinc-400 mb-1">Area (m²)</label>
             <input
               type="number"
+              lang="en"
+              dir="ltr"
+              inputMode="decimal"
+              data-numeric="true"
               value={area}
-              onChange={(e) => setArea(e.target.value)}
+              onChange={(e) => setArea(sanitizeEnglishDecimal(e.target.value, true))}
               placeholder="120"
-              className="w-full rounded-lg border border-white/10 bg-black/50 px-3 py-2 text-sm text-white focus:border-[#D4AF37] focus:outline-none"
+              className="w-full rounded-lg border border-white/10 bg-black/50 px-3 py-2 text-sm text-white tabular-nums focus:border-[#D4AF37] focus:outline-none"
             />
           </div>
           <div>

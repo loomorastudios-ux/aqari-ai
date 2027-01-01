@@ -4201,16 +4201,24 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
     overrides = {};
   }
 
+  const nowMs = Date.now();
   const baseKeys = new Set<string>();
   const merged: CityBenchmarkRecord[] = BENCHMARKS.map((base) => {
     const key = normalizeBenchmarkText(base.city);
     baseKeys.add(key);
     const ov = overrides[key];
-    if (!ov || typeof ov !== 'object') return { ...base, stale: false };
+    if (!ov || typeof ov !== 'object') {
+      const dateMs = Date.parse(`${base.lastUpdated || base.sourceDate}T00:00:00Z`);
+      const isAgeStale = Number.isFinite(dateMs) ? nowMs - dateMs > BENCHMARK_INTERVAL_MS : true;
+      return { ...base, stale: isAgeStale };
+    }
     const rawPrice = Number(ov.pricePerSqmUSD);
     const hasValidDbPrice = Number.isFinite(rawPrice) && rawPrice > 0;
     const safePricePerSqmUSD = hasValidDbPrice ? Math.round(rawPrice) : base.pricePerSqmUSD;
-    const isStale = Boolean(ov.stale) || !hasValidDbPrice;
+    const effDate = String(ov.lastUpdated || ov.sourceDate || base.lastUpdated || base.sourceDate).slice(0, 10);
+    const effDateMs = Date.parse(`${effDate}T00:00:00Z`);
+    const isAgeStale = Number.isFinite(effDateMs) ? nowMs - effDateMs > BENCHMARK_INTERVAL_MS : true;
+    const isStale = Boolean(ov.stale) || !hasValidDbPrice || isAgeStale;
     return {
       ...base,
       ...ov,
@@ -4231,8 +4239,8 @@ export async function getLiveCityBenchmarksFromDb(): Promise<CityBenchmarkRecord
           : base.grossYield,
       sourceName: ov.source || ov.sourceName || base.sourceName,
       source: ov.source || ov.sourceName || base.source,
-      sourceDate: ov.lastUpdated || ov.sourceDate || base.sourceDate,
-      lastUpdated: ov.lastUpdated || base.lastUpdated,
+      sourceDate: effDate,
+      lastUpdated: effDate,
       confidence: ov.confidence === 'Estimated' ? 'Estimated' : 'Verified',
       stale: isStale,
       status:

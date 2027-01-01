@@ -1062,7 +1062,7 @@ function AppContent() {
           : urlOrderId;
 
       // 2. Verify checkout with /api/app?action=verify-payment when txn ID present, or checkPaymentStatus via DB
-      const verifyRes = await fetch(
+      let verifyRes: Response = await fetch(
         targetOrderId
           ? '/api/app?action=verify-payment'
           : `/api/app?action=checkPaymentStatus&t=${Date.now()}`,
@@ -1082,12 +1082,37 @@ function AppContent() {
             }
       );
 
-      const rawText = await verifyRes.text().catch(() => '');
+      let rawText = await verifyRes.text().catch(() => '');
       let data: any = null;
       try {
         data = rawText ? JSON.parse(rawText) : null;
       } catch {
         data = null;
+      }
+
+      // If webhook hasn't finished writing yet, poll briefly (up to 5x every 2s) so entitlements activate immediately without re-login
+      if (!targetOrderId && (!verifyRes.ok || !data?.verified)) {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const pollRes = await fetch(`/api/app?action=checkPaymentStatus&t=${Date.now()}`, {
+            method: 'GET',
+            credentials: 'include',
+            cache: 'no-store',
+          });
+          const pollRaw = await pollRes.text().catch(() => '');
+          let pollJson: any = null;
+          try {
+            pollJson = pollRaw ? JSON.parse(pollRaw) : null;
+          } catch {
+            pollJson = null;
+          }
+          if (pollRes.ok && pollJson?.success && pollJson?.verified) {
+            verifyRes = pollRes;
+            rawText = pollRaw;
+            data = pollJson;
+            break;
+          }
+        }
       }
 
       if (verifyRes.ok && data?.success && (targetOrderId || data?.verified)) {
@@ -1759,6 +1784,15 @@ function AppContent() {
         const serverDaysTotal = Number(
           data.days_total ?? (serverPeriod === 'yearly' ? 360 : 30)
         );
+        const serverTermsAcceptedAt = data.terms_accepted_at ?? null;
+        const serverAgeConfirmed18Plus = Boolean(data.age_confirmed_18_plus);
+        const serverBirthYear =
+          typeof data.birthYear === 'number' && Number.isFinite(data.birthYear)
+            ? Math.floor(data.birthYear)
+            : null;
+        const serverAgeConfirmedAt = data.ageConfirmedAt || null;
+        const serverUnderageBlocked = Boolean(data.underage_blocked);
+        const serverMarketingUnsubscribed = Boolean(data.marketing_unsubscribed);
 
         const changed =
           !user ||
@@ -1823,6 +1857,12 @@ function AppContent() {
           (user.lockError ?? null) !== serverLockError ||
           (user.paymentProvider ?? 'paddle') !== serverPaymentProvider ||
           (user.paymentIntentId ?? null) !== serverPaymentIntentId ||
+          (user.birthYear ?? null) !== serverBirthYear ||
+          (user.ageConfirmedAt ?? null) !== serverAgeConfirmedAt ||
+          (user.termsAcceptedAt ?? null) !== serverTermsAcceptedAt ||
+          Boolean(user.ageConfirmed18Plus) !== serverAgeConfirmed18Plus ||
+          Boolean(user.underageBlocked) !== serverUnderageBlocked ||
+          Boolean(user.marketingUnsubscribed) !== serverMarketingUnsubscribed ||
           JSON.stringify(user.lastResults || null) !== JSON.stringify(serverLastResults) ||
           user.analysesLeft !== serverLeft;
 
@@ -1910,6 +1950,12 @@ function AppContent() {
             lockError: serverLockError,
             paymentProvider: serverPaymentProvider,
             paymentIntentId: serverPaymentIntentId,
+            termsAcceptedAt: serverTermsAcceptedAt,
+            ageConfirmed18Plus: serverAgeConfirmed18Plus,
+            birthYear: serverBirthYear,
+            ageConfirmedAt: serverAgeConfirmedAt,
+            underageBlocked: serverUnderageBlocked,
+            marketingUnsubscribed: serverMarketingUnsubscribed,
             lastResults: serverLastResults,
             portfolioAssets: Array.isArray(data.portfolio_assets)
               ? data.portfolio_assets
@@ -3046,9 +3092,13 @@ function AppContent() {
                                 <input
                                   type="number"
                                   min={1000}
+                                  lang="en"
+                                  dir="ltr"
+                                  inputMode="numeric"
+                                  data-numeric="true"
                                   value={draftPriceUSD}
                                   onChange={(e) => {
-                                    setDraftPriceUSD(Number(e.target.value) || 0);
+                                    setDraftPriceUSD(Number(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d.]/g, '')) || 0);
                                     setOnboardingStep(2);
                                   }}
                                   className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
@@ -3061,9 +3111,13 @@ function AppContent() {
                                 <input
                                   type="number"
                                   min={0}
+                                  lang="en"
+                                  dir="ltr"
+                                  inputMode="numeric"
+                                  data-numeric="true"
                                   value={draftRentUSD}
                                   onChange={(e) => {
-                                    setDraftRentUSD(Number(e.target.value) || 0);
+                                    setDraftRentUSD(Number(e.target.value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d))).replace(/[^\d.]/g, '')) || 0);
                                     setOnboardingStep(2);
                                   }}
                                   className="w-full px-3 py-2 rounded-xl bg-black/70 border border-white/15 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#D4AF37]"
@@ -4531,7 +4585,7 @@ function AppContent() {
           </div>
         </div>
       )}
-      {user?.email && (!user.birthYear || !user.ageConfirmedAt) && (
+      {user?.email && serverSynced && (!user.birthYear || !user.ageConfirmedAt) && (
           <AgeTermsGateModal
             userEmail={user.email}
             lang={lang}
@@ -4546,6 +4600,7 @@ function AppContent() {
               };
               saveUser(updated);
               setUser(updated);
+              setSyncTrigger((t) => t + 1);
             }}
             onOpenLegal={(slug) => navigateLegal(slug)}
             onSignOut={() => void handleSignOut()}

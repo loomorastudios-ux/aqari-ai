@@ -656,6 +656,59 @@ export function computeBenchmarkFreshness(
   };
 }
 
+export function getBenchmarkTruthBadge(params: {
+  lastUpdated?: string | null;
+  sourceDate?: string | null;
+  sourceUrl?: string | null;
+  confidence?: string | null;
+  stale?: boolean | null;
+}, nowMs = Date.now()): {
+  freshness: BenchmarkFreshnessResult;
+  isVerifiedFresh: boolean;
+  label: string;
+  badgeText: string;
+  color: 'green' | 'amber' | 'red';
+} {
+  const rawDate = params.lastUpdated || params.sourceDate || BENCHMARK_SOURCE_DATE;
+  const freshness = computeBenchmarkFreshness(rawDate, nowMs);
+  const hasSourceUrl = Boolean(params.sourceUrl && /^https?:\/\//i.test(String(params.sourceUrl)));
+  const isVerifiedClaim = params.confidence !== 'Estimated';
+  if (params.stale || freshness.tier === 'stale') {
+    return {
+      freshness,
+      isVerifiedFresh: false,
+      label: 'Stale',
+      badgeText: `Stale • ${freshness.lastUpdated}`,
+      color: 'red',
+    };
+  }
+  if (!isVerifiedClaim || !hasSourceUrl) {
+    return {
+      freshness,
+      isVerifiedFresh: false,
+      label: 'Estimated',
+      badgeText: `Estimate • ${freshness.lastUpdated}`,
+      color: 'amber',
+    };
+  }
+  if (freshness.tier === 'verify') {
+    return {
+      freshness,
+      isVerifiedFresh: false,
+      label: `Aging (${freshness.ageDays}d)`,
+      badgeText: `Aging ${freshness.ageDays}d • ${freshness.lastUpdated}`,
+      color: 'amber',
+    };
+  }
+  return {
+    freshness,
+    isVerifiedFresh: true,
+    label: 'Verified',
+    badgeText: `Verified • ${freshness.lastUpdated}`,
+    color: 'green',
+  };
+}
+
 export interface SensitivityBufferResult {
   priceRange: {
     minus10USD: number;

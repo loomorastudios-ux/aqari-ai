@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ShieldCheck, FileText, Loader2, Ban, Calendar } from 'lucide-react';
+import { toEnglishDigits } from '../utils/formatters';
 
 interface AgeTermsGateModalProps {
   userEmail: string;
@@ -7,6 +8,13 @@ interface AgeTermsGateModalProps {
   onAccepted: (payload: { acceptedAt: string; birthYear: number; ageConfirmedAt: string }) => void;
   onOpenLegal: (slug: 'terms' | 'privacy') => void;
   onSignOut: () => void;
+}
+
+function formatDobEnglish(raw: string): string {
+  const digits = toEnglishDigits(raw).replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 4) return digits;
+  if (digits.length <= 6) return `${digits.slice(0, 4)}-${digits.slice(4)}`;
+  return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6)}`;
 }
 
 export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
@@ -23,10 +31,20 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [underageBlocked, setUnderageBlocked] = useState(false);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const dobNormalized = toEnglishDigits(dob).trim();
+  const dobIsValidFormat = /^\d{4}-\d{2}-\d{2}$/.test(dobNormalized);
 
   const handleConfirm = async () => {
-    if (!dob || !checked || submitting || underageBlocked) return;
+    if (!dobIsValidFormat || !checked || submitting || underageBlocked) {
+      if (!dobIsValidFormat && !submitting) {
+        setError(
+          isAr
+            ? 'أدخل تاريخ الميلاد بصيغة YYYY-MM-DD بأرقام إنجليزية.'
+            : 'Enter date of birth in YYYY-MM-DD format using English digits.'
+        );
+      }
+      return;
+    }
     setSubmitting(true);
     setError(null);
     const nowIso = new Date().toISOString();
@@ -35,9 +53,10 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
+        cache: 'no-store',
         body: JSON.stringify({
           email: userEmail,
-          dob,
+          dob: dobNormalized,
           ageConfirmed18Plus: true,
           termsAccepted: true,
         }),
@@ -57,17 +76,24 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
         setSubmitting(false);
         return;
       }
-      if (!res.ok) {
-        setError(
-          data?.error ||
-            (isAr ? 'تعذر حفظ التأكيد، تحقق من تاريخ الميلاد وحاول مرة أخرى.' : 'Could not save confirmation. Please check your date of birth and try again.')
-        );
+      if (!res.ok || data?.ok === false || !data?.birthYear || !data?.ageConfirmedAt) {
+        const codeTag = data?.code ? `[${data.code}] ` : `[HTTP ${res.status}] `;
+        const detailTag = data?.detail ? ` — ${String(data.detail)}` : '';
+        const errMsg = `${codeTag}${data?.error || 'Could not persist age confirmation in Redis.'}${detailTag}`;
+        console.error('[AgeGate] Save failed:', { status: res.status, data });
+        setError(errMsg);
         setSubmitting(false);
         return;
       }
-      const savedAt = String(data?.terms_accepted_at || nowIso);
-      const savedBirthYear = Number(data?.birthYear || Number(dob.slice(0, 4)));
-      const savedAgeConfirmedAt = String(data?.ageConfirmedAt || savedAt);
+      const savedAt = String(data.terms_accepted_at || data.ageConfirmedAt || nowIso);
+      const savedBirthYear = Number(data.birthYear);
+      const savedAgeConfirmedAt = String(data.ageConfirmedAt);
+      if (!Number.isFinite(savedBirthYear) || savedBirthYear < 1900) {
+        console.error('[AgeGate] Invalid birthYear returned:', data);
+        setError('[INVALID_RESPONSE] Server returned invalid birthYear. Refusing to enter app.');
+        setSubmitting(false);
+        return;
+      }
       try {
         localStorage.setItem(
           `aqari_terms_gate_v1:${userEmail.trim().toLowerCase()}`,
@@ -85,10 +111,10 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
         birthYear: savedBirthYear,
         ageConfirmedAt: savedAgeConfirmedAt,
       });
-    } catch {
-      setError(
-        isAr ? 'خطأ في الاتصال بالخادم.' : 'Network error saving your confirmation.'
-      );
+    } catch (err: any) {
+      const msg = err?.message || 'Network error saving your confirmation.';
+      console.error('[AgeGate] Network error:', err);
+      setError(`[NETWORK_ERROR] ${msg}`);
       setSubmitting(false);
     }
   };
@@ -171,26 +197,30 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
           >
             <Calendar className="h-3.5 w-3.5 text-[#D4AF37]" />
             <span>
-              {isAr ? 'تاريخ الميلاد (مطلوب مرة واحدة)' : 'Date of Birth (required once)'}
+              {isAr ? 'تاريخ الميلاد (YYYY-MM-DD)' : 'Date of Birth (YYYY-MM-DD)'}
             </span>
           </label>
           <input
             id="dz-dob-input"
-            type="date"
+            type="text"
+            inputMode="numeric"
+            lang="en"
+            dir="ltr"
+            data-numeric="true"
             required
-            min="1900-01-01"
-            max={todayIso}
+            autoComplete="bday"
+            maxLength={10}
+            placeholder="YYYY-MM-DD"
             value={dob}
             onChange={(e) => {
-              setDob(e.target.value);
+              setDob(formatDobEnglish(e.target.value));
               if (error) setError(null);
             }}
-            dir="ltr"
             className="w-full min-h-[44px] rounded-xl border border-white/15 bg-black/70 px-3.5 py-2 text-sm text-white font-mono outline-none focus:border-[#D4AF37] transition"
           />
           <p className="text-[11px] text-zinc-500 leading-snug">
             {isAr
-              ? 'نحفظ سنة الميلاد وتاريخ التأكيد فقط للتحقق من شرط العمر (18+)، ولا نعرض تاريخ الميلاد الكامل.'
+              ? 'نحفظ سنة الميلاد وتاريخ التأكيد فقط (0123456789) للتحقق من شرط العمر (18+).'
               : 'We store only your birth year and confirmation date to enforce the 18+ requirement.'}
           </p>
         </div>
@@ -269,7 +299,7 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
         <div className="flex flex-col gap-2.5">
           <button
             type="button"
-            disabled={!dob || !checked || submitting}
+            disabled={!dobIsValidFormat || !checked || submitting}
             onClick={handleConfirm}
             className="min-h-[44px] w-full rounded-xl bg-[#D4AF37] px-4 py-2.5 text-sm font-bold text-black transition hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer inline-flex items-center justify-center gap-2"
           >

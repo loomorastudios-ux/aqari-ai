@@ -20853,7 +20853,10 @@ Return JSON with:
             error: 'DARZONIQ AI is strictly for users 18 years or older. Your account has been closed.',
           });
         }
-        const rawDob = String(parsedBody?.dob ?? parsedBody?.dateOfBirth ?? '').trim();
+        const rawDobInput = String(parsedBody?.dob ?? parsedBody?.dateOfBirth ?? '').trim();
+        const rawDob = rawDobInput
+          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
         const dobMatch = rawDob.match(/^(\d{4})-(\d{2})-(\d{2})$/);
         if (!dobMatch) {
           return res.status(400).json({
@@ -20889,28 +20892,39 @@ Return JSON with:
           calculatedAge -= 1;
         }
         const acceptedIso = new Date().toISOString();
+        const resolvedUid = existingUser?.userId || getUserIdForEmail(sessionEmail);
         if (calculatedAge < 18) {
-          const resolvedUid = existingUser?.userId || getUserIdForEmail(sessionEmail);
-          await saveAgeConfirmationToDb({
-            email: sessionEmail,
-            userId: resolvedUid,
-            birthYear: birthYearNum,
-            ageConfirmedAt: acceptedIso,
-            underageBlocked: true,
-          });
-          await updateServerUser(
-            sessionEmail,
-            {
+          try {
+            await saveAgeConfirmationToDb({
+              email: sessionEmail,
+              userId: resolvedUid,
               birthYear: birthYearNum,
               ageConfirmedAt: acceptedIso,
-              age_confirmed_18_plus: false,
-              underage_blocked: true,
-              status: 'locked',
-              admin_locked: true,
-              admin_lock_reason: 'Under 18 — account closed per Terms',
-            },
-            { syncCredits: false }
-          );
+              underageBlocked: true,
+            });
+            await updateServerUser(
+              sessionEmail,
+              {
+                birthYear: birthYearNum,
+                ageConfirmedAt: acceptedIso,
+                age_confirmed_18_plus: false,
+                underage_blocked: true,
+                status: 'locked',
+                admin_locked: true,
+                admin_lock_reason: 'Under 18 — account closed per Terms',
+              },
+              { syncCredits: false }
+            );
+          } catch (saveErr: any) {
+            console.error('[acceptTerms] Redis underage save failed:', saveErr?.message || saveErr);
+            return res.status(500).json({
+              ok: false,
+              success: false,
+              code: 'AGE_SAVE_FAILED',
+              error: 'Failed to persist age block in Redis.',
+              detail: String(saveErr?.message || saveErr || 'Storage unavailable'),
+            });
+          }
           await invalidateAdminStatsCache().catch(() => {});
           await destroySession(req, res);
           clearEntitlementCookie(res);
@@ -20932,30 +20946,58 @@ Return JSON with:
             error: 'You must confirm you are 18+ and agree to Terms & Privacy.',
           });
         }
-        const resolvedAdultUid = existingUser?.userId || getUserIdForEmail(sessionEmail);
-        await saveAgeConfirmationToDb({
-          email: sessionEmail,
-          userId: resolvedAdultUid,
-          birthYear: birthYearNum,
-          ageConfirmedAt: acceptedIso,
-          underageBlocked: false,
-        });
-        await updateServerUser(
-          sessionEmail,
-          {
+        try {
+          await saveAgeConfirmationToDb({
+            email: sessionEmail,
+            userId: resolvedUid,
             birthYear: birthYearNum,
             ageConfirmedAt: acceptedIso,
-            terms_accepted_at: acceptedIso,
-            age_confirmed_18_plus: true,
-            underage_blocked: false,
-          },
-          { syncCredits: false }
-        );
+            underageBlocked: false,
+          });
+          await updateServerUser(
+            sessionEmail,
+            {
+              birthYear: birthYearNum,
+              ageConfirmedAt: acceptedIso,
+              terms_accepted_at: acceptedIso,
+              age_confirmed_18_plus: true,
+              underage_blocked: false,
+            },
+            { syncCredits: false }
+          );
+          const readBack = await getUserFromDb(sessionEmail);
+          if (!readBack || readBack.birthYear !== birthYearNum || !readBack.ageConfirmedAt) {
+            console.error('[acceptTerms] Read-back mismatch for', sessionEmail, {
+              expectedBirthYear: birthYearNum,
+              gotBirthYear: readBack?.birthYear ?? null,
+              gotAgeConfirmedAt: readBack?.ageConfirmedAt ?? null,
+            });
+            return res.status(500).json({
+              ok: false,
+              success: false,
+              code: 'AGE_READBACK_FAILED',
+              error: 'Age confirmation write could not be verified in Redis.',
+              detail: 'Read-back returned missing or mismatched birthYear/ageConfirmedAt.',
+            });
+          }
+        } catch (saveErr: any) {
+          console.error('[acceptTerms] Redis save failed:', saveErr?.message || saveErr);
+          return res.status(500).json({
+            ok: false,
+            success: false,
+            code: 'AGE_SAVE_FAILED',
+            error: 'Failed to save age confirmation in Redis.',
+            detail: String(saveErr?.message || saveErr || 'Storage unavailable'),
+          });
+        }
         await invalidateAdminStatsCache().catch(() => {});
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
           success: true,
+          persisted: true,
+          userId: resolvedUid,
+          email: sessionEmail,
           birthYear: birthYearNum,
           age: calculatedAge,
           ageConfirmed: true,

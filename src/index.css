@@ -180,11 +180,12 @@ button, a, input, select {
   font-feature-settings: "tnum";
 }
 
-/* Force Latin/English numerals and LTR direction inside all numeric inputs */
+/* Force Latin/English numerals and LTR direction inside all numeric/date inputs */
 input[type="number"],
+input[type="date"],
 input[data-numeric="true"] {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "JetBrains Mono", monospace;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: lining-nums tabular-nums;
   font-feature-settings: "tnum" 1, "lnum" 1;
   direction: ltr;
   unicode-bidi: plaintext;
