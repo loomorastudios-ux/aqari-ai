@@ -120,7 +120,7 @@ export const TerminalSubTicker: React.FC<TerminalSubTickerProps> = ({ user, curr
     (user?.plan === 'enterprise' ? 300 : 3);
 
   const tickerItems = [
-    `AQARI TERMINAL`,
+    `DARZONIQ TERMINAL`,
     `LICENSE: ${planLabel}`,
     `ANALYSES REMAINING: ${analysesCount}`,
     `ACTIVE BASE: ${currency}`,

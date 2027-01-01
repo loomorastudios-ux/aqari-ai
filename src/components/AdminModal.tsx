@@ -256,7 +256,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 <span>REMOTE CONFIG CONTROLLER</span>
               </div>
               <h3 className="text-2xl font-bold text-white tracking-tight mt-1">
-                Aqari Global Config
+                DARZONIQ Global Config
               </h3>
               <p className="text-xs text-zinc-400 font-mono mt-0.5">
                 Target endpoint: <code className="text-zinc-300 break-all">{CONFIG_URL}</code>

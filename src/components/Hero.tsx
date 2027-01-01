@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+// © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
 import React, { useState, useEffect, useRef } from 'react';
 import gsap from 'gsap';
 import { motion } from 'framer-motion';
@@ -189,8 +189,8 @@ export const Hero: React.FC<HeroProps> = ({
           <Compass className="w-3.5 h-3.5 text-[#D4AF37]" />
           <span>
             {isAr
-              ? 'محطة التقييم العقاري العابر للحدود'
-              : 'CROSS-BORDER REAL ESTATE UNDERWRITING TERMINAL'}
+              ? 'دارزونيك • العالم الذكي للعقارات'
+              : 'THE INTELLIGENT WORLD OF REAL ESTATE'}
           </span>
           <span className="text-white/40">•</span>
           <span dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }} className="text-zinc-300">

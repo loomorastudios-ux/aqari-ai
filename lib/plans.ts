@@ -1,5 +1,5 @@
 /**
- * Single Source of Truth for AQARI Terminal Plans, AI Credit Costs, Quotas & 30-Day Licensing
+ * Single Source of Truth for DARZONIQ Terminal Plans, AI Credit Costs, Quotas & 30-Day Licensing
  * Used identically by backend API routes (/api/*) and frontend components (src/*)
  *
  * IMPORTANT: 'enterprise' key is permanently preserved as SOVEREIGN to protect live Paddle checkouts
@@ -339,7 +339,7 @@ export const DEFAULT_LAUNCH_BADGE = 'LAUNCH OFFER - First 30 institutional seats
 export const DEFAULT_LAUNCH_END_DATE_MS = new Date('2026-11-28T23:59:59Z').getTime();
 
 /**
- * Single Source of Truth for AQARI Terminal pricing & default tier quotas.
+ * Single Source of Truth for DARZONIQ Terminal pricing & default tier quotas.
  * Updated at runtime via /api/app?action=pricing (and Redis override when changed in Admin).
  * Yearly plans are ONE-TIME 360-day passes (never auto-renewing subscriptions).
  */
@@ -424,7 +424,7 @@ export const PLANS: Record<PlanKey, PlanDefinition> = {
       'Full metrics: NOI, Cap Rate, Cash Flow, DSCR, 5-Year IRR',
       'Short AI summary + Benchmark comparison',
       'Save to My Analyses (up to 3)',
-      'PDF: 1-page Free Preview ("AQARI - Free Preview" watermark)',
+      'PDF: 1-page Free Preview ("DARZONIQ - Free Preview" watermark)',
       'Paid unlocks: higher quota, full PDF no watermark, Excel export, Sensitivity',
       'No Excel export • No Sensitivity matrix',
     ],

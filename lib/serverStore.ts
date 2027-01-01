@@ -148,6 +148,9 @@ export interface ServerUserRecord {
   refund_policy_accepted_at: string | null;
   terms_accepted_at?: string | null;
   age_confirmed_18_plus?: boolean;
+  birthYear?: number | null;
+  ageConfirmedAt?: string | null;
+  underage_blocked?: boolean;
   marketing_unsubscribed?: boolean;
   marketing_unsubscribed_at?: string | null;
   locked_launch_price: number | null;
@@ -1023,6 +1026,9 @@ export function hydrateUserRecord(raw: any, rawEmail: string): ServerUserRecord 
     refund_policy_accepted_at: raw?.refund_policy_accepted_at || null,
     terms_accepted_at: raw?.terms_accepted_at || null,
     age_confirmed_18_plus: Boolean(raw?.age_confirmed_18_plus),
+    birthYear: typeof raw?.birthYear === 'number' && Number.isFinite(raw.birthYear) ? Math.floor(raw.birthYear) : null,
+    ageConfirmedAt: raw?.ageConfirmedAt || raw?.terms_accepted_at || null,
+    underage_blocked: Boolean(raw?.underage_blocked),
     marketing_unsubscribed: Boolean(raw?.marketing_unsubscribed),
     marketing_unsubscribed_at: raw?.marketing_unsubscribed_at || null,
     locked_launch_price:

@@ -39,7 +39,7 @@ export function checkAndSendExpiryEmail(user: User): { shouldShowBanner: boolean
       ? Math.max(0, planCfg.analysesLimit - (user.analysesUsed || 0))
       : 'Unlimited';
 
-    const subject = `Your AQARI ${planCfg.displayName} ends tomorrow - Renew in 1 click`;
+    const subject = `Your DARZONIQ ${planCfg.displayName} ends tomorrow - Renew in 1 click`;
     const body = `Hi ${user.name || 'Investor'},
 
 Your ${planCfg.displayName} ends tomorrow (${formattedExpiry}). You have ${leftCount} analyses left.
@@ -49,7 +49,7 @@ ${PRODUCTION_URL}/pricing
 
 If you don't renew, you will return to FREE (3 analyses).
 
-AQARI Global Terminal`;
+DARZONIQ Global Terminal`;
 
     sendEmail(user.email, subject, body);
 

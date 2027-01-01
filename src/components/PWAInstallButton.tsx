@@ -66,7 +66,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           onClick={handleInstallClick}
           type="button"
-          title="Install AQARI AI App"
+          title="Install DARZONIQ AI App"
           aria-label="Install App"
           className={`w-9 h-9 min-h-[36px] min-w-[36px] rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-[#D4AF37]/40 hover:border-[#D4AF37] text-[#D4AF37] inline-flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0 ${className}`}
         >
@@ -90,7 +90,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         onClick={handleInstallClick}
         type="button"
-        title="Install AQARI Terminal App"
+        title="Install DARZONIQ Terminal App"
         aria-label="Install App"
         className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 ${
           isHero
@@ -101,7 +101,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         } transition cursor-pointer active:scale-95 ${className}`}
       >
         <Download className={`w-4 h-4 shrink-0 ${isHero ? 'text-[#D4AF37]' : 'text-black'}`} />
-        <span>{isHero ? 'Install App' : 'Install AQARI Terminal App'}</span>
+        <span>{isHero ? 'Install App' : 'Install DARZONIQ Terminal App'}</span>
       </button>
 
       {showInstructionsModal && (
@@ -147,9 +147,9 @@ const InstallInstructionsModal: React.FC<{ isIOS: boolean; onClose: () => void }
             </div>
           </div>
           <div>
-            <h3 className="text-base font-bold text-white">Install Aqari App</h3>
+            <h3 className="text-base font-bold text-white">Install DARZONIQ App</h3>
             <p className="text-xs text-[#D4AF37] font-mono">
-              Add AQARI Terminal to your {isIOS ? 'iPhone / iPad' : 'Desktop or Mobile'}
+              Add DARZONIQ Terminal to your {isIOS ? 'iPhone / iPad' : 'Desktop or Mobile'}
             </p>
           </div>
         </div>
@@ -204,7 +204,7 @@ const InstallInstructionsModal: React.FC<{ isIOS: boolean; onClose: () => void }
               <div>
                 <div className="text-white font-medium">Chrome / Edge / Brave Desktop</div>
                 <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Click the install icon in the right side of your address bar, or open browser menu &rarr; &quot;Install AQARI Terminal&quot;.
+                  Click the install icon in the right side of your address bar, or open browser menu &rarr; &quot;Install DARZONIQ Terminal&quot;.
                 </p>
               </div>
             </div>

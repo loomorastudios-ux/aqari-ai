@@ -1,15 +1,15 @@
 // Minimal robust Service Worker for caching static app shell (never intercepts /api/ or cross-origin)
-const CACHE_NAME = 'aqari-cache-v6';
+const CACHE_NAME = 'darzoniq-cache-v7';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
-  '/manifest.json?v=3',
-  '/favicon-v2.ico',
-  '/favicon-v2-32.png',
-  '/icon-v2-192.png',
-  '/icon-v2-512.png',
-  '/icon-v2-maskable-512.png',
-  '/apple-touch-icon-v2.png',
+  '/manifest.json?v=4',
+  '/darzoniq-favicon-v3.ico',
+  '/darzoniq-favicon-v3-32.png',
+  '/darzoniq-icon-v3-192.png',
+  '/darzoniq-icon-v3-512.png',
+  '/darzoniq-icon-v3-maskable-512.png',
+  '/darzoniq-apple-touch-icon-v3.png',
   '/logo-main.png',
 ];
 
@@ -82,7 +82,7 @@ self.addEventListener('fetch', (event) => {
           const cachedHtml = (await caches.match('/index.html')) || (await caches.match('/'));
           return (
             cachedHtml ||
-            new Response('<!doctype html><html><body style="background:#000;color:#D4AF37;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh">AQARI Offline Shell</body></html>', {
+            new Response('<!doctype html><html><body style="background:#000;color:#D4AF37;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh">DARZONIQ Offline Shell</body></html>', {
               status: 200,
               headers: { 'Content-Type': 'text/html; charset=utf-8' },
             })
@@ -122,11 +122,11 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = { body: event.data ? event.data.text() : '' };
   }
-  const title = payload.title || 'Aqari - عقاري';
+  const title = payload.title || 'DARZONIQ - دارزونيك';
   const body = String(payload.body || payload.message || '').slice(0, 180);
   const targetUrl = payload.url || payload.link || '/app';
-  const icon = payload.icon || '/icon-v2-192.png';
-  const badge = payload.badge || '/icon-v2-192.png';
+  const icon = payload.icon || '/darzoniq-icon-v3-192.png';
+  const badge = payload.badge || '/darzoniq-icon-v3-192.png';
 
   event.waitUntil(
     self.registration.showNotification(title, {

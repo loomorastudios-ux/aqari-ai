@@ -168,7 +168,7 @@ export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
             onClick={onGoToHome}
             className="w-full py-3 text-xs font-mono text-zinc-400 hover:text-white transition cursor-pointer"
           >
-            ← Back to Aqari Home
+            ← Back to DARZONIQ Home
           </button>
         </div>
 
@@ -188,7 +188,7 @@ export const PaymentSuccessView: React.FC<PaymentSuccessViewProps> = ({
             </a>
           </div>
           <footer className="pt-3 border-t border-white/[0.08] text-[11px] text-zinc-500 text-center leading-relaxed">
-            © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+            © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
           </footer>
         </div>
       </div>

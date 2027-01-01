@@ -17,10 +17,10 @@ if ('serviceWorker' in navigator && process.env.NODE_ENV !== 'test') {
       .register('/sw.js', { updateViaCache: 'none' })
       .then((reg) => {
         reg.update().catch(() => {});
-        console.log('Aqari PWA Service Worker registered:', reg.scope);
+        console.log('DARZONIQ PWA Service Worker registered:', reg.scope);
       })
       .catch((err) => {
-        console.warn('Aqari PWA Service Worker registration failed:', err);
+        console.warn('DARZONIQ PWA Service Worker registration failed:', err);
       });
   });
 }

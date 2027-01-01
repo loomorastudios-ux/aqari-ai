@@ -625,14 +625,14 @@ export const DemoAnalysisView: React.FC<DemoAnalysisViewProps> = ({
             Ready to Underwrite Your Own Real Estate Assets?
           </h2>
           <p className="text-zinc-400 text-xs sm:text-sm max-w-xl mx-auto leading-relaxed font-mono">
-            Sign in to access the full Aqari AI Terminal. Save portfolios, model cross-border tax shields, and export institutional PDF memoranda.
+            Sign in to access the full DARZONIQ AI Terminal. Save portfolios, model cross-border tax shields, and export institutional PDF memoranda.
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             <button
               onClick={onOpenAuth}
               className="w-full sm:w-auto px-7 py-3.5 rounded-xl bg-gradient-to-r from-[#D4AF37] via-[#F3E5AB] to-[#D4AF37] text-black font-black text-xs font-mono uppercase tracking-wider shadow-[0_0_25px_rgba(212,175,55,0.4)] hover:scale-[1.02] transition cursor-pointer"
             >
-              Sign In to Aqari Terminal &rarr;
+              Sign In to DARZONIQ Terminal &rarr;
             </button>
             <button
               onClick={onGoHome}

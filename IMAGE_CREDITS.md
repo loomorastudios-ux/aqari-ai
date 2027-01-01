@@ -1,15 +1,15 @@
 # Image Credits & License Inventory
 
-All images bundled or referenced by **Aqari (AQARI AI™)** come from either original/owned project assets or the royalty-free **Unsplash License** (commercial use permitted, no attribution strictly required, credit provided voluntarily). Zero Google-scraped or unknown-license images are used.
+All images bundled or referenced by **DARZONIQ (DARZONIQ AI™)** come from either original/owned project assets or the royalty-free **Unsplash License** (commercial use permitted, no attribution strictly required, credit provided voluntarily). Zero Google-scraped or unknown-license images are used.
 
 ## Original / Owned Project Assets
 | File | Usage | Source | License |
 | --- | --- | --- | --- |
-| `public/logo-main.png` | Primary brand mark (gold A on black) | Owned / Loomora Studios | Proprietary — All Rights Reserved |
-| `public/icon-v2-192.png`, `public/icon-v2-512.png`, `public/icon-v2-maskable-512.png`, `public/apple-touch-icon-v2.png`, `public/favicon-v2.ico`, `public/favicon-v2-32.png` | PWA & browser icons generated from `logo-main.png` | Owned / Loomora Studios | Proprietary — All Rights Reserved |
-| `public/icon-192.png`, `public/icon-512.png`, `public/icon-maskable-512.png`, `public/apple-touch-icon.png`, `public/favicon.ico`, `public/favicon-32.png`, `public/pwa-*.png` | Legacy PWA icons generated from `logo-main.png` | Owned / Loomora Studios | Proprietary — All Rights Reserved |
+| `public/logo-main.png` | Primary brand mark (gold DZ house emblem on dark navy) | Owned / Loomora Studios | Proprietary — All Rights Reserved |
+| `public/darzoniq-icon-v3-192.png`, `public/darzoniq-icon-v3-512.png`, `public/darzoniq-icon-v3-maskable-512.png`, `public/darzoniq-apple-touch-icon-v3.png`, `public/darzoniq-favicon-v3.ico`, `public/darzoniq-favicon-v3-32.png` | Current DARZONIQ v3 PWA & browser icons generated from `logo-main.png` | Owned / Loomora Studios | Proprietary — All Rights Reserved |
+| `public/icon-v2-*.png`, `public/icon-*.png`, `public/apple-touch-icon*.png`, `public/favicon*.ico`, `public/favicon*.png`, `public/pwa-*.png` | Legacy PWA icons retained on disk | Owned / Loomora Studios | Proprietary — All Rights Reserved |
 | `src/assets/images/muscat_al_mouj_villa_1795257355401.jpg` | Muscat / Al Mouj villa preview (`src/constants.ts`, `src/constants/demoAnalyses.ts`) | Generated project asset | Owned / Loomora Studios |
-| `public/assets/aistudio/image_9c9cac60.png` | Unreferenced uploaded asset (retained on disk) | Owned / Loomora Studios | Proprietary — All Rights Reserved |
+| `public/assets/aistudio/image_b251dbdc.png` | Attached DARZONIQ AI master gold logo | Owned / Loomora Studios | Proprietary — All Rights Reserved |
 
 ## Third-Party Licensed Photography (Unsplash License)
 License URL: https://unsplash.com/license

@@ -412,12 +412,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         <div className="text-center mb-6">
           <img
-            src="/logo-main.png"
-            alt="AQARI AI"
+            src="/darzoniq-icon-v3-192.png"
+            alt="DARZONIQ AI"
             className="w-14 h-14 rounded-2xl object-contain bg-black border border-[#D4AF37]/50 p-1 mx-auto mb-3 shadow-[0_0_20px_rgba(212,175,55,0.4)]"
           />
           <h3 className="text-2xl font-bold tracking-tight text-white">
-            {isViewingRemembered ? 'Choose an Account' : 'Sign in to AQARI'}
+            {isViewingRemembered ? 'Choose an Account' : 'Sign in to DARZONIQ'}
           </h3>
           <p className="text-xs text-zinc-400 mt-1 max-w-xs mx-auto">
             {isViewingRemembered

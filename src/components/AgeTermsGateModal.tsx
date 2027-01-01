@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { ShieldCheck, FileText, Loader2 } from 'lucide-react';
+import { ShieldCheck, FileText, Loader2, Ban, Calendar } from 'lucide-react';
 
 interface AgeTermsGateModalProps {
   userEmail: string;
   lang?: 'en' | 'ar';
-  onAccepted: (acceptedAt: string) => void;
+  onAccepted: (payload: { acceptedAt: string; birthYear: number; ageConfirmedAt: string }) => void;
   onOpenLegal: (slug: 'terms' | 'privacy') => void;
   onSignOut: () => void;
 }
@@ -17,12 +17,16 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
   onSignOut,
 }) => {
   const isAr = lang === 'ar';
+  const [dob, setDob] = useState('');
   const [checked, setChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [underageBlocked, setUnderageBlocked] = useState(false);
+
+  const todayIso = new Date().toISOString().slice(0, 10);
 
   const handleConfirm = async () => {
-    if (!checked || submitting) return;
+    if (!dob || !checked || submitting || underageBlocked) return;
     setSubmitting(true);
     setError(null);
     const nowIso = new Date().toISOString();
@@ -33,27 +37,54 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
         credentials: 'include',
         body: JSON.stringify({
           email: userEmail,
+          dob,
           ageConfirmed18Plus: true,
           termsAccepted: true,
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 403 && (data?.code === 'UNDER_18_BLOCKED' || data?.underage_blocked)) {
+        try {
+          localStorage.removeItem(`aqari_terms_gate_v1:${userEmail.trim().toLowerCase()}`);
+        } catch {}
+        setUnderageBlocked(true);
+        setError(
+          isAr
+            ? 'منصة دارزونيك مخصصة حصرياً لمن أعمارهم 18 عاماً فأكثر. تم إغلاق الحساب ولا يمكن الدخول أو الشراء.'
+            : data?.error ||
+                'DARZONIQ AI is strictly for users 18 years or older. Your account has been blocked and cannot access the platform or make purchases.'
+        );
+        setSubmitting(false);
+        return;
+      }
       if (!res.ok) {
         setError(
           data?.error ||
-            (isAr ? 'تعذر حفظ الموافقة، حاول مرة أخرى.' : 'Could not save confirmation. Please try again.')
+            (isAr ? 'تعذر حفظ التأكيد، تحقق من تاريخ الميلاد وحاول مرة أخرى.' : 'Could not save confirmation. Please check your date of birth and try again.')
         );
         setSubmitting(false);
         return;
       }
       const savedAt = String(data?.terms_accepted_at || nowIso);
+      const savedBirthYear = Number(data?.birthYear || Number(dob.slice(0, 4)));
+      const savedAgeConfirmedAt = String(data?.ageConfirmedAt || savedAt);
       try {
         localStorage.setItem(
           `aqari_terms_gate_v1:${userEmail.trim().toLowerCase()}`,
-          JSON.stringify({ accepted: true, terms_accepted_at: savedAt, age_confirmed_18_plus: true })
+          JSON.stringify({
+            accepted: true,
+            terms_accepted_at: savedAt,
+            age_confirmed_18_plus: true,
+            birthYear: savedBirthYear,
+            ageConfirmedAt: savedAgeConfirmedAt,
+          })
         );
       } catch {}
-      onAccepted(savedAt);
+      onAccepted({
+        acceptedAt: savedAt,
+        birthYear: savedBirthYear,
+        ageConfirmedAt: savedAgeConfirmedAt,
+      });
     } catch {
       setError(
         isAr ? 'خطأ في الاتصال بالخادم.' : 'Network error saving your confirmation.'
@@ -62,24 +93,59 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
     }
   };
 
+  if (underageBlocked) {
+    return (
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={isAr ? 'تم حظر الحساب — أقل من 18 عاماً' : 'Account Blocked — Under 18'}
+        dir={isAr ? 'rtl' : 'ltr'}
+        className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/95 p-4 backdrop-blur-xl"
+      >
+        <div className="w-full max-w-md rounded-2xl border border-rose-500/50 bg-[#0b0b0f] p-6 sm:p-7 shadow-2xl space-y-5 text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-500/40 bg-rose-950/60">
+            <Ban className="h-7 w-7 text-rose-400" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-lg font-bold text-white">
+              {isAr ? 'الحساب مغلق — العمر أقل من 18 عاماً' : 'Account Closed — Under 18'}
+            </h2>
+            <p className="text-xs leading-relaxed text-zinc-300">
+              {isAr
+                ? 'منصة DARZONIQ AI (دارزونيك) مخصصة حصرياً للمستخدمين بعمر 18 سنة فأكثر وفق الشروط والأحكام. لا يمكنك الدخول أو تنفيذ أي عملية شراء.'
+                : 'DARZONIQ AI is strictly for users 18 years or older per our Terms of Service. Access and purchases are permanently blocked for this account.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="min-h-[44px] w-full rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-sm font-bold text-white cursor-pointer transition"
+          >
+            {isAr ? 'تسجيل الخروج' : 'Sign Out'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isAr ? 'تأكيد العمر والشروط' : 'Age & Terms Confirmation'}
+      aria-label={isAr ? 'تأكيد تاريخ الميلاد والشروط' : 'Age & Terms Confirmation'}
       dir={isAr ? 'rtl' : 'ltr'}
       className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/95 p-4 backdrop-blur-xl"
     >
       <div className="w-full max-w-md rounded-2xl border border-[#D4AF37]/40 bg-[#0b0b0f] p-6 sm:p-7 shadow-2xl space-y-5">
         <div className="flex items-center gap-3">
           <img
-            src="/logo-main.png"
-            alt="AQARI"
-            className="h-10 w-10 rounded-xl border border-[#D4AF37]/40 bg-black object-contain p-1 shrink-0"
+            src="/darzoniq-icon-v3-192.png"
+            alt="DARZONIQ AI"
+            className="h-10 w-10 rounded-xl border border-[#D4AF37]/40 bg-[#00020f] object-contain p-0.5 shrink-0"
           />
           <div>
             <div className="text-[10px] font-mono uppercase tracking-wider text-[#D4AF37]">
-              {isAr ? 'مطلوب قبل الدخول' : 'Required Before Entering'}
+              {isAr ? 'مطلوب قبل الدخول • DARZONIQ AI' : 'Required Before Entering • DARZONIQ AI'}
             </div>
             <h2 className="text-lg font-bold text-white">
               {isAr ? 'تأكيد العمر والشروط والخصوصية' : 'Age & Legal Confirmation'}
@@ -92,9 +158,40 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
             <ShieldCheck className="h-4 w-4 text-[#D4AF37] shrink-0 mt-0.5" />
             <span>
               {isAr
-                ? 'منصة عقاري مخصصة للبالغين بعمر 18 سنة فأكثر فقط. جميع التحليلات لأغراض التقييم الأولي ولا تُعد نصيحة مالية أو قانونية أو ضريبية.'
-                : 'Aqari is strictly for users aged 18 and older. All underwriting metrics are screening models only and do not constitute financial, legal, or tax advice.'}
+                ? 'منصة DARZONIQ AI (دارزونيك) مخصصة للبالغين بعمر 18 سنة فأكثر فقط. جميع التحليلات لأغراض التقييم الأولي ولا تُعد نصيحة مالية أو قانونية أو ضريبية.'
+                : 'DARZONIQ AI is strictly for users aged 18 and older. All underwriting metrics are screening models only and do not constitute financial, legal, or tax advice.'}
             </span>
+          </p>
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="dz-dob-input"
+            className="flex items-center gap-1.5 text-xs font-medium text-zinc-200"
+          >
+            <Calendar className="h-3.5 w-3.5 text-[#D4AF37]" />
+            <span>
+              {isAr ? 'تاريخ الميلاد (مطلوب مرة واحدة)' : 'Date of Birth (required once)'}
+            </span>
+          </label>
+          <input
+            id="dz-dob-input"
+            type="date"
+            required
+            min="1900-01-01"
+            max={todayIso}
+            value={dob}
+            onChange={(e) => {
+              setDob(e.target.value);
+              if (error) setError(null);
+            }}
+            dir="ltr"
+            className="w-full min-h-[44px] rounded-xl border border-white/15 bg-black/70 px-3.5 py-2 text-sm text-white font-mono outline-none focus:border-[#D4AF37] transition"
+          />
+          <p className="text-[11px] text-zinc-500 leading-snug">
+            {isAr
+              ? 'نحفظ سنة الميلاد وتاريخ التأكيد فقط للتحقق من شرط العمر (18+)، ولا نعرض تاريخ الميلاد الكامل.'
+              : 'We store only your birth year and confirmation date to enforce the 18+ requirement.'}
           </p>
         </div>
 
@@ -172,14 +269,14 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
         <div className="flex flex-col gap-2.5">
           <button
             type="button"
-            disabled={!checked || submitting}
+            disabled={!dob || !checked || submitting}
             onClick={handleConfirm}
             className="min-h-[44px] w-full rounded-xl bg-[#D4AF37] px-4 py-2.5 text-sm font-bold text-black transition hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer inline-flex items-center justify-center gap-2"
           >
             {submitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>{isAr ? 'جاري الحفظ...' : 'Saving...'}</span>
+                <span>{isAr ? 'جاري التحقق...' : 'Verifying...'}</span>
               </>
             ) : (
               <>

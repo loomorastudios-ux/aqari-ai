@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+// © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
 // Server-Only PDF & Excel Export Client Wrapper (NO client-side PDF generation or underwriting calculations).
 import type { WhiteGloveDeliverable } from '../types';
 import type {
@@ -227,7 +227,7 @@ export async function exportAnalysisExcelFromServer(params: {
   const csvContent = String(data?.csvContent || '');
   const filename = String(
     data?.filename ||
-      `AQARI-Model-${new Date().toISOString().slice(0, 10)}.csv`
+      `DARZONIQ-Model-${new Date().toISOString().slice(0, 10)}.csv`
   );
   if (typeof Blob !== 'undefined') {
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -270,7 +270,7 @@ export async function exportAnalysisPdfFromServer(analysisId: string): Promise<s
 
   const dateStr = new Date().toISOString().slice(0, 10);
   const safeId = cleanId.replace(/[^a-zA-Z0-9_-]+/g, '-') || 'report';
-  const defaultFilename = `AQARI-Analysis-${safeId}-${dateStr}.pdf`;
+  const defaultFilename = `DARZONIQ-Analysis-${safeId}-${dateStr}.pdf`;
   const filename = parseFilenameFromContentDisposition(
     res.headers.get('Content-Disposition'),
     defaultFilename
@@ -317,7 +317,7 @@ export async function downloadInstitutionalMemorandumPdf(
       .replace(/[^a-zA-Z0-9_-]+/g, '-') || 'Asset';
   return requestServerCustomPdfDownload(
     { reportKind: 'memorandum', memorandumInput: params },
-    `AQARI-MEMO-${safeTitle}-${dateStr}.pdf`
+    `DARZONIQ-MEMO-${safeTitle}-${dateStr}.pdf`
   );
 }
 
@@ -338,7 +338,7 @@ export function downloadMemorandumPdf(params: {
       .trim()
       .replace(/[^a-zA-Z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'Asset';
-  const filename = `AQARI-${safeName}-${dateStr}.pdf`;
+  const filename = `DARZONIQ-${safeName}-${dateStr}.pdf`;
   void requestServerCustomPdfDownload(
     { reportKind: 'summary', summaryInput: params },
     filename
@@ -354,7 +354,7 @@ export function downloadPropertyStudioPdf(params: PropertyStudioPdfInput): strin
       .replace(/[^a-zA-Z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'Property-Studio';
   const kindSlug = params.docType === 'listing' ? 'LISTING' : 'MEMO';
-  const filename = `AQARI-STUDIO-${kindSlug}-${safeName}-${dateStr}.pdf`;
+  const filename = `DARZONIQ-STUDIO-${kindSlug}-${safeName}-${dateStr}.pdf`;
   void requestServerCustomPdfDownload(
     { reportKind: 'studio', studioInput: params },
     filename
@@ -372,7 +372,7 @@ export function downloadWhiteGlovePdf(params: {
       .trim()
       .replace(/[^a-zA-Z0-9_-]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'WhiteGlove';
-  const filename = `AQARI-${safeName}-${dateStr}.pdf`;
+  const filename = `DARZONIQ-${safeName}-${dateStr}.pdf`;
   void requestServerCustomPdfDownload(
     { reportKind: 'whiteglove', whiteGloveInput: params },
     filename

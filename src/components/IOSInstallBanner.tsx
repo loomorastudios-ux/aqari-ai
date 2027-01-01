@@ -36,20 +36,20 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({ lang = 'ar' 
     return (
       <div
         role="region"
-        aria-label={isAr ? 'تثبيت التطبيق على iPhone' : 'Install Aqari on iPhone'}
+        aria-label={isAr ? 'تثبيت التطبيق على iPhone' : 'Install DARZONIQ on iPhone'}
         dir={isAr ? 'rtl' : 'ltr'}
         className="fixed bottom-3 left-3 right-3 z-[9990] mx-auto max-w-md rounded-2xl border border-[#D4AF37]/45 bg-[#09090d]/95 p-3.5 shadow-[0_12px_40px_rgba(0,0,0,0.85)] backdrop-blur-xl"
       >
         <div className="flex items-start gap-3">
           <img
-            src="/icon-v2-192.png"
-            alt="Aqari"
-            className="h-11 w-11 shrink-0 rounded-xl border border-[#D4AF37]/40 bg-black object-cover"
+            src="/darzoniq-icon-v3-192.png"
+            alt="DARZONIQ"
+            className="h-11 w-11 shrink-0 rounded-xl border border-[#D4AF37]/40 bg-[#00020f] object-cover"
           />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-xs font-bold text-[#D4AF37]">
               <Share className="h-3.5 w-3.5 shrink-0" />
-              <span>{isAr ? 'Aqari - عقاري' : 'Aqari App'}</span>
+              <span>{isAr ? 'DARZONIQ - دارزونيك' : 'DARZONIQ App'}</span>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-zinc-100">
               {isAr
@@ -73,19 +73,19 @@ export const IOSInstallBanner: React.FC<IOSInstallBannerProps> = ({ lang = 'ar' 
   return (
     <div
       role="region"
-      aria-label={isAr ? 'تثبيت تطبيق عقاري' : 'Install Aqari app'}
+      aria-label={isAr ? 'تثبيت تطبيق دارزونيك' : 'Install DARZONIQ app'}
       dir={isAr ? 'rtl' : 'ltr'}
       className="fixed bottom-3 left-3 right-3 z-[9990] mx-auto max-w-md rounded-2xl border border-[#D4AF37]/45 bg-[#09090d]/95 p-3.5 shadow-[0_12px_40px_rgba(0,0,0,0.85)] backdrop-blur-xl"
     >
       <div className="flex items-center gap-3">
         <img
-          src="/icon-v2-192.png"
-          alt="Aqari"
-          className="h-10 w-10 shrink-0 rounded-xl border border-[#D4AF37]/40 bg-black object-cover"
+          src="/darzoniq-icon-v3-192.png"
+          alt="DARZONIQ"
+          className="h-10 w-10 shrink-0 rounded-xl border border-[#D4AF37]/40 bg-[#00020f] object-cover"
         />
         <div className="min-w-0 flex-1">
           <div className="text-xs font-bold text-white">
-            {isAr ? 'تثبيت تطبيق عقاري' : 'Install Aqari App'}
+            {isAr ? 'تثبيت تطبيق دارزونيك' : 'Install DARZONIQ App'}
           </div>
           <div className="text-[11px] text-zinc-400">
             {isAr ? 'وصول سريع وإشعارات فورية' : 'Fast access & instant push alerts'}

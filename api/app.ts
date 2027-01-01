@@ -226,9 +226,9 @@ async function buildEmailLoginLinkEmail(params: { email: string; verifyUrl: stri
     return mod.buildEmailLoginLinkEmail(params);
   } catch {
     return {
-      subject: 'Your AQARI sign-in link',
-      text: `Sign in to AQARI: ${params.verifyUrl}`,
-      html: `<p>Sign in to AQARI: <a href="${params.verifyUrl}">${params.verifyUrl}</a></p>`,
+      subject: 'Your DARZONIQ sign-in link',
+      text: `Sign in to DARZONIQ: ${params.verifyUrl}`,
+      html: `<p>Sign in to DARZONIQ: <a href="${params.verifyUrl}">${params.verifyUrl}</a></p>`,
     };
   }
 }
@@ -574,7 +574,7 @@ const PLAN_DEFINITIONS: Record<PlanKey, PlanDefinition> = {
       'Full metrics: NOI, Cap Rate, Cash Flow, DSCR, 5-Year IRR',
       'Short AI summary + Benchmark comparison',
       'Save to My Analyses (up to 3)',
-      'PDF: 1-page Free Preview ("AQARI - Free Preview" watermark)',
+      'PDF: 1-page Free Preview ("DARZONIQ - Free Preview" watermark)',
       'Paid unlocks: higher quota, full PDF no watermark, Excel export, Sensitivity',
       'No Excel export • No Sensitivity matrix',
     ],
@@ -1953,6 +1953,9 @@ interface ServerUserRecord {
   refund_policy_accepted_at: string | null;
   terms_accepted_at?: string | null;
   age_confirmed_18_plus?: boolean;
+  birthYear?: number | null;
+  ageConfirmedAt?: string | null;
+  underage_blocked?: boolean;
   marketing_unsubscribed?: boolean;
   marketing_unsubscribed_at?: string | null;
   locked_launch_price: number | null;
@@ -2418,6 +2421,9 @@ function hydrateUserRecord(raw: any, email: string): ServerUserRecord {
     refund_policy_accepted_at: raw?.refund_policy_accepted_at || null,
     terms_accepted_at: raw?.terms_accepted_at || null,
     age_confirmed_18_plus: Boolean(raw?.age_confirmed_18_plus),
+    birthYear: typeof raw?.birthYear === 'number' && Number.isFinite(raw.birthYear) ? Math.floor(raw.birthYear) : null,
+    ageConfirmedAt: raw?.ageConfirmedAt || raw?.terms_accepted_at || null,
+    underage_blocked: Boolean(raw?.underage_blocked),
     marketing_unsubscribed: Boolean(raw?.marketing_unsubscribed),
     marketing_unsubscribed_at: raw?.marketing_unsubscribed_at || null,
     locked_launch_price: typeof raw?.locked_launch_price === 'number' ? raw.locked_launch_price : null,
@@ -3908,7 +3914,7 @@ async function dispatchEmailAlert(params: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          from: 'AQARI Terminal <onboarding@resend.dev>',
+          from: 'DARZONIQ Terminal <onboarding@resend.dev>',
           to: [toEmail],
           subject: params.subject,
           text: params.text,
@@ -6599,6 +6605,10 @@ export default async function handler(req: any, res: any) {
               feature_usage_today: usage ? usage.dailySum : 0,
               feature_usage_total: usage ? usage.totalSum : totalUsed,
               created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
+              birthYear: typeof u.birthYear === 'number' ? u.birthYear : null,
+              age: typeof u.birthYear === 'number' ? Math.max(0, new Date().getUTCFullYear() - u.birthYear) : null,
+              ageConfirmedAt: u.ageConfirmedAt || null,
+              underage_blocked: Boolean(u.underage_blocked),
             };
           })
         );
@@ -6673,6 +6683,10 @@ export default async function handler(req: any, res: any) {
             feature_usage_today: usage ? usage.dailySum : 0,
             feature_usage_total: usage ? usage.totalSum : Number(u.analyses_used || 0),
             created_at: u.created_at ? new Date(u.created_at).toISOString() : null,
+            birthYear: typeof (u as any).birthYear === 'number' ? (u as any).birthYear : null,
+            age: typeof (u as any).birthYear === 'number' ? Math.max(0, new Date().getUTCFullYear() - (u as any).birthYear) : null,
+            ageConfirmedAt: (u as any).ageConfirmedAt || null,
+            underage_blocked: Boolean((u as any).underage_blocked),
           },
         });
       }
@@ -7431,7 +7445,7 @@ export default async function handler(req: any, res: any) {
         const paymentId = `ent_pay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const currencyCode = currency === 'USD' ? 'USD' : currency;
         const unitCents = String(Math.round(amount * 100));
-        const productName = (org ? `AQARI Enterprise Custom (${org})` : 'AQARI Enterprise Custom').slice(0, 120);
+        const productName = (org ? `DARZONIQ Enterprise Custom (${org})` : 'DARZONIQ Enterprise Custom').slice(0, 120);
         const priceDescription = `${plan} — ${pieces} analyses, ${days} days access`.slice(0, 500);
         const customPriceId = String(body.priceId || body.paddlePriceId || '').trim();
         const paddleKey = cleanPaddleApiKey(getEnv('PADDLE_API_KEY'));
@@ -7778,7 +7792,7 @@ export default async function handler(req: any, res: any) {
         if (!reused) {
           sendWebPushToUser({
             email: targetEmail,
-            title: rawPaymentLink ? 'رابط دفع مخصص من عقاري' : 'رد جديد من فريق عقاري',
+            title: rawPaymentLink ? 'رابط دفع مخصص من دارزونيك' : 'رد جديد من فريق دارزونيك',
             body: composedText.slice(0, 160),
             url: '/app?tab=messages',
             tag: rawPaymentLink ? 'aqari-payment-link' : 'aqari-messages',
@@ -9057,6 +9071,18 @@ export default async function handler(req: any, res: any) {
           await saveUserToDb(dbUser);
         }
 
+        if (dbUser.underage_blocked) {
+          await destroySession(req, res);
+          clearEntitlementCookie(res);
+          return res.status(403).json({
+            ok: false,
+            authenticated: false,
+            code: 'UNDER_18_BLOCKED',
+            underage_blocked: true,
+            error: 'DARZONIQ AI is strictly for users 18 years or older. Your account has been closed.',
+          });
+        }
+
         const ent = getEntitlementFromReq(req);
         const orderAlreadyInPayments = Boolean(
           ent &&
@@ -9383,6 +9409,9 @@ export default async function handler(req: any, res: any) {
           name: dbUser.name,
           terms_accepted_at: dbUser.terms_accepted_at || null,
           age_confirmed_18_plus: Boolean(dbUser.age_confirmed_18_plus),
+          birthYear: typeof dbUser.birthYear === 'number' ? dbUser.birthYear : null,
+          ageConfirmedAt: dbUser.ageConfirmedAt || null,
+          underage_blocked: Boolean(dbUser.underage_blocked),
           marketing_unsubscribed: Boolean(dbUser.marketing_unsubscribed),
           isAdmin: Boolean(
             (await getSessionFromRequest(req))?.isAdminSession === true ||
@@ -10452,6 +10481,14 @@ export default async function handler(req: any, res: any) {
 
         const { user: hydratedDb } = await readUserFromDbStatus(email);
         const userRecord = hydratedDb || (await getOrCreateServerUser(email));
+        if (userRecord.underage_blocked) {
+          return res.status(403).json({
+            ok: false,
+            success: false,
+            code: 'UNDER_18_BLOCKED',
+            error: 'DARZONIQ AI is strictly for users 18 years or older. Access is blocked.',
+          });
+        }
         const license = await computeServerLicenseStatus(userRecord);
         const creditCheck = ensureCreditsForAction(userRecord, CREDIT_COSTS['run-analysis']);
 
@@ -11516,7 +11553,7 @@ export default async function handler(req: any, res: any) {
           recommendation,
           series: hasAdvancedForecast ? fullSeries : fullSeries.slice(0, 2),
           modelSpec: {
-            modelName: 'AQARI Deterministic Compounding Yield & Rent Drift Model (v2.4)',
+            modelName: 'DARZONIQ Deterministic Compounding Yield & Rent Drift Model (v2.4)',
             dataType: intelEntry
               ? 'Historical Registry Index (2022-2026) + Documented Compounding Projection'
               : 'City Benchmark Average + Documented Compounding Projection',
@@ -12901,7 +12938,7 @@ export default async function handler(req: any, res: any) {
 
           await dispatchEmailAlert({
             to: 'loomorastudios@gmail.com',
-            subject: `AQARI Analyst Desk: New question from ${email}`,
+            subject: `DARZONIQ Analyst Desk: New question from ${email}`,
             text: `Client: ${email} (${thread.plan})\nDirect Desk Email: loomorastudios@gmail.com\n${
               msg.replyByDate ? `Need Reply By: ${msg.replyByDate}\n` : ''
             }${msg.attachedAnalysisTitle ? `Attached Property: ${msg.attachedAnalysisTitle}\n` : ''}\nMessage:\n${text}`,
@@ -13003,7 +13040,7 @@ export default async function handler(req: any, res: any) {
 
           await dispatchEmailAlert({
             to: getAdminEmail(),
-            subject: `AQARI White-Glove Request (${requestItem.id}) from ${email}`,
+            subject: `DARZONIQ White-Glove Request (${requestItem.id}) from ${email}`,
             text: `Client: ${email} (SOVEREIGN)\nProperty: ${propertyTitle}\nTarget City: ${targetCity}\nValuation: ${requestItem.currency} ${requestItem.valuation}\nExpected Rent/mo: ${requestItem.expectedMonthlyRent}\nDeal Link: ${requestItem.dealLink || 'N/A'}\nNotes:\n${requestItem.goalNotes}`,
             eventType: 'whiteglove_request',
           }).catch(() => {});
@@ -13159,7 +13196,7 @@ export default async function handler(req: any, res: any) {
             return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
           };
           const rows: string[][] = [
-            ['AQARI Terminal Institutional Underwriting Model (CSV / Excel)'],
+            ['DARZONIQ Terminal Institutional Underwriting Model (CSV / Excel)'],
             ['Property', propertyTitle],
             ['City', cityCheck.value || lastAna?.inputs?.city || 'Global'],
             ['Exported At', new Date().toISOString()],
@@ -13276,10 +13313,10 @@ export default async function handler(req: any, res: any) {
           ? userRecord.branding || null
           : null;
         const watermark = isWatermarked
-          ? `AQARI - Free Preview - ${email} - ${dateStr}`
+          ? `DARZONIQ - Free Preview - ${email} - ${dateStr}`
           : branding?.firmName
           ? `Prepared by ${branding.firmName} - ${dateStr}`
-          : `Generated by AQARI TERMINAL - Licensed to ${email} - ${dateStr}`;
+          : `Generated by DARZONIQ TERMINAL - Licensed to ${email} - ${dateStr}`;
 
         const nextPdfsUsed = Math.max(0, Number(userRecord.pdfs_used || 0)) + (format === 'api' ? 0 : 1);
         const reportId = `pdf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -13684,7 +13721,7 @@ export default async function handler(req: any, res: any) {
           format: 'pdf',
           docType: canUseFeature(featurePlanKey, 'memorandumPdf') ? 'memorandum' : 'pdf',
           propertyTitle: String(ownedPayload.propertyTitle || ownedPayload.property || 'Institutional Property'),
-          watermark: isWatermarked ? 'AQARI - Free Preview' : `Licensed to ${email}`,
+          watermark: isWatermarked ? 'DARZONIQ - Free Preview' : `Licensed to ${email}`,
           isWatermarked,
           branding,
           generatedAt: exportedAt,
@@ -13829,6 +13866,16 @@ export default async function handler(req: any, res: any) {
               success: false,
               error: 'Rate limit exceeded. Please wait briefly.',
               retryAfterSec: rl.retryAfterSec,
+            });
+          }
+
+          const checkoutUser = await getUserFromDb(email).catch(() => null);
+          if (checkoutUser?.underage_blocked) {
+            return res.status(403).json({
+              ok: false,
+              success: false,
+              code: 'UNDER_18_BLOCKED',
+              error: 'DARZONIQ AI is strictly for users 18 years or older. Purchases are blocked.',
             });
           }
 
@@ -14363,12 +14410,12 @@ export default async function handler(req: any, res: any) {
           (providedEmail && providedEmail.includes('@') ? providedEmail : '') ||
           getConfiguredAdminEmail() ||
           'admin@aqari.local';
-        const user = await recordUserLogin(adminEmail, 'AQARI Admin');
+        const user = await recordUserLogin(adminEmail, 'DARZONIQ Admin');
         await createSession(
           res,
           {
             email: user.email,
-            name: user.name || 'AQARI Admin',
+            name: user.name || 'DARZONIQ Admin',
             verifiedViaGoogle: false,
             isAdminSession: true,
             authMethod,
@@ -14716,7 +14763,7 @@ export default async function handler(req: any, res: any) {
         }
         const paddleEnvInfo = resolvePaddleEnv();
         const paddlePayload: Record<string, any> = {
-          description: `AQARI ${code} (${discType === 'percent' ? `${rawAmt}%` : `$${rawAmt}`})`,
+          description: `DARZONIQ ${code} (${discType === 'percent' ? `${rawAmt}%` : `$${rawAmt}`})`,
           type: discType === 'percent' ? 'percentage' : 'flat',
           amount: discType === 'percent' ? String(Math.round(rawAmt)) : String(Math.round(rawAmt * 100)),
           code,
@@ -17315,7 +17362,7 @@ export default async function handler(req: any, res: any) {
               <html>
                 <head><title>Authenticating...</title></head>
                 <body style="font-family:sans-serif; background:#000; color:#fff; text-align:center; padding:50px;">
-                  <p>Verification successful. Redirecting to AQARI Terminal...</p>
+                  <p>Verification successful. Redirecting to DARZONIQ Terminal...</p>
                   <script>
                     const payload = {
                       type: 'AQARI_GOOGLE_AUTH_CALLBACK',
@@ -17345,7 +17392,7 @@ export default async function handler(req: any, res: any) {
                 <body style="font-family:sans-serif; background:#000; color:#fff; text-align:center; padding:50px;">
                   <h2>Verification Failed</h2>
                   <p style="color:#f87171;">${safeMsg}</p>
-                  <a href="/#/landing" style="color:#D4AF37;">Back to AQARI</a>
+                  <a href="/#/landing" style="color:#D4AF37;">Back to DARZONIQ</a>
                 </body>
               </html>
             `);
@@ -17427,7 +17474,7 @@ export default async function handler(req: any, res: any) {
         const planName = PLAN_DEFINITIONS[normalizePlanKey(updatedUser.plan)].displayName;
         await dispatchEmailAlert({
           to: getAdminEmail(),
-          subject: `AQARI Tool Issue Reported (${planName}) - ${email}`,
+          subject: `DARZONIQ Tool Issue Reported (${planName}) - ${email}`,
           text: `User: ${email}\nPlan: ${planName}\nSuccessful Analyses: ${updatedUser.successful_analyses}\nReported At: ${iso}\n\nDescription:\n${description}`,
           eventType: 'tool_issue_reported',
         }).catch(() => {});
@@ -17624,7 +17671,7 @@ export default async function handler(req: any, res: any) {
 
         await dispatchEmailAlert({
           to: getAdminEmail(),
-          subject: `AQARI Subscription Cancelled & Refunded ($${refundedAmountUSD}) - ${email}`,
+          subject: `DARZONIQ Subscription Cancelled & Refunded ($${refundedAmountUSD}) - ${email}`,
           text: `Customer: ${email}\nPrevious Plan: ${prevPlanDisplay}\nReference ID: #${orderId}\nRefunded Amount: $${refundedAmountUSD} USD\nRule Applied: ${eligibility.eligibleRule} (${eligibility.statusLabel})\nTimestamp: ${iso}`,
           eventType: 'subscription_cancelled',
         }).catch(() => {});
@@ -19714,7 +19761,7 @@ Return JSON with:
 
         await dispatchEmailAlert({
           to: 'loomorastudios@gmail.com',
-          subject: `AQARI ENTERPRISE Contract Inquiry (${inquiry.id}) - ${companyName}`,
+          subject: `DARZONIQ ENTERPRISE Contract Inquiry (${inquiry.id}) - ${companyName}`,
           text: `Organization: ${companyName}\nCorporate Email: ${contactEmail}\nRequested Seats (Custom per contract): ${seats}\nPortfolio Assets Scope (Custom per contract): ${assetsCount}\nNotes:\n${notes || 'N/A'}\nSubmitted: ${inquiry.createdAt}`,
           eventType: 'enterprise_inquiry',
         }).catch(() => {});
@@ -19926,7 +19973,7 @@ Return JSON with:
 
         await dispatchEmailAlert({
           to: targetEmail,
-          subject: 'AQARI Analyst Desk: Analyst replied to your question',
+          subject: 'DARZONIQ Analyst Desk: Analyst replied to your question',
           text: `Your AQARI Senior Analyst replied:\n\n${text}\n\nOpen AQARI Terminal Analyst Desk: https://aqari-ai-rho.vercel.app/app`,
           eventType: 'admin_analyst_reply',
         }).catch(() => {});
@@ -19951,7 +19998,7 @@ Return JSON with:
         if (!reused) {
           sendWebPushToUser({
             email: targetEmail,
-            title: 'رسالة جديدة من إدارة عقاري',
+            title: 'رسالة جديدة من إدارة دارزونيك',
             body: text.slice(0, 160),
             url: '/app?tab=messages',
             tag: 'aqari-messages',
@@ -20467,6 +20514,79 @@ Return JSON with:
         if (!sessionEmail || !sessionEmail.includes('@')) {
           return res.status(401).json({ ok: false, success: false, error: 'Authentication required' });
         }
+        const existingUser = await getUserFromDb(sessionEmail).catch(() => null);
+        if (existingUser?.underage_blocked) {
+          await destroySession(req, res);
+          clearEntitlementCookie(res);
+          return res.status(403).json({
+            ok: false,
+            success: false,
+            code: 'UNDER_18_BLOCKED',
+            underage_blocked: true,
+            error: 'DARZONIQ AI is strictly for users 18 years or older. Your account has been closed.',
+          });
+        }
+        const rawDob = String(parsedBody?.dob ?? parsedBody?.dateOfBirth ?? '').trim();
+        const dobMatch = rawDob.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!dobMatch) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            code: 'INVALID_DOB',
+            error: 'Please enter a valid date of birth (YYYY-MM-DD).',
+          });
+        }
+        const birthYearNum = Number(dobMatch[1]);
+        const birthMonthNum = Number(dobMatch[2]);
+        const birthDayNum = Number(dobMatch[3]);
+        const dobDate = new Date(Date.UTC(birthYearNum, birthMonthNum - 1, birthDayNum));
+        const nowDate = new Date();
+        if (
+          !Number.isFinite(dobDate.getTime()) ||
+          dobDate.getUTCFullYear() !== birthYearNum ||
+          dobDate.getUTCMonth() !== birthMonthNum - 1 ||
+          dobDate.getUTCDate() !== birthDayNum ||
+          birthYearNum < 1900 ||
+          dobDate.getTime() > nowDate.getTime()
+        ) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            code: 'INVALID_DOB',
+            error: 'Please enter a valid past date of birth.',
+          });
+        }
+        let calculatedAge = nowDate.getUTCFullYear() - birthYearNum;
+        const mDiff = nowDate.getUTCMonth() - (birthMonthNum - 1);
+        if (mDiff < 0 || (mDiff === 0 && nowDate.getUTCDate() < birthDayNum)) {
+          calculatedAge -= 1;
+        }
+        const acceptedIso = new Date().toISOString();
+        if (calculatedAge < 18) {
+          await updateServerUser(
+            sessionEmail,
+            {
+              birthYear: birthYearNum,
+              ageConfirmedAt: acceptedIso,
+              age_confirmed_18_plus: false,
+              underage_blocked: true,
+              status: 'locked',
+              admin_locked: true,
+              admin_lock_reason: 'Under 18 — account closed per Terms',
+            },
+            { syncCredits: false }
+          );
+          await destroySession(req, res);
+          clearEntitlementCookie(res);
+          return res.status(403).json({
+            ok: false,
+            success: false,
+            code: 'UNDER_18_BLOCKED',
+            underage_blocked: true,
+            error:
+              'DARZONIQ AI is strictly for users 18 years or older. Your account has been blocked and cannot access the platform or make purchases.',
+          });
+        }
         const ageOk = Boolean(parsedBody?.ageConfirmed18Plus ?? parsedBody?.age_confirmed_18_plus);
         const termsOk = Boolean(parsedBody?.termsAccepted ?? parsedBody?.terms_accepted);
         if (!ageOk || !termsOk) {
@@ -20476,18 +20596,22 @@ Return JSON with:
             error: 'You must confirm you are 18+ and agree to Terms & Privacy.',
           });
         }
-        const acceptedIso = new Date().toISOString();
         await updateServerUser(
           sessionEmail,
           {
+            birthYear: birthYearNum,
+            ageConfirmedAt: acceptedIso,
             terms_accepted_at: acceptedIso,
             age_confirmed_18_plus: true,
+            underage_blocked: false,
           },
           { syncCredits: false }
         );
         return res.status(200).json({
           ok: true,
           success: true,
+          birthYear: birthYearNum,
+          ageConfirmedAt: acceptedIso,
           terms_accepted_at: acceptedIso,
           age_confirmed_18_plus: true,
         });
@@ -20520,7 +20644,7 @@ Return JSON with:
           return res
             .status(200)
             .end(
-              `<!doctype html><html><body style="margin:0;background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px"><div style="max-width:440px;background:#0b0b0f;border:1px solid #D4AF37;border-radius:16px;padding:28px;text-align:center"><h2 style="color:#D4AF37;margin:0 0 12px">Unsubscribed</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6">Marketing emails have been stopped for your address. Transactional billing, activation, and security notices remain active.</p><a href="/" style="display:inline-block;margin-top:16px;padding:10px 20px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:10px">Return to Aqari</a></div></body></html>`
+              `<!doctype html><html><body style="margin:0;background:#000;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:20px"><div style="max-width:440px;background:#0b0b0f;border:1px solid #D4AF37;border-radius:16px;padding:28px;text-align:center"><h2 style="color:#D4AF37;margin:0 0 12px">Unsubscribed</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6">Marketing emails have been stopped for your address. Transactional billing, activation, and security notices remain active.</p><a href="/" style="display:inline-block;margin-top:16px;padding:10px 20px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:10px">Return to DARZONIQ</a></div></body></html>`
             );
         }
         return res.status(200).json({
@@ -20560,6 +20684,8 @@ Return JSON with:
             last_login_at: dbUser.last_login_at || null,
             terms_accepted_at: dbUser.terms_accepted_at || null,
             age_confirmed_18_plus: Boolean(dbUser.age_confirmed_18_plus),
+            birth_year: typeof dbUser.birthYear === 'number' ? dbUser.birthYear : null,
+            age_confirmed_at: dbUser.ageConfirmedAt || null,
             marketing_unsubscribed: Boolean(dbUser.marketing_unsubscribed),
           },
           analyses: Array.isArray(analyses) ? analyses : [],
@@ -20570,7 +20696,7 @@ Return JSON with:
           note: 'Payment ledger records are retained as legally required for tax and accounting compliance even if you delete your account.',
         };
         res?.setHeader?.('Content-Type', 'application/json; charset=utf-8');
-        res?.setHeader?.('Content-Disposition', `attachment; filename="aqari-my-data-${new Date().toISOString().slice(0, 10)}.json"`);
+        res?.setHeader?.('Content-Disposition', `attachment; filename="darzoniq-my-data-${new Date().toISOString().slice(0, 10)}.json"`);
         return res.status(200).json(exportPayload);
       }
 

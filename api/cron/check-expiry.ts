@@ -36,7 +36,7 @@ async function sendWebPushToUser(params: {
 type PlanKey = 'free' | 'starter' | 'pro' | 'enterprise';
 
 const PRODUCTION_URL = 'https://aqari-ai-rho.vercel.app';
-const EMAIL_FROM = 'AQARI Terminal <onboarding@resend.dev>';
+const EMAIL_FROM = 'DARZONIQ Terminal <onboarding@resend.dev>';
 const EMAIL_FROM_ADDRESS = 'onboarding@resend.dev';
 
 const PLAN_DEFINITIONS: Record<
@@ -86,7 +86,7 @@ function buildDay29RenewalEmail(params: {
   analysesLeft: number | string;
 }) {
   const planName = PLAN_DEFINITIONS[params.plan]?.displayName || 'STARTER';
-  const subject = `Your AQARI ${planName} expires tomorrow ${params.endDateFormatted} - Renew Plan`;
+  const subject = `Your DARZONIQ ${planName} expires tomorrow ${params.endDateFormatted} - Renew Plan`;
   const renewUrl = `${PRODUCTION_URL}/pricing`;
   const leftText =
     params.analysesLeft === Infinity || params.analysesLeft === 'Unlimited'
@@ -101,11 +101,11 @@ function buildDay29RenewalEmail(params: {
     '',
     `Renew Plan (30-day one-time access): ${renewUrl}`,
     '',
-    `AQARI Global Terminal`,
+    `DARZONIQ Global Terminal`,
     PRODUCTION_URL,
   ].join('\n');
 
-  const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"><div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;"><div style="font-family:monospace;color:#D4AF37;font-size:12px;letter-spacing:1.5px;font-weight:bold;margin-bottom:12px;">AQARI GLOBAL TERMINAL • 30-DAY ONE-TIME ACCESS</div><h1 style="font-size:22px;margin:0 0 16px;color:#ffffff;">Your ${planName} expires tomorrow ${params.endDateFormatted}</h1><p style="font-size:15px;line-height:1.6;color:#d4d4d8;margin:0 0 16px;">Hi <strong>${params.name}</strong>, your <strong>${planName}</strong> expires tomorrow (<strong>${params.endDateFormatted}</strong>). You have <strong>${leftText}</strong> credits left. Renew now to keep access. <strong>No auto-charge will happen.</strong></p><a href="${renewUrl}" style="display:inline-block;padding:12px 22px;background:#D4AF37;color:#000000;font-weight:800;font-family:monospace;text-decoration:none;border-radius:10px;font-size:13px;">Renew Plan &rarr;</a><p style="font-size:13px;line-height:1.6;color:#a1a1aa;margin:16px 0 0;border-top:1px solid #27272a;padding-top:16px;">All plans are 30-day one-time purchases. Purchased Extra Credits never expire.</p></div></body></html>`;
+  const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"><div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;"><div style="font-family:monospace;color:#D4AF37;font-size:12px;letter-spacing:1.5px;font-weight:bold;margin-bottom:12px;">DARZONIQ GLOBAL TERMINAL • 30-DAY ONE-TIME ACCESS</div><h1 style="font-size:22px;margin:0 0 16px;color:#ffffff;">Your ${planName} expires tomorrow ${params.endDateFormatted}</h1><p style="font-size:15px;line-height:1.6;color:#d4d4d8;margin:0 0 16px;">Hi <strong>${params.name}</strong>, your <strong>${planName}</strong> expires tomorrow (<strong>${params.endDateFormatted}</strong>). You have <strong>${leftText}</strong> credits left. Renew now to keep access. <strong>No auto-charge will happen.</strong></p><a href="${renewUrl}" style="display:inline-block;padding:12px 22px;background:#D4AF37;color:#000000;font-weight:800;font-family:monospace;text-decoration:none;border-radius:10px;font-size:13px;">Renew Plan &rarr;</a><p style="font-size:13px;line-height:1.6;color:#a1a1aa;margin:16px 0 0;border-top:1px solid #27272a;padding-top:16px;">All plans are 30-day one-time purchases. Purchased Extra Credits never expire.</p></div></body></html>`;
 
   return { subject, text, html };
 }
@@ -113,13 +113,13 @@ function buildDay29RenewalEmail(params: {
 function buildExpiredEmail(params: { name: string; previousPlan: PlanKey; expiredDateFormatted: string; extraCredits: number }) {
   const prevName = PLAN_DEFINITIONS[params.previousPlan]?.displayName || 'STARTER';
   const renewUrl = `${PRODUCTION_URL}/pricing`;
-  const subject = `Your AQARI ${prevName} expired on ${params.expiredDateFormatted}`;
+  const subject = `Your DARZONIQ ${prevName} expired on ${params.expiredDateFormatted}`;
   const creditNote =
     params.extraCredits > 0
       ? `You still have ${params.extraCredits} non-expiring Credits. Buy a plan to unlock full features, or continue with credits.`
       : `Renew to continue. No auto-charge was made.`;
-  const text = `Hi ${params.name},\n\nYour ${prevName} expired on ${params.expiredDateFormatted}. ${creditNote}\n\nRenew anytime: ${renewUrl}\n\nAQARI Global Terminal`;
-  const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:sans-serif;"><div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;"><div style="font-family:monospace;color:#fb7185;font-size:12px;font-weight:bold;margin-bottom:10px;">AQARI GLOBAL TERMINAL</div><h2 style="margin:0 0 12px;color:#fff;">Your ${prevName} expired on ${params.expiredDateFormatted}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Hi ${params.name}, ${creditNote}</p><a href="${renewUrl}" style="display:inline-block;margin-top:16px;padding:12px 22px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:10px;">Renew Plan &rarr;</a></div></body></html>`;
+  const text = `Hi ${params.name},\n\nYour ${prevName} expired on ${params.expiredDateFormatted}. ${creditNote}\n\nRenew anytime: ${renewUrl}\n\nDARZONIQ Global Terminal`;
+  const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:sans-serif;"><div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;"><div style="font-family:monospace;color:#fb7185;font-size:12px;font-weight:bold;margin-bottom:10px;">DARZONIQ GLOBAL TERMINAL</div><h2 style="margin:0 0 12px;color:#fff;">Your ${prevName} expired on ${params.expiredDateFormatted}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Hi ${params.name}, ${creditNote}</p><a href="${renewUrl}" style="display:inline-block;margin-top:16px;padding:12px 22px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:10px;">Renew Plan &rarr;</a></div></body></html>`;
   return { subject, text, html };
 }
 
@@ -293,7 +293,7 @@ export default async function handler(req: any, res: any) {
         }
         const expPush = await sendWebPushToUser({
           email: u.email,
-          title: 'انتهت باقتك في عقاري',
+          title: 'انتهت باقتك في دارزونيك',
           body: `انتهت باقة ${PLAN_DEFINITIONS[previousPlan]?.displayName || 'STARTER'} بتاريخ ${expiredDateFormatted}. جدّد الآن لمتابعة التحليل.`,
           url: '/pricing',
           tag: `aqari-plan-expired-${u.license_end}`,

@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved.
+// © 2026 Loomora Studios - DARZONIQ™ - All rights reserved.
 import React, { useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Download, ArrowLeft, ShieldCheck, AlertTriangle } from 'lucide-react';
@@ -27,7 +27,7 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
   if (!open || !memo) return null;
 
   const dateStr = new Date().toISOString().slice(0, 10);
-  const firmLabel = memo.branding?.firmName || 'AQARI INSTITUTIONAL ADVISORY';
+  const firmLabel = memo.branding?.firmName || 'DARZONIQ INSTITUTIONAL ADVISORY';
   const naLabel = (reason?: string | null, fallback = 'Unavailable') =>
     `Not available: ${reason || fallback}`;
   const irrLabel =
@@ -83,7 +83,7 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
         benchmarkYield: memo.capRate ?? null,
         benchmarkSource: memo.cityBenchmarkComparison?.available
           ? `${memo.cityBenchmarkComparison.sourceName} (${memo.cityBenchmarkComparison.sourceDate})`
-          : memo.marketBenchmarks?.source || 'AQARI AI Verified Market Data',
+          : memo.marketBenchmarks?.source || 'DARZONIQ AI Verified Market Data',
         riskLabel:
           memo.riskScore !== undefined && memo.riskScore !== null
             ? String(memo.riskScore)
@@ -161,7 +161,7 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
 
                 {memo.isWatermarked && (
                   <div className="mt-4 rounded-lg border border-amber-500/40 bg-amber-950/50 px-3 py-2 text-[11px] font-mono text-amber-200">
-                    AQARI - Free Preview • Upgrade to remove watermark
+                    DARZONIQ - Free Preview • Upgrade to remove watermark
                   </div>
                 )}
 
@@ -452,7 +452,7 @@ export const InstitutionalPdfScreen: React.FC<InstitutionalPdfScreenProps> = ({
                     Regulatory Disclaimer: This memorandum is prepared solely for decision support and informational modeling. Not legal, tax, valuation, or investment advice.
                   </p>
                   <p className="pt-2 border-t border-[#DFD6C3] text-center text-[10px] text-[#5C584F]">
-                    © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+                    © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
                   </p>
                 </footer>
               </div>

@@ -344,12 +344,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                     className="flex items-center gap-2"
                   >
                     <img
-                      src="/logo-main.png"
-                      alt="AQARI AI"
-                      className="w-8 h-8 rounded-lg object-contain bg-black border border-[#D4AF37]/40 p-0.5 shrink-0"
+                      src="/darzoniq-icon-v3-192.png"
+                      alt="DARZONIQ AI"
+                      className="w-8 h-8 rounded-lg object-contain bg-[#00020f] border border-[#D4AF37]/40 p-0.5 shrink-0"
                     />
                     <span className="font-bold text-white text-sm tracking-tight">
-                      AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                      DARZONIQ AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
                     </span>
                   </a>
                   <button
@@ -510,12 +510,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                 className="flex items-center gap-2 min-w-0"
               >
                 <img
-                  src="/logo-main.png"
-                  alt="AQARI AI"
-                  className="w-8 h-8 rounded-lg object-contain bg-black border border-[#D4AF37]/40 p-0.5 shrink-0"
+                  src="/darzoniq-icon-v3-192.png"
+                  alt="DARZONIQ AI"
+                  className="w-8 h-8 rounded-lg object-contain bg-[#00020f] border border-[#D4AF37]/40 p-0.5 shrink-0"
                 />
                 <span className="font-bold text-white text-sm tracking-tight truncate">
-                  AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                  DARZONIQ AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
                 </span>
               </a>
               <button
@@ -775,12 +775,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                   className="flex items-center gap-2 shrink-0"
                 >
                   <img
-                    src="/logo-main.png"
-                    alt="AQARI AI"
-                    className="w-7 h-7 rounded-lg object-contain bg-black border border-[#D4AF37]/40 p-0.5 shadow-[0_0_12px_rgba(212,175,55,0.35)] shrink-0"
+                    src="/darzoniq-icon-v3-192.png"
+                    alt="DARZONIQ AI"
+                    className="w-7 h-7 rounded-lg object-contain bg-[#00020f] border border-[#D4AF37]/40 p-0.5 shadow-[0_0_12px_rgba(212,175,55,0.35)] shrink-0"
                   />
                   <span className="font-bold tracking-tight text-white text-sm whitespace-nowrap">
-                    AQARI AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                    DARZONIQ AI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
                   </span>
                 </a>
 
@@ -932,18 +932,18 @@ export const Navbar: React.FC<NavbarProps> = ({
                   className="flex items-center gap-2 sm:gap-2.5 group shrink-0"
                 >
                   <img
-                    src="/logo-main.png"
-                    alt="AQARI AI"
-                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain bg-black border border-[#D4AF37]/50 p-0.5 shadow-[0_0_15px_rgba(212,175,55,0.4)] group-hover:shadow-[0_0_25px_rgba(212,175,55,0.7)] transition-all duration-300 shrink-0"
+                    src="/darzoniq-icon-v3-192.png"
+                    alt="DARZONIQ AI"
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain bg-[#00020f] border border-[#D4AF37]/50 p-0.5 shadow-[0_0_15px_rgba(212,175,55,0.4)] group-hover:shadow-[0_0_25px_rgba(212,175,55,0.7)] transition-all duration-300 shrink-0"
                   />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 sm:gap-2">
                       <span className="font-bold tracking-tight text-white text-sm sm:text-base lg:text-lg group-hover:text-[#D4AF37] transition whitespace-nowrap">
                         <span className="sm:hidden">
-                          AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                          DARZONIQ<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
                         </span>
                         <span className="hidden sm:inline">
-                          AQARI AI<sup className="text-[0.6em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                          DARZONIQ AI<sup className="text-[0.6em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
                         </span>
                       </span>
                       <span className="text-[9px] sm:text-[10px] uppercase font-mono px-1 sm:px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 tracking-wider hidden sm:inline-block whitespace-nowrap">

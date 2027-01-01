@@ -129,13 +129,13 @@ export async function sendWebPushToUser(
 
     const targetUrl = params.url || '/app';
     const payload = JSON.stringify({
-      title: String(params.title || 'Aqari - عقاري').slice(0, 80),
+      title: String(params.title || 'DARZONIQ - دارزونيك').slice(0, 80),
       body: String(params.body || '').slice(0, 180),
-      icon: params.icon || '/icon-v2-192.png',
-      badge: params.badge || '/icon-v2-192.png',
+      icon: params.icon || '/darzoniq-icon-v3-192.png',
+      badge: params.badge || '/darzoniq-icon-v3-192.png',
       url: targetUrl,
       link: targetUrl,
-      tag: String(params.tag || 'aqari-notification').slice(0, 80),
+      tag: String(params.tag || 'darzoniq-notification').slice(0, 80),
     });
 
     let sent = 0;

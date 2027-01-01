@@ -34,7 +34,7 @@ export function buildUnsubscribeUrl(email: string): string {
   return `${PRODUCTION_URL}/api/app?action=unsubscribe&token=${encodeURIComponent(signUnsubscribeToken(email))}`;
 }
 
-export const EMAIL_FROM = 'AQARI Terminal <onboarding@resend.dev>';
+export const EMAIL_FROM = 'DARZONIQ Terminal <onboarding@resend.dev>';
 export const EMAIL_FROM_ADDRESS = 'onboarding@resend.dev';
 
 export interface EmailSendResult {
@@ -60,7 +60,7 @@ export function buildDay29RenewalEmail(params: {
   analysesLeft: number | string;
 }) {
   const planName = PLANS[params.plan]?.displayName || 'STARTER';
-  const subject = `Your AQARI ${planName} ends tomorrow - Renew in 1 click`;
+  const subject = `Your DARZONIQ ${planName} ends tomorrow - Renew in 1 click`;
   const renewUrl = `${PRODUCTION_URL}/pricing`;
   const leftText =
     params.analysesLeft === Infinity || params.analysesLeft === 'Unlimited'
@@ -77,7 +77,7 @@ export function buildDay29RenewalEmail(params: {
     '',
     `If you don't renew, you will return to FREE (3 analyses).`,
     '',
-    `AQARI Global Terminal`,
+    `DARZONIQ Global Terminal`,
     PRODUCTION_URL,
   ].join('\n');
 
@@ -87,10 +87,10 @@ export function buildDay29RenewalEmail(params: {
   <body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
     <div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;">
       <div style="font-family:monospace;color:#D4AF37;font-size:12px;letter-spacing:1.5px;font-weight:bold;margin-bottom:12px;">
-        AQARI GLOBAL TERMINAL • 30-DAY LICENSING NOTICE
+        DARZONIQ GLOBAL TERMINAL • 30-DAY LICENSING NOTICE
       </div>
       <h1 style="font-size:22px;margin:0 0 16px;color:#ffffff;">
-        Your AQARI ${planName} ends tomorrow
+        Your DARZONIQ ${planName} ends tomorrow
       </h1>
       <p style="font-size:15px;line-height:1.6;color:#d4d4d8;margin:0 0 16px;">
         Hi <strong>${params.name}</strong>, your <strong>${planName}</strong> ends tomorrow (<strong>${params.endDateFormatted}</strong>). You have <strong>${leftText}</strong> analyses left.
@@ -116,15 +116,15 @@ export function buildDay29RenewalEmail(params: {
 export function buildExpiredEmail(params: { name: string; previousPlan: PlanKey }) {
   const prevName = PLANS[params.previousPlan]?.displayName || 'STARTER';
   const renewUrl = `${PRODUCTION_URL}/pricing`;
-  const subject = `Your AQARI ${prevName} plan expired`;
-  const text = `Hi ${params.name},\n\nYour AQARI ${prevName} licensing window has expired. Your account has returned to FREE (3 analyses).\n\nRenew anytime to restore institutional access: ${renewUrl}\n\nAQARI Global Terminal`;
+  const subject = `Your DARZONIQ ${prevName} plan expired`;
+  const text = `Hi ${params.name},\n\nYour DARZONIQ ${prevName} licensing window has expired. Your account has returned to FREE (3 analyses).\n\nRenew anytime to restore institutional access: ${renewUrl}\n\nDARZONIQ Global Terminal`;
   const html = `
 <!DOCTYPE html>
 <html>
   <body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:sans-serif;">
     <div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;">
-      <div style="font-family:monospace;color:#fb7185;font-size:12px;font-weight:bold;margin-bottom:10px;">AQARI GLOBAL TERMINAL</div>
-      <h2 style="margin:0 0 12px;color:#fff;">Your AQARI ${prevName} plan expired</h2>
+      <div style="font-family:monospace;color:#fb7185;font-size:12px;font-weight:bold;margin-bottom:10px;">DARZONIQ GLOBAL TERMINAL</div>
+      <h2 style="margin:0 0 12px;color:#fff;">Your DARZONIQ ${prevName} plan expired</h2>
       <p style="color:#d4d4d8;font-size:14px;line-height:1.6;">
         Hi ${params.name}, your 30-day licensing window has ended and your account has returned to <strong>FREE (3 analyses)</strong>.
       </p>
@@ -141,17 +141,17 @@ export function buildEmailLoginLinkEmail(params: {
   email: string;
   verifyUrl: string;
 }) {
-  const subject = 'Sign in to AQARI Terminal (One-Time Email Link)';
+  const subject = 'Sign in to DARZONIQ Terminal (One-Time Email Link)';
   const text = [
     `Hello,`,
     '',
-    `Click this secure one-time link to sign in to AQARI Terminal as ${params.email}:`,
+    `Click this secure one-time link to sign in to DARZONIQ Terminal as ${params.email}:`,
     params.verifyUrl,
     '',
     `This link expires in 15 minutes and can only be used once.`,
     `If you did not request this sign-in link, please ignore this email.`,
     '',
-    `AQARI Support`,
+    `DARZONIQ Support`,
     `loomorastudios@gmail.com`,
   ].join('\n');
 
@@ -161,19 +161,19 @@ export function buildEmailLoginLinkEmail(params: {
   <body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
     <div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;">
       <div style="font-family:monospace;color:#D4AF37;font-size:12px;letter-spacing:1.5px;font-weight:bold;margin-bottom:12px;">
-        AQARI TERMINAL • SECURE EMAIL SIGN-IN
+        DARZONIQ TERMINAL • SECURE EMAIL SIGN-IN
       </div>
       <h1 style="font-size:20px;margin:0 0 14px;color:#ffffff;">
-        Continue to AQARI Terminal
+        Continue to DARZONIQ Terminal
       </h1>
       <p style="font-size:14px;line-height:1.6;color:#d4d4d8;margin:0 0 20px;">
         Click the button below to sign in as <strong>${params.email}</strong>. This link expires in 15 minutes.
       </p>
       <a href="${params.verifyUrl}" style="display:inline-block;padding:12px 24px;background:#D4AF37;color:#000000;font-weight:800;font-family:monospace;text-decoration:none;border-radius:10px;font-size:13px;">
-        Sign In to AQARI &rarr;
+        Sign In to DARZONIQ &rarr;
       </a>
       <p style="font-size:12px;line-height:1.6;color:#a1a1aa;margin:20px 0 0;border-top:1px solid #27272a;padding-top:14px;">
-        Need help? Contact AQARI Support at loomorastudios@gmail.com.
+        Need help? Contact DARZONIQ Support at loomorastudios@gmail.com.
       </p>
     </div>
   </body>
@@ -214,13 +214,13 @@ export async function dispatchEmail(params: {
     ? `${params.text}\n\n---\nTo stop receiving marketing emails (one click, transactional receipts unaffected): ${unsubUrl}`
     : `${params.text}\n\n---\nTransactional account/billing notice (exempt from marketing preferences).`;
   const finalHtml = isMarketing
-    ? `${params.html}<div style="max-width:600px;margin:12px auto 0;padding:12px 16px;text-align:center;font-family:sans-serif;font-size:11px;color:#71717a;">You received this update from Aqari. <a href="${unsubUrl}" style="color:#D4AF37;text-decoration:underline;">Unsubscribe from marketing emails in 1 click</a>. Transactional receipts &amp; security notices are unaffected.</div>`
+    ? `${params.html}<div style="max-width:600px;margin:12px auto 0;padding:12px 16px;text-align:center;font-family:sans-serif;font-size:11px;color:#71717a;">You received this update from DARZONIQ. <a href="${unsubUrl}" style="color:#D4AF37;text-decoration:underline;">Unsubscribe from marketing emails in 1 click</a>. Transactional receipts &amp; security notices are unaffected.</div>`
     : `${params.html}<div style="max-width:600px;margin:12px auto 0;padding:10px 16px;text-align:center;font-family:sans-serif;font-size:11px;color:#71717a;">Transactional email (account, security, or billing notice — exempt from marketing unsubscribe).</div>`;
 
   const resendKey = (process.env.RESEND_API_KEY || '').replace(/^["']|["']$/g, '').trim();
   const hasResendKey = Boolean(resendKey);
   const keyPrefix = hasResendKey ? resendKey.slice(0, 6) : 'MISSING';
-  const fromHeader = EMAIL_FROM; // Always "AQARI Terminal <onboarding@resend.dev>" until domain verified
+  const fromHeader = EMAIL_FROM; // Always "DARZONIQ Terminal <onboarding@resend.dev>" until domain verified
 
   console.log('[AQARI MAILER] Resend dispatch attempt:', {
     has_resend_key: hasResendKey,

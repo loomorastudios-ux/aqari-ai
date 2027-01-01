@@ -780,7 +780,7 @@ export const AnalysisPowerSuite: React.FC<AnalysisPowerSuiteProps> = ({
             </div>
             <div className="flex items-center justify-between border-b-2 border-[#D4AF37] pb-3 relative">
               <div>
-                <div className="font-black text-lg tracking-tight">AQARI AI™</div>
+                <div className="font-black text-lg tracking-tight">DARZONIQ AI™</div>
                 <div className="text-[10px] font-mono uppercase tracking-widest text-zinc-500">
                   INSTITUTIONAL REPORT PREVIEW
                 </div>
@@ -810,7 +810,7 @@ export const AnalysisPowerSuite: React.FC<AnalysisPowerSuiteProps> = ({
                 </div>
               </div>
               <div className="text-[10px] text-zinc-500 pt-2 border-t border-zinc-200">
-                AQARI AI | loomorastudios@gmail.com | Indicative analysis, not financial advice.
+                DARZONIQ AI | loomorastudios@gmail.com | Indicative analysis, not financial advice.
               </div>
             </div>
             <div className="flex justify-end gap-2 relative pt-1">

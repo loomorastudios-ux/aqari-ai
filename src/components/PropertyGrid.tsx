@@ -101,7 +101,7 @@ export const PropertyGrid: React.FC<PropertyGridProps> = ({
             Institutional Prime Listings
           </h2>
           <p className="text-zinc-400 text-sm mt-1 max-w-xl">
-            Illustrative benchmark listings [Demo] • Source: AQARI Case Studies • Updated {BENCHMARK_SOURCE_DATE}.
+            Illustrative benchmark listings [Demo] • Source: DARZONIQ Case Studies • Updated {BENCHMARK_SOURCE_DATE}.
           </p>
         </div>
 

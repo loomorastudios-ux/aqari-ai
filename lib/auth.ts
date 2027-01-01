@@ -509,7 +509,7 @@ export async function requireAdmin(req: any): Promise<AdminGuardResult> {
       user: {
         sessionId: 'admin_token_header',
         email: configuredAdminEmail || 'admin@aqari.local',
-        name: 'AQARI Admin',
+        name: 'DARZONIQ Admin',
         verifiedViaGoogle: false,
         isAdminSession: true,
         authMethod: 'admin_token',

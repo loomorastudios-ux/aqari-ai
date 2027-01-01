@@ -72,7 +72,7 @@ function escapeHtml(raw: string): string {
 function buildFooterHtml(pageNum: number, totalPages: number): string {
   return `
     <div style="margin-top:auto;padding-top:10px;border-top:1.5px solid #D4AF37;font-size:9px;color:#333333;text-align:center;font-family:Arial,Helvetica,sans-serif;line-height:1.5;">
-      <div style="font-weight:700;color:#111111;">AQARI AI | loomorastudios@gmail.com | Page ${pageNum} of ${totalPages}</div>
+      <div style="font-weight:700;color:#111111;">DARZONIQ AI | loomorastudios@gmail.com | Page ${pageNum} of ${totalPages}</div>
       <div style="color:#555555;margin-top:2px;">indicative analysis, not financial advice</div>
     </div>
   `;
@@ -206,8 +206,8 @@ export function buildUnifiedPdfPagesHtml(data: UnifiedPdfData): {
       <div style="padding-bottom:14px;border-bottom:3px solid #D4AF37;margin-bottom:26px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <div style="display:flex;align-items:center;gap:10px;font-size:26px;font-weight:900;letter-spacing:1px;color:#111111;">
-            <img src="/logo-main.png" alt="AQARI" style="width:30px;height:30px;object-fit:contain;border-radius:5px;background:#000000;padding:2px;display:block;" />
-            <span>AQARI AI<span style="font-size:13px;color:#B8860B;vertical-align:super;margin-left:2px;">&#8482;</span></span>
+            <img src="/logo-main.png" alt="DARZONIQ" style="width:30px;height:30px;object-fit:contain;border-radius:5px;background:#000000;padding:2px;display:block;" />
+            <span>DARZONIQ AI<span style="font-size:13px;color:#B8860B;vertical-align:super;margin-left:2px;">&#8482;</span></span>
           </div>
           <div style="font-size:11px;font-weight:700;color:#555555;letter-spacing:1px;">${today}</div>
         </div>
@@ -245,8 +245,8 @@ export function buildUnifiedPdfPagesHtml(data: UnifiedPdfData): {
     <div style="${pageStyle}">
       <div style="padding-bottom:10px;border-bottom:2.5px solid #D4AF37;margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;">
         <div style="display:flex;align-items:center;gap:8px;font-size:16px;font-weight:900;color:#111111;">
-          <img src="/logo-main.png" alt="AQARI" style="width:20px;height:20px;object-fit:contain;border-radius:4px;background:#000000;padding:1.5px;display:block;" />
-          <span>AQARI AI<span style="font-size:10px;color:#B8860B;vertical-align:super;margin-left:1px;">&#8482;</span></span>
+          <img src="/logo-main.png" alt="DARZONIQ" style="width:20px;height:20px;object-fit:contain;border-radius:4px;background:#000000;padding:1.5px;display:block;" />
+          <span>DARZONIQ AI<span style="font-size:10px;color:#B8860B;vertical-align:super;margin-left:1px;">&#8482;</span></span>
           <span style="font-size:11px;font-weight:700;color:#444444;margin-left:6px;letter-spacing:1px;">INSTITUTIONAL REPORT — METRICS &amp; METHODOLOGY</span>
         </div>
         <div style="font-size:11px;color:#333333;font-weight:700;">${city}</div>
@@ -327,7 +327,7 @@ export function buildUnifiedPdfPagesHtml(data: UnifiedPdfData): {
 
 export async function downloadUnifiedPDF(data: UnifiedPdfData): Promise<string> {
   const today = data.date || new Date().toISOString().slice(0, 10);
-  const filename = `AQARI-${sanitizeFilePart(data.pdfType)}-${sanitizeFilePart(data.city)}-${today}.pdf`;
+  const filename = `DARZONIQ-${sanitizeFilePart(data.pdfType)}-${sanitizeFilePart(data.city)}-${today}.pdf`;
 
   const { page1Html, page2Html } = buildUnifiedPdfPagesHtml(data);
 

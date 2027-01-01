@@ -130,7 +130,7 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
       ? ''
       : ''
   );
-  const [contactFirm, setContactFirm] = useState(persistedDraft?.contactFirm || 'AQARI Capital Sponsor');
+  const [contactFirm, setContactFirm] = useState(persistedDraft?.contactFirm || 'DARZONIQ Capital Sponsor');
 
   const [description, setDescription] = useState(persistedDraft?.description || '');
   const [locationNarrative, setLocationNarrative] = useState(persistedDraft?.locationNarrative || '');
@@ -766,7 +766,7 @@ export const PropertyStudioTab: React.FC<PropertyStudioTabProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#D4AF37]/30 pb-4">
           <div>
             <div className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#D4AF37]">
-              {docType === 'listing' ? 'AQARI PROPERTY STUDIO • PROPERTY LISTING PREVIEW' : 'AQARI PROPERTY STUDIO • INVESTMENT MEMORANDUM PREVIEW'}
+              {docType === 'listing' ? 'DARZONIQ PROPERTY STUDIO • PROPERTY LISTING PREVIEW' : 'DARZONIQ PROPERTY STUDIO • INVESTMENT MEMORANDUM PREVIEW'}
             </div>
             <h3 className="text-2xl font-bold text-white mt-1">{title}</h3>
             <div className="text-xs font-mono text-zinc-400">

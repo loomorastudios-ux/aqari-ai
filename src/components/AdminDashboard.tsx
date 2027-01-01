@@ -1422,7 +1422,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <Lock className="w-6 h-6 text-[#D4AF37]" />
             </div>
             <div className="text-[11px] font-mono text-[#D4AF37] uppercase tracking-wider font-bold">
-              AQARI ADMIN CONSOLE
+              DARZONIQ ADMIN CONSOLE
             </div>
             <h1 className="text-2xl font-bold text-white tracking-tight">Admin Login Gate</h1>
             <p className="text-xs text-zinc-400">
@@ -1532,7 +1532,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </button>
 
           <footer className="pt-3 border-t border-white/[0.08] text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
-            © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+            © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
           </footer>
         </div>
       </div>
@@ -1551,14 +1551,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div>
             <div className="flex items-center gap-2 text-xs font-mono text-[#D4AF37] uppercase tracking-wider mb-1">
               <ShieldCheck className="w-4 h-4" />
-              <span>OWNER FORENSIC EVIDENCE CONSOLE • AQARI SUPPORT</span>
+              <span>OWNER FORENSIC EVIDENCE CONSOLE • DARZONIQ SUPPORT</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               Admin Compliance &amp; Dispute Evidence Dashboard
             </h1>
             <p className="text-xs font-mono text-zinc-400 mt-1">
               Authenticated Admin: {adminAuthEmail || currentUser?.email || 'Owner Admin'}
-              {adminAuthMethod ? ` (${adminAuthMethod.toUpperCase()})` : ''} • AQARI Support:{' '}
+              {adminAuthMethod ? ` (${adminAuthMethod.toUpperCase()})` : ''} • DARZONIQ Support:{' '}
               <a href="mailto:loomorastudios@gmail.com" className="text-[#D4AF37] underline">
                 loomorastudios@gmail.com
               </a>
@@ -4061,7 +4061,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         )}
 
         <footer className="mt-10 pt-6 pb-4 border-t border-white/[0.08] text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
-          © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+          © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
         </footer>
       </div>
 

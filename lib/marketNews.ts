@@ -115,7 +115,7 @@ async function fetchRssFeed(
   try {
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; AQARI-Terminal/1.0)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; DARZONIQ-Terminal/1.0)' },
     });
     if (!res.ok) return [];
     const xml = await res.text();

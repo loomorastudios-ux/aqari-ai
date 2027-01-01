@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+// © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
 import React, { useState, useEffect, Suspense } from 'react';
 import Lenis from 'lenis';
 import { CurrencyCode, PropertyListing, RemoteConfig, User, MarketMatrixRow } from './types';
@@ -45,7 +45,7 @@ import { getPaddleClient, getPaddleClientToken, getPaddleEnvironment, openPaddle
 import { exportAnalysisPdfFromServer } from './utils/pdfExport';
 import { AmbientBackground } from './components/AmbientBackground';
 import { CustomCursor } from './components/CustomCursor';
-import { CinematicSplashScreen } from './components/CinematicSplashScreen';
+import { CinematicSplash } from './components/CinematicSplash';
 import { Navbar } from './components/Navbar';
 import { MarqueeTicker } from './components/MarqueeTicker';
 import { Hero } from './components/Hero';
@@ -322,9 +322,9 @@ const ONBOARDING_STEPS = [
 const getLandingFaqItems = (pricingData?: PricingPublicPayload | null) =>
   [
     {
-      question: 'What is Aqari?',
+      question: 'What is DARZONIQ?',
       answer:
-        'AQARI GLOBAL TERMINAL is a web-based real estate investment underwriting platform covering Oman, GCC, and international markets. Select Country and City, enter property price, rent, and financing assumptions to compute NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR with an AI summary benchmarked against static market reports and a PDF report.',
+        'DARZONIQ GLOBAL TERMINAL is a web-based real estate investment underwriting platform covering Oman, GCC, and international markets. Select Country and City, enter property price, rent, and financing assumptions to compute NOI, Cap Rate, Cash Flow, DSCR, and 5-Year IRR with an AI summary benchmarked against static market reports and a PDF report.',
     },
     {
       question: 'Is it financial advice?',
@@ -474,12 +474,6 @@ function AppContent() {
   );
   const [serverMaintenance, setServerMaintenance] = useState<boolean>(false);
   const [maintenanceReason, setMaintenanceReason] = useState<string>('');
-  const [showPwaSplash, setShowPwaSplash] = useState<boolean>(
-    () =>
-      typeof window !== 'undefined' &&
-      (Boolean(window.matchMedia?.('(display-mode: standalone)').matches) ||
-        (window.navigator as any).standalone === true)
-  );
 
   // Phase 12 Onboarding, Sample Analysis Preview, Empty State & FAQ states
   const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
@@ -684,12 +678,6 @@ function AppContent() {
       document.body.style.overflow = prev;
     };
   }, [selectedNewsArticle, isSampleModalOpen, viewingHistoryItem, isFeedbackModalOpen]);
-
-  useEffect(() => {
-    if (!showPwaSplash) return;
-    const timer = window.setTimeout(() => setShowPwaSplash(false), 950);
-    return () => window.clearTimeout(timer);
-  }, [showPwaSplash]);
 
   useEffect(() => {
     const fetchMaintenanceStatus = async () => {
@@ -998,6 +986,9 @@ function AppContent() {
       cancellationEligibility: meData?.cancellationEligibility ?? data?.cancellationEligibility ?? null,
       termsAcceptedAt: meData?.terms_accepted_at ?? data?.user?.terms_accepted_at ?? existing?.termsAcceptedAt ?? null,
       ageConfirmed18Plus: Boolean(meData?.age_confirmed_18_plus ?? data?.user?.age_confirmed_18_plus ?? existing?.ageConfirmed18Plus),
+      birthYear: typeof (meData?.birthYear ?? data?.user?.birthYear ?? existing?.birthYear) === 'number' ? Number(meData?.birthYear ?? data?.user?.birthYear ?? existing?.birthYear) : null,
+      ageConfirmedAt: meData?.ageConfirmedAt ?? data?.user?.ageConfirmedAt ?? existing?.ageConfirmedAt ?? null,
+      underageBlocked: Boolean(meData?.underage_blocked ?? data?.user?.underage_blocked ?? existing?.underageBlocked),
       marketingUnsubscribed: Boolean(meData?.marketing_unsubscribed ?? data?.user?.marketing_unsubscribed ?? existing?.marketingUnsubscribed),
       expiryEmailSent: false,
     };
@@ -1149,7 +1140,7 @@ function AppContent() {
           ? String(data.message)
           : verifiedPlan === 'pro' && !isYearlyUnlock
           ? 'One-time 30-day PRO access activated!'
-          : `Welcome to AQARI ${planDisplay} - Unlocked for ${isYearlyUnlock ? 360 : 30} Days!`;
+          : `Welcome to DARZONIQ ${planDisplay} - Unlocked for ${isYearlyUnlock ? 360 : 30} Days!`;
         try {
           sessionStorage.setItem('aqari_unlock_msg', unlockBanner);
           sessionStorage.setItem('aqari_unlock_toast', unlockToast);
@@ -2056,7 +2047,7 @@ function AppContent() {
         <div className="flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="text-center md:text-left">
             <div className="text-white font-bold tracking-tight">
-              © 2026 Loomora Studios - AQARI TERMINAL. All rights reserved.
+              © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
             </div>
             <div className="text-[11px] text-zinc-500 mt-1">
               Bloomberg-style UI, not affiliated with Bloomberg L.P.
@@ -2097,41 +2088,17 @@ function AppContent() {
 
         <div className="pt-3 border-t border-white/[0.06] text-[11px] text-zinc-500 text-center leading-relaxed flex flex-col sm:flex-row items-center justify-center gap-2">
           <img
-            src="/logo-main.png"
-            alt="AQARI AI"
-            className="w-5 h-5 rounded object-contain bg-black border border-[#D4AF37]/40 p-0.5 shrink-0"
+            src="/darzoniq-icon-v3-192.png"
+            alt="DARZONIQ AI"
+            className="w-5 h-5 rounded object-contain bg-[#00020f] border border-[#D4AF37]/40 p-0.5 shrink-0"
           />
           <span>
-            © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+            © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
           </span>
         </div>
       </div>
     </footer>
   );
-
-  const renderPwaSplash = () =>
-    showPwaSplash ? (
-      <div
-        id="pwaSplashOverlay"
-        role="status"
-        aria-label="Loading AQARI Terminal"
-        className="fixed inset-0 z-[100] bg-black flex flex-col items-center justify-center gap-4 animate-in fade-in duration-300"
-      >
-        <img
-          src="/logo-main.png"
-          alt="AQARI AI"
-          className="w-24 h-24 rounded-2xl object-contain bg-black border border-[#D4AF37]/50 p-1 shadow-[0_0_50px_rgba(212,175,55,0.45)] animate-pulse"
-        />
-        <div className="text-center space-y-1">
-          <div className="font-mono font-bold text-sm tracking-[0.35em] text-[#D4AF37]">
-            AQARI TERMINAL
-          </div>
-          <div className="text-[11px] font-mono text-zinc-400">
-            Institutional Property Underwriting
-          </div>
-        </div>
-      </div>
-    ) : null;
 
   // Maintenance Screen (Admin bypasses with top banner; clients auto-return within 30s when disabled)
   const isMaintenanceActive = Boolean(config.maintenance || serverMaintenance);
@@ -2140,22 +2107,22 @@ function AppContent() {
   if (isMaintenanceActive && route !== 'admin' && !isOwnerAdminEmail(user?.email)) {
     return (
       <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 text-center relative overflow-hidden select-none">
-        {renderPwaSplash()}
+        <CinematicSplash lang={lang} />
         <AmbientBackground />
         <div className="z-10 max-w-xl w-full p-10 rounded-3xl bg-zinc-950/90 border border-[#D4AF37]/40 shadow-[0_0_80px_rgba(212,175,55,0.18)] space-y-6">
           <div className="flex justify-center">
             <img
-              src="/logo-main.png"
-              alt="AQARI"
-              className="w-28 h-28 object-contain drop-shadow-[0_0_24px_rgba(212,175,55,0.45)]"
+              src="/darzoniq-icon-v3-512.png"
+              alt="DARZONIQ"
+              className="w-28 h-28 object-contain rounded-2xl drop-shadow-[0_0_24px_rgba(212,175,55,0.45)]"
             />
           </div>
           <div className="space-y-2">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F3E5AB]">
-              AQARI تحت الصيانة
+              دارزونيك تحت الصيانة
             </h1>
             <h2 className="text-lg sm:text-xl font-mono font-semibold text-[#D4AF37] uppercase tracking-wider">
-              AQARI Under Maintenance
+              DARZONIQ Under Maintenance
             </h2>
           </div>
           <p className="text-sm text-zinc-300 leading-relaxed">
@@ -2185,7 +2152,7 @@ function AppContent() {
         <AmbientBackground />
         <div className="z-10 max-w-lg w-full glass-panel p-8 sm:p-10 rounded-[32px] border border-[#D4AF37]/40 text-center space-y-5 shadow-[0_0_60px_rgba(212,175,55,0.2)]">
           <div className="text-xs font-mono uppercase tracking-wider text-emerald-400 font-bold">
-            AQARI GLOBAL TERMINAL • AUTO-ACTIVATION
+            DARZONIQ GLOBAL TERMINAL • AUTO-ACTIVATION
           </div>
 
           {verifyState === 'verifying' && (
@@ -2737,8 +2704,7 @@ function AppContent() {
           Maintenance ON - Admin bypass
         </div>
       )}
-      <CinematicSplashScreen />
-      {renderPwaSplash()}
+      <CinematicSplash lang={lang} />
 
       {terminalToast && (
         <div id="terminalToast" className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
@@ -3363,7 +3329,7 @@ function AppContent() {
                       </button>
                     </div>
                     <div className="mt-4 pt-3 border-t border-white/[0.06] text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
-                      © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+                      © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
                     </div>
                   </footer>
                 </>
@@ -3495,7 +3461,7 @@ function AppContent() {
               {/* 3-Step Onboarding Strip */}
               <div className="mt-6 pt-6 border-t border-white/[0.08] space-y-3">
                 <div className="flex items-center justify-between text-xs font-mono text-zinc-400">
-                  <span>How Aqari Works</span>
+                  <span>How DARZONIQ Works</span>
                   <span className="text-[#D4AF37] font-semibold">Step {onboardingStep} of 3</span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -3832,7 +3798,7 @@ function AppContent() {
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/10">
                     <span className="text-[10px] font-mono text-zinc-500">
-                      AQARI In-App Briefing (7-day rolling filter)
+                      DARZONIQ In-App Briefing (7-day rolling filter)
                     </span>
                     <div className="flex items-center gap-2.5">
                       {selectedNewsArticle.link && /^https?:\/\//i.test(selectedNewsArticle.link) && (
@@ -4086,7 +4052,7 @@ function AppContent() {
                 {isSamplePdfPreviewOpen && (
                   <div className="p-4 rounded-xl bg-zinc-950 border border-white/15 font-mono text-xs space-y-2 text-zinc-300">
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                      <span className="font-bold text-white">AQARI MEMORANDUM PREVIEW · {activeSample.city.toUpperCase()} SAMPLE</span>
+                      <span className="font-bold text-white">DARZONIQ MEMORANDUM PREVIEW · {activeSample.city.toUpperCase()} SAMPLE</span>
                       <span className="text-amber-300">SAMPLE ONLY</span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 tabular-nums">
@@ -4419,7 +4385,7 @@ function AppContent() {
                   Feedback / Report Issue
                 </h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Send feedback privately to AQARI Support (max 5 submissions/day).
+                  Send feedback privately to DARZONIQ Support (max 5 submissions/day).
                 </p>
               </div>
               <button
@@ -4556,11 +4522,12 @@ function AppContent() {
         </div>
       )}
       {user?.email &&
-        !user.termsAcceptedAt &&
+        (!user.birthYear || !user.ageConfirmedAt) &&
         (() => {
           try {
             const raw = localStorage.getItem(`aqari_terms_gate_v1:${user.email.trim().toLowerCase()}`);
-            return !raw || !JSON.parse(raw)?.accepted;
+            const parsed = raw ? JSON.parse(raw) : null;
+            return !parsed?.accepted || !parsed?.birthYear || !parsed?.ageConfirmedAt;
           } catch {
             return true;
           }
@@ -4568,8 +4535,15 @@ function AppContent() {
           <AgeTermsGateModal
             userEmail={user.email}
             lang={lang}
-            onAccepted={(acceptedAt) => {
-              const updated = { ...user, termsAcceptedAt: acceptedAt, ageConfirmed18Plus: true };
+            onAccepted={({ acceptedAt, birthYear, ageConfirmedAt }) => {
+              const updated = {
+                ...user,
+                termsAcceptedAt: acceptedAt,
+                ageConfirmed18Plus: true,
+                birthYear,
+                ageConfirmedAt,
+                underageBlocked: false,
+              };
               saveUser(updated);
               setUser(updated);
             }}

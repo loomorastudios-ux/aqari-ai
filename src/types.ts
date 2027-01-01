@@ -265,6 +265,9 @@ export interface User {
   paymentIntentId?: string | null;
   termsAcceptedAt?: string | null;
   ageConfirmed18Plus?: boolean;
+  birthYear?: number | null;
+  ageConfirmedAt?: string | null;
+  underageBlocked?: boolean;
   marketingUnsubscribed?: boolean;
   lastResults?: LastResultsData | null;
   portfolioAssets?: PortfolioAssetPostPurchase[];

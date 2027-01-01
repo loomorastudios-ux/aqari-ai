@@ -101,7 +101,7 @@ export const PortfolioSummary: React.FC<PortfolioSummaryProps> = ({
           </h2>
 
           <p className="text-zinc-400 text-sm leading-relaxed">
-            Cross-border reference allocation computed strictly from AQARI benchmark averages with FX conversion and yield indexing.
+            Cross-border reference allocation computed strictly from DARZONIQ benchmark averages with FX conversion and yield indexing.
           </p>
 
           <div className="pt-1 flex justify-center">

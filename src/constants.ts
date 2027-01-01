@@ -6,7 +6,7 @@ export const CONFIG_URL = "/assets/config.json";
 export const MARKET_DATA_URL = "/assets/market.json";
 export const EXCHANGE_RATE_API_URL = "https://open.er-api.com/v6/latest/USD";
 
-// USD Only display across AQARI Terminal
+// USD Only display across DARZONIQ Terminal
 export const FALLBACK_CURRENCY_RATES: Record<CurrencyCode, number> = {
   USD: 1,
   OMR: 1,

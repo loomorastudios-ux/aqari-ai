@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+// © 2026 Loomora Studios - DARZONIQ TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import crypto from 'crypto';
 import { requireAdmin, applyAdminOnlyCors } from '../lib/auth.js';
 import {
@@ -82,7 +82,7 @@ const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_LAUNCH_BADGE = 'LAUNCH OFFER - First 30 institutional seats';
 const DEFAULT_LAUNCH_END_DATE_MS = new Date('2026-11-28T23:59:59Z').getTime();
 const SESSION_COOKIE_NAME = 'aqari_session';
-const EMAIL_FROM = 'AQARI Terminal <onboarding@resend.dev>';
+const EMAIL_FROM = 'DARZONIQ Terminal <onboarding@resend.dev>';
 const EMAIL_FROM_ADDRESS = 'onboarding@resend.dev';
 
 const PLANS: Record<
@@ -109,7 +109,7 @@ const PLANS: Record<
       'Full metrics: NOI, Cap Rate, Cash Flow, DSCR, 5-Year IRR',
       'Short AI summary + Benchmark comparison',
       'Save to My Analyses (up to 3)',
-      'PDF: 1-page Free Preview ("AQARI - Free Preview" watermark)',
+      'PDF: 1-page Free Preview ("DARZONIQ - Free Preview" watermark)',
       'Paid unlocks: higher quota, full PDF no watermark, Excel export, Sensitivity',
     ],
   },
@@ -847,7 +847,7 @@ function buildDay29RenewalEmail(params: {
   analysesLeft: number | string;
 }) {
   const planName = PLANS[params.plan]?.displayName || 'STARTER';
-  const subject = `Your AQARI ${planName} ends tomorrow - Renew in 1 click`;
+  const subject = `Your DARZONIQ ${planName} ends tomorrow - Renew in 1 click`;
   const renewUrl = `${PRODUCTION_URL}/pricing`;
   const leftText =
     params.analysesLeft === Infinity || params.analysesLeft === 'Unlimited'
@@ -864,11 +864,11 @@ function buildDay29RenewalEmail(params: {
     '',
     `If you don't renew, you will return to FREE (3 analyses).`,
     '',
-    `AQARI Global Terminal`,
+    `DARZONIQ Global Terminal`,
     PRODUCTION_URL,
   ].join('\n');
 
-  const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"><div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;"><div style="font-family:monospace;color:#D4AF37;font-size:12px;letter-spacing:1.5px;font-weight:bold;margin-bottom:12px;">AQARI GLOBAL TERMINAL • 30-DAY LICENSING NOTICE</div><h1 style="font-size:22px;margin:0 0 16px;color:#ffffff;">Your AQARI ${planName} ends tomorrow</h1><p style="font-size:15px;line-height:1.6;color:#d4d4d8;margin:0 0 16px;">Hi <strong>${params.name}</strong>, your <strong>${planName}</strong> ends tomorrow (<strong>${params.endDateFormatted}</strong>). You have <strong>${leftText}</strong> analyses left.</p><a href="${renewUrl}" style="display:inline-block;padding:12px 22px;background:#D4AF37;color:#000000;font-weight:800;font-family:monospace;text-decoration:none;border-radius:10px;font-size:13px;">Renew ${planName} in 1 Click &rarr;</a><p style="font-size:13px;line-height:1.6;color:#a1a1aa;margin:16px 0 0;border-top:1px solid #27272a;padding-top:16px;">If you don't renew, you will return to <strong>FREE (3 analyses)</strong>.</p></div></body></html>`;
+  const html = `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#070709;color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"><div style="max-width:600px;margin:0 auto;padding:32px 24px;background:#0b0b0f;border:1px solid #26262e;border-radius:16px;"><div style="font-family:monospace;color:#D4AF37;font-size:12px;letter-spacing:1.5px;font-weight:bold;margin-bottom:12px;">DARZONIQ GLOBAL TERMINAL • 30-DAY LICENSING NOTICE</div><h1 style="font-size:22px;margin:0 0 16px;color:#ffffff;">Your DARZONIQ ${planName} ends tomorrow</h1><p style="font-size:15px;line-height:1.6;color:#d4d4d8;margin:0 0 16px;">Hi <strong>${params.name}</strong>, your <strong>${planName}</strong> ends tomorrow (<strong>${params.endDateFormatted}</strong>). You have <strong>${leftText}</strong> analyses left.</p><a href="${renewUrl}" style="display:inline-block;padding:12px 22px;background:#D4AF37;color:#000000;font-weight:800;font-family:monospace;text-decoration:none;border-radius:10px;font-size:13px;">Renew ${planName} in 1 Click &rarr;</a><p style="font-size:13px;line-height:1.6;color:#a1a1aa;margin:16px 0 0;border-top:1px solid #27272a;padding-top:16px;">If you don't renew, you will return to <strong>FREE (3 analyses)</strong>.</p></div></body></html>`;
 
   return { subject, text, html };
 }
@@ -1054,6 +1054,10 @@ export default async function handler(req: any, res: any) {
               planExpiresAt: license.expiryDate,
               analysesLimit: license.isUnlimitedAnalyses ? 'Unlimited' : license.analysesLimit,
               refundEvaluation: refundEval,
+              birthYear: typeof u.birthYear === 'number' ? u.birthYear : null,
+              age: typeof u.birthYear === 'number' ? Math.max(0, new Date().getUTCFullYear() - u.birthYear) : null,
+              ageConfirmedAt: u.ageConfirmedAt || null,
+              underage_blocked: Boolean(u.underage_blocked),
             };
           })
           .filter((u: any) => {
@@ -1857,7 +1861,7 @@ export default async function handler(req: any, res: any) {
 
         const lines: string[] = [
           '=== ACCOUNT & SUBSCRIPTION RECORD ===',
-          `Company: Loomora Studios (Owner: Hamed Al Shami, Oman) - AQARI TERMINAL`,
+          `Company: Loomora Studios (Owner: Hamed Al Shami, Oman) - DARZONIQ TERMINAL`,
           `Customer Email: ${user.email}`,
           `Customer Name: ${user.name}`,
           `Current Plan: ${license.displayName} (${license.daysLeft} days left)`,
@@ -1909,11 +1913,11 @@ export default async function handler(req: any, res: any) {
         }
 
         const pdfBytes = buildPdfDocument({
-          title: 'Loomora Studios - AQARI TERMINAL | Forensic Evidence Report',
+          title: 'Loomora Studios - DARZONIQ TERMINAL | Forensic Evidence Report',
           subtitle: `Official Payment & Usage Audit Dossier for Dispute / Court Review`,
           lines,
-          watermark: `OFFICIAL DISPUTE EVIDENCE - Generated by Loomora Studios AQARI TERMINAL DB`,
-          footer: `Generated from AQARI TERMINAL DB - ${nowIso} - This log is system-generated and cannot be edited by user.`,
+          watermark: `OFFICIAL DISPUTE EVIDENCE - Generated by Loomora Studios DARZONIQ TERMINAL DB`,
+          footer: `Generated from DARZONIQ TERMINAL DB - ${nowIso} - This log is system-generated and cannot be edited by user.`,
         });
 
         const safeFile = targetEmail.replace(/[^a-z0-9._-]+/gi, '_');
@@ -2093,16 +2097,16 @@ export default async function handler(req: any, res: any) {
           ? { success: true, status: 'reused', to: targetEmail }
           : await dispatchEmail({
               to: targetEmail,
-              subject: 'AQARI Analyst Desk: Analyst replied to your question',
-              text: `Your AQARI Sovereign Analyst replied:\n\n${text}\n\nOpen your AQARI Terminal Analyst Desk to view the full thread: ${PRODUCTION_URL}/app`,
-              html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Analyst Replied to Your Question</h2><p style="white-space:pre-wrap;line-height:1.6;">${text.replace(/</g, '&lt;')}</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Open AQARI Analyst Desk &rarr;</a></div>`,
+              subject: 'DARZONIQ Analyst Desk: Analyst replied to your question',
+              text: `Your DARZONIQ Sovereign Analyst replied:\n\n${text}\n\nOpen your DARZONIQ Terminal Analyst Desk to view the full thread: ${PRODUCTION_URL}/app`,
+              html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Analyst Replied to Your Question</h2><p style="white-space:pre-wrap;line-height:1.6;">${text.replace(/</g, '&lt;')}</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Open DARZONIQ Analyst Desk &rarr;</a></div>`,
               type: 'analyst_reply',
             });
 
         if (!reused) {
           sendWebPushToUser({
             email: targetEmail,
-            title: isPaymentLink ? 'رابط دفع مخصص من عقاري' : 'رسالة جديدة من إدارة عقاري',
+            title: isPaymentLink ? 'رابط دفع مخصص من دارزونيك' : 'رسالة جديدة من إدارة دارزونيك',
             body: text.slice(0, 160),
             url: '/app?tab=messages',
             tag: isPaymentLink ? 'aqari-payment-link' : 'aqari-messages',
@@ -2268,7 +2272,7 @@ export default async function handler(req: any, res: any) {
           spvStructureNote: String(body.spvStructureNote || ''),
           riskNote: String(body.riskNote || ''),
           summaryRecommendation: String(body.summaryRecommendation || ''),
-          preparedBy: sessionEmail || 'AQARI Executive Desk',
+          preparedBy: sessionEmail || 'DARZONIQ Executive Desk',
           deliveredAt: new Date(now).toISOString(),
         };
 
@@ -2291,8 +2295,8 @@ export default async function handler(req: any, res: any) {
         const deliveryEmail = await dispatchEmail({
           to: reqItem.email,
           subject: 'Your White-glove analysis is ready',
-          text: `Hello ${reqItem.clientName || reqItem.email},\n\nYour White-glove Custom Underwriting analysis (${requestId}) is ready for download in your AQARI Terminal.\n\nCombined Portfolio Summary:\n- Properties Modeled: ${normalizedProps.length}\n- Total Valuation: ${currency} ${deliverable.combined.totalValuation.toLocaleString('en-US')}\n- Weighted Cap Rate: ${weightedCapRate}%\n- Blended Cash-on-Cash: ${blendedCoC}%\n- 5-Yr Net IRR: ${blendedIrr5Yr}%\n\nDownload your Institutional PDF Report inside Terminal -> Sovereign Suite: ${PRODUCTION_URL}/app`,
-          html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Your White-glove analysis is ready</h2><p>Your bespoke custom underwriting dossier for <strong>${reqItem.propertyTitle}</strong> (${normalizedProps.length} asset(s)) is now available in your AQARI Sovereign Suite.</p><p><strong>Weighted Cap Rate:</strong> ${weightedCapRate}% | <strong>Blended CoC:</strong> ${blendedCoC}% | <strong>5-Yr IRR:</strong> ${blendedIrr5Yr}%</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Download Custom PDF Report &rarr;</a></div>`,
+          text: `Hello ${reqItem.clientName || reqItem.email},\n\nYour White-glove Custom Underwriting analysis (${requestId}) is ready for download in your DARZONIQ Terminal.\n\nCombined Portfolio Summary:\n- Properties Modeled: ${normalizedProps.length}\n- Total Valuation: ${currency} ${deliverable.combined.totalValuation.toLocaleString('en-US')}\n- Weighted Cap Rate: ${weightedCapRate}%\n- Blended Cash-on-Cash: ${blendedCoC}%\n- 5-Yr Net IRR: ${blendedIrr5Yr}%\n\nDownload your Institutional PDF Report inside Terminal -> Sovereign Suite: ${PRODUCTION_URL}/app`,
+          html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Your White-glove analysis is ready</h2><p>Your bespoke custom underwriting dossier for <strong>${reqItem.propertyTitle}</strong> (${normalizedProps.length} asset(s)) is now available in your DARZONIQ Sovereign Suite.</p><p><strong>Weighted Cap Rate:</strong> ${weightedCapRate}% | <strong>Blended CoC:</strong> ${blendedCoC}% | <strong>5-Yr IRR:</strong> ${blendedIrr5Yr}%</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Download Custom PDF Report &rarr;</a></div>`,
           type: 'whiteglove_ready',
         });
 
@@ -2383,9 +2387,9 @@ export default async function handler(req: any, res: any) {
 
         await dispatchEmail({
           to: targetEmail,
-          subject: 'AQARI Terminal: Your Reported Tool Issue Has Been Resolved',
-          text: `Hello ${updated.name || targetEmail},\n\nOur engineering team has resolved the tool issue you reported:\n"${updated.issue_description || 'Reported Terminal Issue'}"\n\nPlease log back in to continue using your AQARI Terminal: ${PRODUCTION_URL}/app`,
-          html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Tool Issue Resolved</h2><p>Our engineering team has resolved the issue you reported.</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Open AQARI Terminal &rarr;</a></div>`,
+          subject: 'DARZONIQ Terminal: Your Reported Tool Issue Has Been Resolved',
+          text: `Hello ${updated.name || targetEmail},\n\nOur engineering team has resolved the tool issue you reported:\n"${updated.issue_description || 'Reported Terminal Issue'}"\n\nPlease log back in to continue using your DARZONIQ Terminal: ${PRODUCTION_URL}/app`,
+          html: `<div style="font-family:sans-serif;padding:20px;background:#0b0b0f;color:#fff;border:1px solid #D4AF37;border-radius:12px;"><h2 style="color:#D4AF37;margin-top:0;">Tool Issue Resolved</h2><p>Our engineering team has resolved the issue you reported.</p><a href="${PRODUCTION_URL}/app" style="display:inline-block;margin-top:12px;padding:10px 18px;background:#D4AF37;color:#000;font-weight:bold;text-decoration:none;border-radius:8px;">Open DARZONIQ Terminal &rarr;</a></div>`,
           type: 'admin_alert',
         }).catch(() => {});
 

@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+// © 2026 Loomora Studios - DARZONIQ TERMINAL - All rights reserved. Unauthorized copying prohibited.
 import { calculateUnderwriting, type UnderwritingInputs, type UnderwritingResult } from './underwriting.js';
 import {
   AI_DISCLAIMER_AR,
@@ -185,7 +185,7 @@ function finalizePdfFromPageStreams(
   let infoObjNum: number | null = null;
   if (cleanDisclaimers.length > 0) {
     infoObjNum = nextObjNum++;
-    objects[infoObjNum] = `<< /Producer (AQARI Terminal) /Subject (${escapePdfUtf8Literal(
+    objects[infoObjNum] = `<< /Producer (DARZONIQ Terminal) /Subject (${escapePdfUtf8Literal(
       cleanDisclaimers.join(' | ')
     )}) >>`;
   }
@@ -275,7 +275,7 @@ export function buildPdfDocument(opts: PdfBuildOptions): Uint8Array {
       ops.push('BT');
       ops.push('/F2 8.5 Tf');
       ops.push('0.68 0.22 0.14 rg');
-      ops.push(`44 711 Td (${escapePdfText('AQARI - Free Preview - Upgrade to remove watermark')}) Tj`);
+      ops.push(`44 711 Td (${escapePdfText('DARZONIQ - Free Preview - Upgrade to remove watermark')}) Tj`);
       ops.push('ET');
     } else {
       ops.push('BT');
@@ -340,7 +340,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
     previewOps.push('BT');
     previewOps.push('/F2 8.5 Tf');
     previewOps.push('0.99 0.86 0.82 rg');
-    previewOps.push(`46 768 Td (${escapePdfText('AQARI - Free Preview | Upgrade to remove watermark')}) Tj`);
+    previewOps.push(`46 768 Td (${escapePdfText('DARZONIQ - Free Preview | Upgrade to remove watermark')}) Tj`);
     previewOps.push('ET');
 
     // Header Title + Location + Owner
@@ -359,7 +359,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
     previewOps.push('BT');
     previewOps.push('/F1 8 Tf');
     previewOps.push(`${accentRgb} rg`);
-    previewOps.push(`42 712 Td (${escapePdfText(`AQARI - Free Preview | ${opts.cover.preparedFor} | ${opts.cover.dateStr}`.slice(0, 96))}) Tj`);
+    previewOps.push(`42 712 Td (${escapePdfText(`DARZONIQ - Free Preview | ${opts.cover.preparedFor} | ${opts.cover.dateStr}`.slice(0, 96))}) Tj`);
     previewOps.push('ET');
 
     // Subtle rotated diagonal watermark behind page content
@@ -368,7 +368,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
     previewOps.push('/F2 40 Tf');
     previewOps.push('0.90 0.89 0.87 rg');
     previewOps.push('0.866 0.500 -0.500 0.866 135 280 cm');
-    previewOps.push(`(${escapePdfText('AQARI - Free Preview')}) Tj`);
+    previewOps.push(`(${escapePdfText('DARZONIQ - Free Preview')}) Tj`);
     previewOps.push('ET');
     previewOps.push('Q');
 
@@ -500,7 +500,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
     previewOps.push('BT');
     previewOps.push('/F2 8 Tf');
     previewOps.push('0.48 0.34 0.04 rg');
-    previewOps.push(`50 58 Td (${escapePdfText('AQARI - Free Preview | Upgrade to remove watermark, unlock full multi-page PDF, Excel export & Sensitivity')}) Tj`);
+    previewOps.push(`50 58 Td (${escapePdfText('DARZONIQ - Free Preview | Upgrade to remove watermark, unlock full multi-page PDF, Excel export & Sensitivity')}) Tj`);
     previewOps.push('ET');
 
     // Bottom footer (Page 1 of 1)
@@ -510,7 +510,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
     previewOps.push('BT');
     previewOps.push('/F1 8 Tf');
     previewOps.push('0.38 0.39 0.44 rg');
-    previewOps.push(`36 30 Td (${escapePdfText(`AQARI - Free Preview | ${opts.footer} | Page 1 of 1`)}) Tj`);
+    previewOps.push(`36 30 Td (${escapePdfText(`DARZONIQ - Free Preview | ${opts.footer} | Page 1 of 1`)}) Tj`);
     previewOps.push('ET');
 
     return finalizePdfFromPageStreams([previewOps.join('\n')], opts.utf8Disclaimers);
@@ -533,7 +533,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
     coverOps.push('BT');
     coverOps.push('/F2 8.5 Tf');
     coverOps.push('0.98 0.82 0.78 rg');
-    coverOps.push(`56 760 Td (${escapePdfText('FREE TIER WATERMARK - AQARI TERMINAL SAMPLE - UPGRADE FOR CLEAN CLIENT PDF')}) Tj`);
+    coverOps.push(`56 760 Td (${escapePdfText('FREE TIER WATERMARK - DARZONIQ TERMINAL SAMPLE - UPGRADE FOR CLEAN CLIENT PDF')}) Tj`);
     coverOps.push('ET');
   }
 
@@ -673,7 +673,7 @@ export function buildInstitutionalPdfDocument(opts: InstitutionalPdfOptions): Ui
       currentOps.push('BT');
       currentOps.push('/F2 8 Tf');
       currentOps.push('0.68 0.20 0.14 rg');
-      currentOps.push(`44 713 Td (${escapePdfText('FREE TIER WATERMARK - AQARI TERMINAL SAMPLE - UPGRADE TO REMOVE')}) Tj`);
+      currentOps.push(`44 713 Td (${escapePdfText('FREE TIER WATERMARK - DARZONIQ TERMINAL SAMPLE - UPGRADE TO REMOVE')}) Tj`);
       currentOps.push('ET');
       y = 688;
     } else if (opts.virtualBanner) {
@@ -1061,16 +1061,16 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
   const analysisIdClean = params.analysisId ? sanitizePdfFilenameSegment(params.analysisId) : '';
   const safeName = sanitizePdfFilenameSegment(params.title, 'Asset');
   const brandSlug = params.branding?.firmName
-    ? sanitizePdfFilenameSegment(params.branding.firmName, 'AQARI-MEMO').toUpperCase()
-    : 'AQARI-MEMO';
+    ? sanitizePdfFilenameSegment(params.branding.firmName, 'DARZONIQ-MEMO').toUpperCase()
+    : 'DARZONIQ-MEMO';
   const filename = analysisIdClean
-    ? `AQARI-Analysis-${analysisIdClean}-${dateStr}.pdf`
+    ? `DARZONIQ-Analysis-${analysisIdClean}-${dateStr}.pdf`
     : `${brandSlug}-${safeName}-${dateStr}.pdf`;
 
   const cleanOwnerEmail = redactPdfSecrets(toPdfSafeAscii(params.userEmail));
-  const firmLabel = params.branding?.firmName ? toPdfSafeAscii(params.branding.firmName) : 'AQARI TERMINAL';
+  const firmLabel = params.branding?.firmName ? toPdfSafeAscii(params.branding.firmName) : 'DARZONIQ TERMINAL';
   const watermark = params.isWatermarked
-    ? `AQARI - Free Preview | ${cleanOwnerEmail} | ${dateStr}`
+    ? `DARZONIQ - Free Preview | ${cleanOwnerEmail} | ${dateStr}`
     : toPdfSafeAscii(
         `${firmLabel} | Institutional Memorandum | Licensed to ${cleanOwnerEmail} | ${dateStr}`
       );
@@ -1447,19 +1447,19 @@ export function buildInstitutionalMemorandumBytes(params: ServerInstitutionalMem
   const pdfBytes = buildInstitutionalPdfDocument({
     docTitle: params.branding?.firmName
       ? `${toPdfSafeAscii(params.branding.firmName)} | INSTITUTIONAL MEMORANDUM`
-      : 'AQARI TERMINAL | INSTITUTIONAL MEMORANDUM',
+      : 'DARZONIQ TERMINAL | INSTITUTIONAL MEMORANDUM',
     docSubtitle: `${toPdfSafeAscii(params.title)} (${toPdfSafeAscii(params.city)})${analysisIdClean ? ` | ID: ${analysisIdClean}` : ''}`,
     watermark,
     footer: params.branding?.firmName
       ? `${toPdfSafeAscii(params.branding.firmName)} | Prepared for ${cleanOwnerEmail} | ${dateTimeStr}`
-      : `Loomora Studios - AQARI TERMINAL | ${cleanOwnerEmail} | ${dateTimeStr}`,
+      : `Loomora Studios - DARZONIQ TERMINAL | ${cleanOwnerEmail} | ${dateTimeStr}`,
     isWatermarked: Boolean(params.isWatermarked),
     branding: params.branding || null,
     utf8Disclaimers: [disclaimerEn, disclaimerAr],
     cover: {
       eyebrow: params.branding?.firmName
         ? `${toPdfSafeAscii(params.branding.firmName)} • INVESTMENT COMMITTEE MEMORANDUM`
-        : 'AQARI TERMINAL • INSTITUTIONAL INVESTMENT COMMITTEE MEMORANDUM',
+        : 'DARZONIQ TERMINAL • INSTITUTIONAL INVESTMENT COMMITTEE MEMORANDUM',
       title: toPdfSafeAscii(params.title),
       subtitle: `${toPdfSafeAscii(params.city)}${params.country ? `, ${toPdfSafeAscii(params.country)}` : ''} • Underwriting, Risk & Scenario Dossier`,
       preparedFor: `${cleanOwnerEmail} (${toPdfSafeAscii(params.planDisplay)})`,
@@ -1511,7 +1511,7 @@ export interface ServerAnalysisPdfInput {
  * - Calculates all financial metrics exclusively via `calculateUnderwriting` (lib/underwriting.ts).
  * - Validates AI summary strictly via `validateAiAnalysisOutput` (lib/ai.ts) or safe fallback.
  * - Uses honest marketData `available` flag + source + timestamp.
- * - Filename: `AQARI-Analysis-{analysisId}-{YYYY-MM-DD}.pdf` (no email / userId in filename).
+ * - Filename: `DARZONIQ-Analysis-{analysisId}-{YYYY-MM-DD}.pdf` (no email / userId in filename).
  */
 export function buildServerAnalysisPdfBytes(params: ServerAnalysisPdfInput): {
   filename: string;
@@ -1608,7 +1608,7 @@ export function buildServerAnalysisPdfBytes(params: ServerAnalysisPdfInput): {
   });
 
   return {
-    filename: `AQARI-Analysis-${cleanId}-${dateYmd}.pdf`,
+    filename: `DARZONIQ-Analysis-${cleanId}-${dateYmd}.pdf`,
     pdfBytes,
     underwriting: uw,
     validatedAi,
@@ -1630,11 +1630,11 @@ export function buildServerMemorandumPdfBytes(params: {
   const dateStr = nowIso.slice(0, 10);
   const dateTimeStr = `${nowIso.replace('T', ' ').slice(0, 19)} UTC`;
   const safeName = sanitizePdfFilenameSegment(params.title, 'Asset');
-  const filename = `AQARI-${safeName}-${dateStr}.pdf`;
+  const filename = `DARZONIQ-${safeName}-${dateStr}.pdf`;
   const cleanEmail = redactPdfSecrets(toPdfSafeAscii(params.userEmail));
-  const firmLabel = params.branding?.firmName ? toPdfSafeAscii(params.branding.firmName) : 'AQARI TERMINAL';
+  const firmLabel = params.branding?.firmName ? toPdfSafeAscii(params.branding.firmName) : 'DARZONIQ TERMINAL';
   const watermark = params.isWatermarked
-    ? `AQARI - Free Preview - ${dateStr}`
+    ? `DARZONIQ - Free Preview - ${dateStr}`
     : toPdfSafeAscii(
         params.watermarkText || `Generated by ${firmLabel} - Licensed to ${cleanEmail} - ${dateStr}`
       );
@@ -1653,15 +1653,15 @@ export function buildServerMemorandumPdfBytes(params: {
     .filter((x): x is { label: string; value: string } => Boolean(x));
 
   const pdfBytes = buildInstitutionalPdfDocument({
-    docTitle: params.branding?.firmName ? `${firmLabel} | INVESTMENT REPORT` : 'AQARI TERMINAL | INSTITUTIONAL MEMORANDUM',
+    docTitle: params.branding?.firmName ? `${firmLabel} | INVESTMENT REPORT` : 'DARZONIQ TERMINAL | INSTITUTIONAL MEMORANDUM',
     docSubtitle: `${toPdfSafeAscii(params.title)} - ${toPdfSafeAscii(params.city)}`,
     watermark,
-    footer: `AQARI TERMINAL | ${cleanEmail} | ${dateTimeStr}`,
+    footer: `DARZONIQ TERMINAL | ${cleanEmail} | ${dateTimeStr}`,
     isWatermarked: Boolean(params.isWatermarked),
     branding: params.branding || null,
     utf8Disclaimers: [PDF_AI_DISCLAIMER_EN, PDF_AI_DISCLAIMER_AR],
     cover: {
-      eyebrow: params.branding?.firmName ? `${firmLabel} • INSTITUTIONAL UNDERWRITING REPORT` : 'AQARI TERMINAL • INSTITUTIONAL UNDERWRITING REPORT',
+      eyebrow: params.branding?.firmName ? `${firmLabel} • INSTITUTIONAL UNDERWRITING REPORT` : 'DARZONIQ TERMINAL • INSTITUTIONAL UNDERWRITING REPORT',
       title: toPdfSafeAscii(params.title),
       subtitle: `Target Market: ${toPdfSafeAscii(params.city)}`,
       preparedFor: `${cleanEmail} (${toPdfSafeAscii(params.planDisplay)})`,
@@ -1734,14 +1734,14 @@ export function buildServerPropertyStudioPdfBytes(params: PropertyStudioPdfInput
   const kindSlug = params.docType === 'listing' ? 'LISTING' : 'MEMO';
   const studioBrand = params.branding?.firmName
     ? toPdfSafeAscii(params.branding.firmName)
-    : 'AQARI PROPERTY STUDIO';
-  const filename = `AQARI-STUDIO-${kindSlug}-${safeName}-${dateStr}.pdf`;
+    : 'DARZONIQ PROPERTY STUDIO';
+  const filename = `DARZONIQ-STUDIO-${kindSlug}-${safeName}-${dateStr}.pdf`;
 
   const virtualBanner = params.isVirtual
     ? 'VIRTUAL CONCEPT - NOT A REAL LISTING | NO REAL ADDRESS, NO FABRICATED PHOTOS, NO GUARANTEED RETURNS'
     : null;
   const watermark = params.isWatermarked
-    ? `AQARI - Free Preview | ${dateStr}`
+    ? `DARZONIQ - Free Preview | ${dateStr}`
     : params.isVirtual
     ? `VIRTUAL CONCEPT - NOT A REAL LISTING | ${studioBrand} | ${dateStr}`
     : `${studioBrand} | Prepared by ${toPdfSafeAscii(params.contactName || params.contactEmail)} | ${dateStr}`;
@@ -1834,7 +1834,7 @@ export function buildServerWhiteGlovePdfBytes(params: {
   const dateObj = new Date(deliverable?.deliveredAt || Date.now());
   const dateStr = Number.isNaN(dateObj.getTime()) ? nowIso.slice(0, 10) : dateObj.toISOString().slice(0, 10);
   const safeName = sanitizePdfFilenameSegment(String(deliverable?.title || 'WhiteGlove'), 'WhiteGlove');
-  const filename = `AQARI-${safeName}-${dateStr}.pdf`;
+  const filename = `DARZONIQ-${safeName}-${dateStr}.pdf`;
   const ccy = String(deliverable?.currency || 'USD').toUpperCase();
   const combined = deliverable?.combined || deliverable?.combinedResults || {};
   const cleanEmail = redactPdfSecrets(toPdfSafeAscii(userEmail));
@@ -1871,11 +1871,11 @@ export function buildServerWhiteGlovePdfBytes(params: {
   lines.push('', '=== DISCLAIMER ===', PDF_AI_DISCLAIMER_EN);
 
   const pdfBytes = buildPdfDocument({
-    title: 'AQARI TERMINAL | White-Glove Institutional Portfolio',
+    title: 'DARZONIQ TERMINAL | White-Glove Institutional Portfolio',
     subtitle: redactPdfSecrets(toPdfSafeAscii(deliverable?.title || 'Custom Underwriting Dossier')),
     lines,
-    watermark: `AQARI SOVEREIGN WHITE-GLOVE | ${cleanEmail} | ${dateStr}`,
-    footer: `Loomora Studios - AQARI SOVEREIGN DESK | ${dateStr}`,
+    watermark: `DARZONIQ SOVEREIGN WHITE-GLOVE | ${cleanEmail} | ${dateStr}`,
+    footer: `Loomora Studios - DARZONIQ SOVEREIGN DESK | ${dateStr}`,
     utf8Disclaimers: [PDF_AI_DISCLAIMER_EN, PDF_AI_DISCLAIMER_AR],
   });
 

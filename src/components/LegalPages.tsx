@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+// © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
 import React from 'react';
 import { ArrowLeft, FileText, ShieldCheck, RefreshCw, AlertTriangle } from 'lucide-react';
 import { PricingPublicPayload, getPlanPricingSnapshot } from '../../lib/plans';
@@ -43,7 +43,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-mono text-white cursor-pointer transition"
           >
             <ArrowLeft className="w-4 h-4 text-[#D4AF37]" />
-            <span>Back to AQARI Home</span>
+            <span>Back to DARZONIQ Home</span>
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -72,20 +72,19 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 <FileText className="w-6 h-6 text-[#D4AF37]" />
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#D4AF37]">
-                    LEGAL AGREEMENT • LOOMORA STUDIOS
+                    LAST UPDATED: DECEMBER 2026 • LEGAL AGREEMENT • LOOMORA STUDIOS
                   </div>
                   <h1 className="text-2xl sm:text-3xl font-bold text-white">Terms of Service</h1>
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/40 text-xs sm:text-sm text-zinc-200 leading-relaxed">
-                <strong className="text-[#D4AF37]">Trademark Notice:</strong> AQARI AI™ is a trademark of
-                Loomora Studios, filed in Oman via Invest Easy - Ministry of Commerce &amp; Industry.
-                Application pending. Use of the registered symbol is not permitted until registration
+                <strong className="text-[#D4AF37]">Trademark Notice:</strong> DARZONIQ™ and DARZONIQ AI™ are trademarks of
+                Loomora Studios. Use of the registered symbol is not permitted until a registration
                 certificate is issued. Use ™ only.
               </div>
               <div className="space-y-4 text-sm text-zinc-300">
                 <p>
-                  <strong>Operator &amp; Company:</strong> AQARI TERMINAL is operated by{' '}
+                  <strong>Operator &amp; Company:</strong> DARZONIQ TERMINAL is operated by{' '}
                   <strong>Loomora Studios</strong>, owned by <strong>Hamed Al Shami</strong>, Oman.
                   Official support and legal correspondence:{' '}
                   <a href="mailto:loomorastudios@gmail.com" className="text-[#D4AF37] underline">
@@ -94,20 +93,18 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   .
                 </p>
                 <p>
-                  <strong>1. Nature of Service:</strong> AQARI TERMINAL is a Software-as-a-Service (SaaS)
+                  <strong>1. Nature of Service:</strong> DARZONIQ TERMINAL is a Software-as-a-Service (SaaS)
                   real estate underwriting, yield sensitivity, and macro-data analytical tool. Paid access is
-                  provided on a non-transferable <strong>one-time 30-day license (no auto-renew)</strong> basis. AQARI
+                  provided on a non-transferable <strong>one-time 30-day license (no auto-renew)</strong> basis. DARZONIQ
                   TERMINAL does not own, broker, custody, sell, or convey ownership of any real estate
                   properties.
                 </p>
                 <p>
-                  <strong>2. Eligibility (18+ Only):</strong> By registering, signing in, or purchasing a
-                  license, you confirm that you are at least <strong>18 years of age</strong> and legally
-                  capable of entering binding agreements in your jurisdiction. Minors are strictly
-                  prohibited from using AQARI TERMINAL.
+                  <strong>2. Age Requirement:</strong> DARZONIQ AI is strictly for users 18 years or older.
+                  By creating an account you confirm your age. Accounts found under 18 will be closed and data deleted.
                 </p>
                 <p>
-                  <strong>3. Not Financial Advice &amp; No Guarantee of Returns:</strong> AQARI TERMINAL
+                  <strong>3. Not Financial Advice &amp; No Guarantee of Returns:</strong> DARZONIQ TERMINAL
                   is <strong>NOT financial, investment, legal, or tax advice</strong>. All cap rates,
                   cash-on-cash yields, IRR projections, tax matrix summaries, and Monte Carlo stress
                   simulations are mathematical screening models based on user inputs and public third-party
@@ -116,10 +113,14 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   Analysis is screening based on benchmarks dated {BENCHMARK_SOURCE_DATE}, not a guarantee. Verify price, rent, taxes with licensed local agent / counsel before purchase.
                 </p>
                 <p>
-                  <strong>4. Intellectual Property &amp; Acceptable Use:</strong> All software code, UI
-                  workflows, calculation engines, and exported PDF memoranda remain the exclusive
-                  intellectual property of Loomora Studios. Account sharing, automated scraping, or
-                  bypassing plan quotas/gating is strictly prohibited and terminates access immediately.
+                  <strong>4. Intellectual Property:</strong> The DARZONIQ™ name, DARZONIQ AI™ logo,
+                  software code, user interface, design system, calculation engines, analytical models,
+                  and exported reports are the exclusive intellectual property of{' '}
+                  <strong>Loomora Studios</strong>. Copying, reselling, sublicensing, redistributing,
+                  automated scraping, or reverse engineering any part of the platform or its outputs is
+                  strictly prohibited. Generated reports are licensed solely for the internal evaluation
+                  of the purchasing buyer and may not be resold or published as a competing product.
+                  Account sharing or bypassing plan quotas/gating terminates access immediately.
                 </p>
               </div>
             </>
@@ -131,20 +132,23 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 <ShieldCheck className="w-6 h-6 text-emerald-400" />
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-400">
-                    DATA GOVERNANCE • LOOMORA STUDIOS
+                    LAST UPDATED: DECEMBER 2026 • DATA GOVERNANCE • LOOMORA STUDIOS
                   </div>
                   <h1 className="text-2xl sm:text-3xl font-bold text-white">Privacy Policy</h1>
                 </div>
               </div>
               <div className="space-y-4 text-sm text-zinc-300">
                 <p>
-                  <strong>1. Data We Collect:</strong> We collect only the minimum operational data
-                  required to authenticate your account, enforce licensing, and deliver requested reports:
+                  <strong>1. Data We Collect:</strong> DARZONIQ AI collects only the minimum operational data
+                  required to authenticate your account, enforce licensing and age eligibility, and deliver requested reports:
                 </p>
                 <ul className="list-disc pl-6 space-y-1.5 text-zinc-300">
                   <li>
-                    <strong>Account Identity:</strong> Email address, display name, profile avatar
-                    (via Google OAuth), permanent Client ID, and your 18+ / Terms acceptance timestamp.
+                    <strong>Account Identity &amp; Age Verification:</strong> Email address, display name, profile avatar
+                    (via Google OAuth), permanent Client ID, your <strong>birth year</strong>, and your 18+ / Terms confirmation timestamp.
+                    We collect date of birth once solely to verify eligibility under our 18+ requirement. Only your birth year and
+                    confirmation timestamp are stored in our database — your full date of birth is never retained or displayed back to you.
+                    Accounts found to be under 18 are closed and prohibited from access or purchases.
                   </li>
                   <li>
                     <strong>Usage, Analyses &amp; Messages:</strong> Property inputs, underwriting metrics,
@@ -182,7 +186,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   <strong>5. Your Privacy Rights (Export, Delete &amp; Unsubscribe):</strong>
                 </p>
                 <ul className="list-disc pl-6 space-y-1.5 text-zinc-300">
-                  <li><strong>Export My Data (JSON):</strong> Download a copy of your account, analyses, messages, and payment history anytime from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>.</li>
+                  <li><strong>Export My Data (JSON):</strong> Download a copy of your account, birth year, analyses, messages, and payment history anytime from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>.</li>
                   <li><strong>Delete My Account:</strong> Permanently delete your account, saved analyses, messages, and push subscriptions from <strong>Settings &rarr; Privacy &amp; Data Rights</strong>. Anonymized payment ledger records are retained as legally required for tax and accounting compliance.</li>
                   <li><strong>Marketing Unsubscribe:</strong> Marketing/broadcast emails include a 1-click unsubscribe link and <code>List-Unsubscribe</code> header. Transactional billing and security emails are exempt.</li>
                 </ul>
@@ -204,13 +208,13 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 <RefreshCw className="w-6 h-6 text-[#D4AF37]" />
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-[#D4AF37]">
-                    LAST UPDATED: APRIL 2026 • OFFICIAL BINDING POLICY
+                    LAST UPDATED: DECEMBER 2026 • OFFICIAL BINDING POLICY
                   </div>
-                  <h1 className="text-2xl sm:text-3xl font-bold text-white">AQARI AI - Refund Policy</h1>
+                  <h1 className="text-2xl sm:text-3xl font-bold text-white">DARZONIQ AI - Refund Policy</h1>
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-amber-500/10 border border-[#D4AF37]/40 text-xs font-mono text-amber-200 space-y-1">
-                <div className="font-bold text-white">AQARI AI - Refund &amp; Cancellation Policy</div>
+                <div className="font-bold text-white">DARZONIQ AI - Refund &amp; Cancellation Policy</div>
                 <div>
                   Support:{' '}
                   <a href="mailto:loomorastudios@gmail.com" className="text-[#D4AF37] underline font-bold">
@@ -221,7 +225,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
               </div>
               <div className="space-y-3.5 text-sm text-zinc-200 leading-relaxed font-mono">
                 <p>
-                  <strong className="text-white">AQARI AI - Refund &amp; Cancellation Policy</strong>
+                  <strong className="text-white">DARZONIQ AI - Refund &amp; Cancellation Policy</strong>
                 </p>
                 <p>
                   1. 7-Day Cancellation Window: You may cancel within 7 days of activation ONLY if you have completed ZERO (0) successful analyses.
@@ -261,7 +265,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                 <AlertTriangle className="w-6 h-6 text-amber-400" />
                 <div>
                   <div className="text-[10px] font-mono uppercase tracking-wider text-amber-400">
-                    MARKET DATA &amp; INVESTMENT NOTICE
+                    LAST UPDATED: DECEMBER 2026 • MARKET DATA &amp; INVESTMENT NOTICE
                   </div>
                   <h1 className="text-2xl sm:text-3xl font-bold text-white">Financial &amp; Market Disclaimer</h1>
                 </div>
@@ -269,7 +273,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
               <div className="space-y-4 text-sm text-zinc-300">
                 <p>
                   <strong>1. Indicative Market Data:</strong> Macro-economic and regional real estate
-                  metrics displayed on AQARI TERMINAL are indicative benchmarks synced daily from public
+                  metrics displayed on DARZONIQ TERMINAL are indicative benchmarks synced daily from public
                   and institutional sources including the <strong>World Bank</strong>,{' '}
                   <strong>FRED (Federal Reserve Economic Data)</strong>,{' '}
                   <strong>Dubai Land Department (DLD)</strong>, <strong>ONS</strong>,{' '}
@@ -277,7 +281,7 @@ export const LegalPages: React.FC<LegalPagesProps> = ({
                   <strong>StreetEasy</strong>.
                 </p>
                 <p>
-                  <strong>2. Not Financial, Legal, or Tax Advice:</strong> Nothing in AQARI TERMINAL,
+                  <strong>2. Not Financial, Legal, or Tax Advice:</strong> Nothing in DARZONIQ TERMINAL,
                   its underwriting calculators, cross-border tax &amp; visa matrix, or PDF memoranda
                   constitutes personalized financial, investment, legal, or tax advice. Always consult a
                   licensed financial advisor, attorney, or tax specialist before executing cross-border

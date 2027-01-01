@@ -689,13 +689,13 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           </span>
         </div>
         <div className="text-xs font-mono uppercase tracking-[0.2em] text-[#D4AF37] font-bold mb-1">
-          AQARI AI™
+          DARZONIQ AI™
         </div>
         <h2 className="text-3xl sm:text-5xl font-bold tracking-tight text-white">
           {isAr ? 'باقات واضحة للمحطة التحليلية' : 'Transparent Terminal Pricing'}
         </h2>
         <div className="text-xs font-mono text-[#D4AF37]/90 mt-2">
-          AQARI AI™ - Trademark Pending in Oman
+          DARZONIQ AI™ - THE INTELLIGENT WORLD OF REAL ESTATE
         </div>
         <p className="text-zinc-400 text-sm mt-3 leading-relaxed">
           {isAr
@@ -1126,7 +1126,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="AQARI Enterprise Contract Desk"
+            aria-label="DARZONIQ Enterprise Contract Desk"
             className="fixed inset-0 z-[9999] w-screen h-[100dvh] bg-[#0A0A0A] text-white overflow-y-auto overscroll-contain flex flex-col"
           >
             <div className="sticky top-0 z-10 w-full bg-[#0A0A0A]/95 backdrop-blur border-b border-white/10 px-4 sm:px-6 py-3 flex items-center justify-between">
@@ -1161,7 +1161,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
               <div className="relative w-full max-w-2xl rounded-3xl bg-zinc-950 border border-sky-500/40 p-6 sm:p-8 shadow-2xl my-2 sm:my-6">
                 <div className="flex items-center gap-2 text-xs font-mono text-sky-400 font-bold mb-1">
               <Briefcase className="w-4 h-4" />
-              <span>AQARI ENTERPRISE CONTRACT DESK</span>
+              <span>DARZONIQ ENTERPRISE CONTRACT DESK</span>
             </div>
             <h3 className="text-xl font-bold text-white">Contact via Email / Messages</h3>
             <p className="text-xs text-zinc-400 mt-1">
@@ -1250,10 +1250,10 @@ export const PricingSection: React.FC<PricingSectionProps> = ({
               </button>
             </form>
 
-            {/* Fixed Direct Contact AQARI Enterprise Desk Card */}
+            {/* Fixed Direct Contact DARZONIQ Enterprise Desk Card */}
             <div className="mt-5 p-4 rounded-2xl bg-black/70 border border-[#D4AF37]/35 space-y-2.5">
               <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#D4AF37]">
-                [CONTACT AQARI ENTERPRISE DESK]
+                [CONTACT DARZONIQ ENTERPRISE DESK]
               </div>
               <p className="text-xs text-zinc-300">
                 Contact via Email / Messages to finalize custom Enterprise terms.

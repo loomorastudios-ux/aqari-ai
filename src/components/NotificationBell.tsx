@@ -127,10 +127,10 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
           window.Notification.permission === 'granted' &&
           document.visibilityState !== 'visible'
         ) {
-          new window.Notification('Aqari - عقاري', {
+          new window.Notification('DARZONIQ - دارزونيك', {
             body: String(n.body || n.title || '').slice(0, 140),
-            icon: '/icon-v2-192.png',
-            badge: '/icon-v2-192.png',
+            icon: '/darzoniq-icon-v3-192.png',
+            badge: '/darzoniq-icon-v3-192.png',
           });
         }
       } catch {
@@ -237,7 +237,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
           id: detail.id || `live_${Date.now()}`,
           user_email: detail.user_email || email,
           type: detail.type || 'info',
-          title: detail.title || 'AQARI AI - رسالة جديدة',
+          title: detail.title || 'DARZONIQ AI - رسالة جديدة',
           body: detail.body || '',
           link: detail.link || '/app',
           is_read: false,
@@ -528,14 +528,14 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                     }`}
                   >
                     <img
-                      src="/logo-main.png"
-                      alt="AQARI AI"
-                      className="w-10 h-10 rounded-full object-contain bg-black border border-[#D4AF37]/50 p-1 shrink-0 shadow-sm"
+                      src="/darzoniq-icon-v3-192.png"
+                      alt="DARZONIQ AI"
+                      className="w-10 h-10 rounded-full object-contain bg-[#00020f] border border-[#D4AF37]/50 p-1 shrink-0 shadow-sm"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-zinc-900 truncate">
-                          AQARI AI - الإدارة
+                          DARZONIQ AI - الإدارة
                         </span>
                         <span className="text-[10px] text-zinc-500 shrink-0">
                           {formatNotifyTime(n.created_at)}
@@ -659,13 +659,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <img
-                        src="/logo-main.png"
-                        alt="AQARI AI"
-                        className="w-9 h-9 rounded-full object-contain bg-black border border-[#D4AF37]/50 p-1 shrink-0 shadow"
+                        src="/darzoniq-icon-v3-192.png"
+                        alt="DARZONIQ AI"
+                        className="w-9 h-9 rounded-full object-contain bg-[#00020f] border border-[#D4AF37]/50 p-1 shrink-0 shadow"
                       />
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-zinc-900 truncate">
-                          AQARI AI - الإدارة
+                          DARZONIQ AI - الإدارة
                         </p>
                         <p className="text-[11px] text-[#075E54] font-semibold">الآن</p>
                       </div>

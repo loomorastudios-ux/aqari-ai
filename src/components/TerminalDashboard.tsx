@@ -1,4 +1,4 @@
-// © 2026 Loomora Studios - AQARI TERMINAL - All rights reserved. Unauthorized copying prohibited.
+// © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
 import React, { useState, useMemo, useEffect, useRef, Suspense } from 'react';
 import {
   CurrencyCode,
@@ -377,7 +377,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       if (qTab === 'saved') return 'saved';
       if (qTab === 'portfolio') return 'portfolio';
     } catch {}
-    return initialToast?.startsWith('Welcome to AQARI') ? 'dashboard' : 'analyze';
+    return initialToast?.startsWith('Welcome to DARZONIQ') ? 'dashboard' : 'analyze';
   });
   const [messagesUnread, setMessagesUnread] = useState(0);
 
@@ -650,7 +650,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   useEffect(() => {
     if (initialToast) {
       setToastMessage(initialToast);
-      if (initialToast.startsWith('Welcome to AQARI')) {
+      if (initialToast.startsWith('Welcome to DARZONIQ')) {
         setActiveTab('dashboard');
       }
       const timer = setTimeout(() => {
@@ -4839,7 +4839,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       });
       setIsIssueModalOpen(false);
       setIssueDescInput('');
-      showToast('Tool issue reported. AQARI Support has been notified.');
+      showToast('Tool issue reported. DARZONIQ Support has been notified.');
     } catch {
       setIssueModalError('Network error submitting issue report.');
     } finally {
@@ -4989,17 +4989,17 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
         <div className="flex items-center gap-2 sm:gap-3 pl-12 lg:pl-0">
 
           <img
-            src="/logo-main.png"
-            alt="AQARI AI"
-            className="w-8 h-8 rounded-xl object-contain bg-black border border-[#D4AF37]/50 p-0.5 shadow-[0_0_15px_rgba(212,175,55,0.4)] shrink-0"
+            src="/darzoniq-icon-v3-192.png"
+            alt="DARZONIQ AI"
+            className="w-8 h-8 rounded-xl object-contain bg-[#00020f] border border-[#D4AF37]/50 p-0.5 shadow-[0_0_15px_rgba(212,175,55,0.4)] shrink-0"
           />
           <div className="flex items-center gap-2">
             <span className="font-bold text-white tracking-tight text-sm sm:text-base whitespace-nowrap">
               <span className="sm:hidden">
-                AQARI<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                DARZONIQ<sup className="text-[0.65em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
               </span>
               <span className="hidden sm:inline">
-                AQARI AI<sup className="text-[0.6em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
+                DARZONIQ AI<sup className="text-[0.6em] text-[#D4AF37] font-bold ml-0.5 align-super">™</sup>
               </span>
             </span>
             <span className="hidden sm:inline-block text-[10px] font-mono px-2 py-0.5 rounded bg-[#D4AF37]/10 text-[#D4AF37] border border-[#D4AF37]/30 uppercase font-semibold">
@@ -5075,7 +5075,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
           <SidebarContent>
             <SidebarHeader>
               <div className="lg:hidden flex items-center justify-between pb-1">
-                <span className="text-xs font-mono font-bold text-[#D4AF37]">AQARI AI™</span>
+                <span className="text-xs font-mono font-bold text-[#D4AF37]">DARZONIQ AI™</span>
                 <button
                   type="button"
                   onClick={() => setMobileSidebarOpen(false)}
@@ -7855,7 +7855,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                                 }`}
                               >
                                 <div className="text-[10px] font-bold uppercase text-zinc-400">
-                                  {m.sender === 'client' ? 'You' : 'AQARI Dedicated Analyst'} •{' '}
+                                  {m.sender === 'client' ? 'You' : 'DARZONIQ Dedicated Analyst'} •{' '}
                                   {new Date(m.timestamp).toLocaleString('en-US', {
                                     month: 'short',
                                     day: 'numeric',
@@ -8448,7 +8448,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                         return (
                           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-zinc-400 mt-1">
                             <span>
-                              Benchmark: {dfResultsCity} - {dfBenchmarkMeta.capRate}% Avg Cap • {dfBenchmarkMeta.rentYield}% Avg Yield • Source: {dfBenchmarkMeta.source || 'AQARI Benchmark'}, Updated: {dfBenchmarkMeta.date || BENCHMARK_SOURCE_DATE}, Confidence: {dfBenchmarkMeta.confidence || 'Verified'}
+                              Benchmark: {dfResultsCity} - {dfBenchmarkMeta.capRate}% Avg Cap • {dfBenchmarkMeta.rentYield}% Avg Yield • Source: {dfBenchmarkMeta.source || 'DARZONIQ Benchmark'}, Updated: {dfBenchmarkMeta.date || BENCHMARK_SOURCE_DATE}, Confidence: {dfBenchmarkMeta.confidence || 'Verified'}
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
@@ -11821,7 +11821,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   {showRefundPolicyDrawer && (
                     <div className="mt-3 p-4 rounded-xl bg-black/50 border border-white/10 space-y-2.5 text-xs font-mono text-zinc-300 leading-relaxed">
                       <div className="font-bold text-white">
-                        AQARI AI - Refund &amp; Cancellation Policy
+                        DARZONIQ AI - Refund &amp; Cancellation Policy
                       </div>
                       <p>
                         1. 7-Day Cancellation Window: You may cancel within 7 days of activation ONLY if you have completed ZERO (0) successful analyses.
@@ -11911,7 +11911,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   </div>
                 </div>
                 <div className="pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                  <span className="text-zinc-400">AQARI Support:</span>
+                  <span className="text-zinc-400">DARZONIQ Support:</span>
                   <a
                     href="mailto:loomorastudios@gmail.com"
                     className="text-[#D4AF37] underline font-bold hover:text-amber-300"
@@ -12471,7 +12471,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               </button>
             </div>
             <div className="text-[11px] font-mono text-zinc-500 text-center leading-relaxed">
-              © 2026 Loomora Studios. All rights reserved. AQARI AI™ name, logo, design, code and content are trademarks of Loomora Studios. Do not copy, reproduce or use without written permission.
+              © 2026 Loomora Studios. DARZONIQ™ All rights reserved.
             </div>
           </footer>
 
