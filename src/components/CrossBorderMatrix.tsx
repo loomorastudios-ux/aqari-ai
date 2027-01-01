@@ -3,7 +3,7 @@ import { CurrencyCode, MarketMatrixRow, User } from '../types';
 import { FALLBACK_CROSS_BORDER_DATA } from '../constants';
 import { formatPrice } from '../utils/formatters';
 import { canUseFeature, isUserPlanExpiredLocked, normalizePlanKey } from '../../lib/plans';
-import { BENCHMARK_SOURCE_DATE, getBenchmarkTruthBadge } from '../../lib/marketBenchmarks';
+import { BENCHMARKS, BENCHMARK_SOURCE_DATE, getBenchmarkTruthBadge } from '../../lib/marketBenchmarks';
 import { searchGlobalCitiesAutocomplete, WorldCityAutocompleteEntry } from '../../data/cities';
 import { Scale, Activity, Lock, Zap, Search, ExternalLink, X, MapPin, ChevronDown, ChevronUp } from 'lucide-react';
 import {
@@ -131,6 +131,9 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
 
   const canToggleExpand =
     hasUnlimitedSearch && !trimmedTableQuery && matrixData.length > CORE_CITY_LIMIT;
+
+  const baseCityCount = BENCHMARKS.length;
+  const extraCachedCount = Math.max(0, matrixData.length - baseCityCount);
 
   const freshnessStats = useMemo(() => {
     let freshCount = 0;
@@ -354,8 +357,8 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           </h2>
           <p className="text-zinc-400 text-sm mt-1 max-w-xl">
             {isAr
-              ? `قارن أسعار المتر المربع، التضخم، ضرائب النقل، وبرامج الإقامة الذهبية عبر ${matrixData.length} أسواق موثّقة أو ابحث عن أي مدينة عالمية.`
-              : `Compare acquisition valuations per square meter, World Bank CPI inflation, transfer tax penalties, and sovereign frameworks across ${matrixData.length} verified financial hubs.`}
+              ? `قارن أسعار المتر المربع، التضخم، ضرائب النقل، وبرامج الإقامة الذهبية عبر ${baseCityCount} سوقاً مرجعياً موثّقاً${extraCachedCount > 0 ? ` (+ ${extraCachedCount} مدينة مُضافة من البحث)` : ''} أو ابحث عن أي مدينة عالمية.`
+              : `Compare acquisition valuations per square meter, World Bank CPI inflation, transfer tax penalties, and sovereign frameworks across ${baseCityCount} verified benchmark markets${extraCachedCount > 0 ? ` (+ ${extraCachedCount} cached searches)` : ''}.`}
           </p>
         </div>
 
@@ -965,8 +968,12 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                 <>
                   <span>
                     {isAr
-                      ? `عرض كل المدن ▼ ${matrixData.length}`
-                      : `Show all cities ▼ ${matrixData.length}`}
+                      ? extraCachedCount > 0
+                        ? `عرض كل المدن ▼ ${baseCityCount} (+${extraCachedCount} بحث)`
+                        : `عرض كل المدن ▼ ${baseCityCount}`
+                      : extraCachedCount > 0
+                      ? `Show all cities ▼ ${baseCityCount} (+${extraCachedCount} searched)`
+                      : `Show all cities ▼ ${baseCityCount}`}
                   </span>
                   <ChevronDown className="w-4 h-4" />
                 </>
@@ -975,11 +982,17 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
           </div>
         )}
 
-        <div className="px-5 py-3 bg-amber-500/[0.06] border-t border-amber-500/20 text-[11px] font-mono text-amber-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div
+          className={`px-5 py-3 border-t text-[11px] font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+            freshnessStats.freshCount > 0
+              ? 'bg-emerald-500/[0.06] border-emerald-500/20 text-emerald-200/90'
+              : 'bg-amber-500/[0.06] border-amber-500/20 text-amber-200/90'
+          }`}
+        >
           <span dir="ltr" style={{ fontVariantNumeric: 'tabular-nums' }}>
-            Benchmark Reference Sources: Oman MoHUP, Dubai DLD/FTA, Abu Dhabi DMT, Saudi REGA/ZATCA, Qatar MOJ, IRS/FHFA, UK HMRC, Singapore URA/IRAS (Last Data Date: {freshnessStats.latestDate}{freshnessStats.freshCount === 0 ? ' — Aging/Stale, verify locally' : ''}).
+            Benchmark Reference Sources: Oman MoHUP, Dubai DLD/FTA, Abu Dhabi DMT, Saudi REGA/ZATCA, Qatar MOJ, IRS/FHFA, UK HMRC, Singapore URA/IRAS (Last Data Date: {freshnessStats.latestDate}{freshnessStats.freshCount === 0 ? ' — Aging/Stale, verify locally' : ` • ${freshnessStats.freshCount}/${baseCityCount} Fresh`}).
           </span>
-          <span className="font-bold text-amber-300 shrink-0">
+          <span className={`font-bold shrink-0 ${freshnessStats.freshCount > 0 ? 'text-zinc-300' : 'text-amber-300'}`}>
             {isAr
               ? 'ليست نصيحة قانونية أو ضريبية — تحقق مع مستشار محلي مرخص.'
               : 'Not legal/tax advice. Verify rates with licensed local counsel.'}
@@ -996,8 +1009,8 @@ export const CrossBorderMatrix: React.FC<CrossBorderMatrixProps> = ({
                     ? 'انتهت الباقة - جدد للمتابعة'
                     : 'Plan expired - Renew to continue'
                   : isAr
-                  ? `باقتك الحالية (${effectiveMatrixPlan.toUpperCase()}) تعرض ${planVisibleLimit} مدن فقط. الترقية تفتح المزيد (Free 2 • Starter 4 • Pro 6 • Sovereign 8 • Custom 10 + بحث ${matrixData.length}).`
-                  : `Your ${effectiveMatrixPlan.toUpperCase()} plan shows ${planVisibleLimit} cities. Limits: Free 2 • Starter 4 • Professional 6 • Sovereign 8 • Custom 10 (+ search ${matrixData.length}).`}
+                  ? `باقتك الحالية (${effectiveMatrixPlan.toUpperCase()}) تعرض ${planVisibleLimit} مدن فقط. الترقية تفتح المزيد (Free 2 • Starter 4 • Pro 6 • Sovereign 8 • Custom 10 + بحث ${baseCityCount} سوقاً مرجعياً).`
+                  : `Your ${effectiveMatrixPlan.toUpperCase()} plan shows ${planVisibleLimit} cities. Limits: Free 2 • Starter 4 • Professional 6 • Sovereign 8 • Custom 10 (+ search ${baseCityCount} base markets).`}
               </span>
             </div>
             {onOpenPricing && (

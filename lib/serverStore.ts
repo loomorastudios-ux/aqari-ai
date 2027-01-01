@@ -4601,6 +4601,68 @@ export async function saveLiveCityBenchmarkInDb(
   return { updated, benchmarks };
 }
 
+export async function stampAllVerifiedBenchmarksDateInDb(dateIso?: string): Promise<{
+  count: number;
+  date: string;
+  benchmarks: CityBenchmarkRecord[];
+}> {
+  const cleanDate =
+    typeof dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateIso.trim().slice(0, 10))
+      ? dateIso.trim().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+
+  let overrides: Record<string, Partial<CityBenchmarkRecord>> = {};
+  try {
+    overrides = await withRedis(async (redis) => {
+      const raw = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
+      const parsed = safeParseJson<Record<string, Partial<CityBenchmarkRecord>>>(raw);
+      return parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0
+        ? parsed
+        : buildSeedBenchmarksMap();
+    });
+  } catch {
+    overrides = buildSeedBenchmarksMap();
+  }
+
+  let updatedCount = 0;
+  for (const base of BENCHMARKS) {
+    const key = normalizeBenchmarkText(base.city);
+    const prev = overrides[key] || {};
+    const prevPrice = Number(prev.pricePerSqmUSD);
+    const safePrice =
+      Number.isFinite(prevPrice) && prevPrice > 0 ? Math.round(prevPrice) : base.pricePerSqmUSD;
+    overrides[key] = {
+      ...base,
+      ...prev,
+      city: base.city,
+      country: base.country,
+      countryCode: base.countryCode,
+      countryIso3: base.countryIso3,
+      pricePerSqmUSD: safePrice,
+      source: prev.source || base.source,
+      sourceName: prev.sourceName || prev.source || base.sourceName,
+      sourceUrl: prev.sourceUrl || base.sourceUrl,
+      lastUpdated: cleanDate,
+      sourceDate: cleanDate,
+      stale: false,
+      status: 'Live',
+      confidence: prev.confidence === 'Estimated' ? 'Estimated' : 'Verified',
+    };
+    updatedCount += 1;
+  }
+
+  await withRedis(async (redis) => {
+    await redis.set(LIVE_CITY_BENCHMARKS_KEY, JSON.stringify(overrides));
+    const verify = await redis.get<string>(LIVE_CITY_BENCHMARKS_KEY);
+    if (!verify) {
+      throw new Error('Failed to verify refreshed benchmarks in Redis');
+    }
+  });
+
+  const benchmarks = await getLiveCityBenchmarksFromDb();
+  return { count: updatedCount, date: cleanDate, benchmarks };
+}
+
 export async function getAiResearchQueueFromDb(): Promise<AiResearchQueueItem[]> {
   try {
     return await withRedis(async (redis) => {

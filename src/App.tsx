@@ -1,5 +1,5 @@
 // © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import Lenis from 'lenis';
 import { CurrencyCode, PropertyListing, RemoteConfig, User, MarketMatrixRow } from './types';
 import {
@@ -753,17 +753,17 @@ function AppContent() {
     fetchRemoteConfig();
   }, []);
 
+  const loadLiveFeeds = useCallback(async (forceRefresh = false) => {
+    await fetchLiveExchangeRates();
+    const live = await fetchLiveMarketData(forceRefresh);
+    setMarketLive(live);
+    const mapped = mapLiveCitiesToMatrix(live);
+    if (mapped.length > 0) setMatrixData(mapped);
+  }, []);
+
   // Poll live FX, live market metrics (/api/market/live), and live Google News RSS (/api/news)
   useEffect(() => {
-    const loadLiveFeeds = async () => {
-      await fetchLiveExchangeRates();
-      const live = await fetchLiveMarketData();
-      setMarketLive(live);
-      const mapped = mapLiveCitiesToMatrix(live);
-      if (mapped.length > 0) setMatrixData(mapped);
-    };
-
-    loadLiveFeeds();
+    loadLiveFeeds(false);
     fetchLiveNews().then((res) => {
       if (res?.success && Array.isArray(res.articles)) {
         setNewsArticles(res.articles.slice(0, 12));
@@ -772,9 +772,9 @@ function AppContent() {
       }
     });
 
-    const intervalId = setInterval(loadLiveFeeds, 5 * 60 * 1000);
+    const intervalId = setInterval(() => loadLiveFeeds(false), 5 * 60 * 1000);
     return () => clearInterval(intervalId);
-  }, []);
+  }, [loadLiveFeeds]);
 
   // Day 29 Expiration Reminder Modal Check (paid 30-day plans only, once per day)
   useEffect(() => {
@@ -3146,6 +3146,7 @@ function AppContent() {
                       config={config}
                       pricingData={pricingData}
                       marketLive={marketLive}
+                      onRefreshMarketLive={() => loadLiveFeeds(true)}
                       onSignOut={handleSignOut}
                       onGoToHome={handleGoToHome}
                       onGoToPricing={handleGoToHomePricing}

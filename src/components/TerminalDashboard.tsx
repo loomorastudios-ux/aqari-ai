@@ -299,6 +299,7 @@ interface TerminalDashboardProps {
   config: RemoteConfig;
   pricingData?: PricingPublicPayload | null;
   marketLive?: LiveMarketResponse | null;
+  onRefreshMarketLive?: () => Promise<void> | void;
   onSignOut: (forgetDevice?: boolean) => void;
   onGoToHome: () => void;
   onGoToPricing?: () => void;
@@ -322,6 +323,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   config,
   pricingData,
   marketLive,
+  onRefreshMarketLive,
   onSignOut,
   onGoToHome,
   onGoToPricing,
@@ -688,9 +690,79 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
   const [backupTargetEmail, setBackupTargetEmail] = useState('');
   const [backupVerifyMsg, setBackupVerifyMsg] = useState<string | null>(null);
   const [isRunningBackupVerify, setIsRunningBackupVerify] = useState(false);
+  const [isRefreshingBenchmarks, setIsRefreshingBenchmarks] = useState(false);
+  const [benchmarkRefreshProgress, setBenchmarkRefreshProgress] = useState<string | null>(null);
+  const [benchmarkRefreshResult, setBenchmarkRefreshResult] = useState<{
+    ok: boolean;
+    date?: string;
+    message: string;
+    verifiedBaseCount?: number;
+    citiesCount?: number;
+  } | null>(null);
   const isOwnerAdmin = ['loomorastudios@gmail.com', 'azzamalshmale@gmail.com'].includes(
     (user?.email || '').trim().toLowerCase()
   );
+
+  const handleAdminRefreshBenchmarks = async () => {
+    if (isRefreshingBenchmarks) return;
+    setIsRefreshingBenchmarks(true);
+    setBenchmarkRefreshResult(null);
+    setBenchmarkRefreshProgress(
+      isAr
+        ? `جارٍ تحديث مؤشرات الماكرو و ${BENCHMARKS.length} سوقاً مرجعياً على الخادم...`
+        : `Refreshing live macro feeds & ${BENCHMARKS.length} base city benchmarks on server...`
+    );
+    try {
+      const res = await fetch('/api/app?action=admin-refresh-benchmarks', {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setBenchmarkRefreshResult({
+          ok: false,
+          message:
+            data?.error ||
+            (isAr
+              ? 'فشل تحديث المعايير على الخادم.'
+              : 'Failed to refresh benchmarks on server.'),
+        });
+        return;
+      }
+      setBenchmarkRefreshProgress(
+        isAr ? 'جارٍ مزامنة البيانات المحدثة مع الواجهة...' : 'Syncing refreshed data to UI...'
+      );
+      if (onRefreshMarketLive) {
+        await onRefreshMarketLive();
+      }
+      setBenchmarkRefreshResult({
+        ok: true,
+        date: data.benchmarkDate || data.sourceDate,
+        verifiedBaseCount: data.verifiedBaseCount ?? BENCHMARKS.length,
+        citiesCount: data.citiesCount ?? BENCHMARKS.length,
+        message:
+          data.message ||
+          `Benchmarks updated to ${data.benchmarkDate || new Date().toISOString().slice(0, 10)}.`,
+      });
+      showToast(
+        isAr
+          ? `تم تحديث المعايير إلى ${data.benchmarkDate || new Date().toISOString().slice(0, 10)}`
+          : `Benchmarks refreshed — Date: ${data.benchmarkDate || new Date().toISOString().slice(0, 10)}`
+      );
+    } catch {
+      setBenchmarkRefreshResult({
+        ok: false,
+        message: isAr
+          ? 'خطأ في الشبكة أثناء تحديث المعايير.'
+          : 'Network error while refreshing benchmarks.',
+      });
+    } finally {
+      setIsRefreshingBenchmarks(false);
+      setBenchmarkRefreshProgress(null);
+    }
+  };
 
   // Add Your City state & persistence
   const [isAddCityOpen, setIsAddCityOpen] = useState(false);
@@ -2730,7 +2802,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
       return;
     }
     if (optSelectedCities.length < 2 || optSelectedCities.length > 3) {
-      setOptError('Select 2 to 3 target cities from the 750+ city list.');
+      setOptError(`Select 2 to 3 target cities from the ${CITIES.length} city list.`);
       return;
     }
     if (!Number.isFinite(optCapitalUSD) || optCapitalUSD <= 0) {
@@ -8718,7 +8790,7 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
               {/* Forecast Inputs */}
               <div className={`glass-panel p-6 space-y-5 ${!canMarketForecast ? 'opacity-65' : ''}`}>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {/* Target City (750+ Searchable Combobox) */}
+                  {/* Target City (Searchable Global Directory Combobox) */}
                   <div className="space-y-1.5 relative">
                     <label htmlFor="fc-city" className="text-xs font-mono text-zinc-300 block">
                       City ({CITIES.length}+ Markets)
@@ -12127,6 +12199,85 @@ export const TerminalDashboard: React.FC<TerminalDashboardProps> = ({
                   >
                     Upgrade Plan
                   </button>
+                </div>
+              )}
+
+              {/* Global Benchmark Controls (Owner Admin Only) */}
+              {isOwnerAdmin && (
+                <div className="glass-panel p-6 space-y-4 border border-[#D4AF37]/40">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-mono font-bold uppercase text-[#D4AF37]">
+                        {isAr ? 'تحديث معايير المدن (للمشرف فقط)' : 'Global Benchmark Controls (Admin Only)'}
+                      </h3>
+                      <p className="text-xs font-mono text-zinc-400 mt-1">
+                        {isAr
+                          ? `المدن المرجعية الأساسية الموثقة: ${BENCHMARKS.length} • المحمّلة حالياً: ${marketLive?.cities?.length ?? BENCHMARKS.length}`
+                          : `Verified Base Cities: ${BENCHMARKS.length} • Currently Loaded: ${marketLive?.cities?.length ?? BENCHMARKS.length}`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAdminRefreshBenchmarks}
+                      disabled={isRefreshingBenchmarks}
+                      data-testid="admin-refresh-benchmarks-btn"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#D4AF37] via-[#C59B27] to-[#996515] hover:brightness-110 text-black font-bold text-xs font-mono transition cursor-pointer disabled:opacity-60 min-h-[42px]"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${isRefreshingBenchmarks ? 'animate-spin' : ''}`} />
+                      <span>
+                        {isRefreshingBenchmarks
+                          ? isAr
+                            ? 'جارٍ التحديث...'
+                            : 'Refreshing Benchmarks...'
+                          : isAr
+                          ? 'تحديث المعايير الآن'
+                          : 'Refresh Benchmarks Now'}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+                    <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10">
+                      <span className="text-[10px] text-zinc-400 uppercase block">Verified Base Cities</span>
+                      <strong className="text-base text-white tabular-nums">{BENCHMARKS.length}</strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10">
+                      <span className="text-[10px] text-zinc-400 uppercase block">Current Data Date</span>
+                      <strong className="text-base text-emerald-400 tabular-nums">
+                        {benchmarkRefreshResult?.date ||
+                          marketLive?.cities?.[0]?.updated_date ||
+                          BENCHMARK_SOURCE_DATE}
+                      </strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10">
+                      <span className="text-[10px] text-zinc-400 uppercase block">Trigger Mode</span>
+                      <strong className="text-xs text-[#D4AF37]">Server-side (CRON_SECRET internal)</strong>
+                    </div>
+                  </div>
+
+                  {benchmarkRefreshProgress && (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs font-mono flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span>{benchmarkRefreshProgress}</span>
+                    </div>
+                  )}
+
+                  {benchmarkRefreshResult && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs font-mono ${
+                        benchmarkRefreshResult.ok
+                          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+                          : 'bg-rose-500/10 border-rose-500/40 text-rose-200'
+                      }`}
+                    >
+                      <div className="font-bold">
+                        {benchmarkRefreshResult.ok
+                          ? `Refreshed — New Data Date: ${benchmarkRefreshResult.date || BENCHMARK_SOURCE_DATE}`
+                          : 'Refresh Failed'}
+                      </div>
+                      <div className="mt-1 opacity-90">{benchmarkRefreshResult.message}</div>
+                    </div>
+                  )}
                 </div>
               )}
 

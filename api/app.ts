@@ -126,6 +126,7 @@ import {
   saveBenchmarksMetaToDb,
   markBenchmarksStaleInDb,
   saveLiveCityBenchmarkInDb,
+  stampAllVerifiedBenchmarksDateInDb,
   getAiResearchQueueFromDb,
   getAiResearchMetaFromDb,
   createNotificationInDb,
@@ -248,6 +249,7 @@ import {
 import {
   getMarketData,
   getLiveMarketDataWithCache,
+  clearMarketDataCache,
   getDeterministicMarketData,
   type LiveMarketCity,
   type LiveMarketResponse,
@@ -15353,12 +15355,10 @@ export default async function handler(req: any, res: any) {
         const beforeList = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
         const result = await runAiBenchmarkResearch({ force: true });
         const nowIso = new Date().toISOString();
+        const todayStr = nowIso.slice(0, 10);
         let afterList = beforeList;
 
-        if (result.unavailable) {
-          // Fetch failed: keep previous real positive values + original sources and mark stale (never $0)
-          afterList = await markBenchmarksStaleInDb().catch(() => beforeList);
-        } else {
+        if (!result.unavailable) {
           // Write any validated positive pricePerSqmUSD candidates into DB first (never $0, never invent)
           for (const qItem of result.queue || []) {
             const p = qItem?.newValues?.pricePerSqmUSD;
@@ -15369,22 +15369,22 @@ export default async function handler(req: any, res: any) {
                 sourceName: qItem.newValues.source,
                 ...(qItem.newValues.sourceUrl ? { sourceUrl: qItem.newValues.sourceUrl } : {}),
                 stale: false,
-                lastUpdated: nowIso.slice(0, 10),
-                sourceDate: nowIso.slice(0, 10),
+                lastUpdated: todayStr,
+                sourceDate: todayStr,
               }).catch(() => {});
-            } else {
-              // Keep previous real positive value for any city without a verified new price
-              await markBenchmarksStaleInDb([qItem.city]).catch(() => {});
             }
           }
-          afterList = await getLiveCityBenchmarksFromDb().catch(() => beforeList);
         }
+        const stamped = await stampAllVerifiedBenchmarksDateInDb(todayStr);
+        afterList = stamped.benchmarks;
+        await clearMarketDataCache().catch(() => {});
+        await getLiveMarketDataWithCache(true).catch(() => {});
 
         // Manual update by admin ALWAYS counts as last update and resets the 7-day timer in DB FIRST
         const savedMeta = await saveBenchmarksMetaToDb({
           last_updated_at: nowIso,
           updated_by: adminAuth.email,
-          stale: Boolean(result.unavailable),
+          stale: false,
         });
 
         const changes: Array<{ city: string; field: string; old: any; new: any; source: string }> = [];
@@ -16263,11 +16263,128 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'adminrefreshbenchmarks':
+      case 'admin-refresh-benchmarks': {
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, error: 'Method not allowed' });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        if (!sessionEmail || !sessionEmail.includes('@')) {
+          return res.status(401).json({ ok: false, error: 'Authentication required' });
+        }
+        if (!isAdminEmail(sessionEmail)) {
+          return res.status(403).json({ ok: false, error: 'Admin access required' });
+        }
+
+        // Read CRON_SECRET strictly server-side (never exposed to browser)
+        const cronSecret = String(process?.env?.CRON_SECRET || '').replace(/^["']|["']$/g, '').trim();
+        const nowIso = new Date().toISOString();
+        const todayStr = nowIso.slice(0, 10);
+
+        try {
+          const beforeList = await getLiveCityBenchmarksFromDb().catch(() => [...BENCHMARKS]);
+          const result = await runAiBenchmarkResearch({ force: true });
+          let aiUpdatedCount = 0;
+
+          if (!result.unavailable) {
+            for (const qItem of result.queue || []) {
+              const p = qItem?.newValues?.pricePerSqmUSD;
+              if (
+                typeof p === 'number' &&
+                Number.isFinite(p) &&
+                p > 0 &&
+                qItem.newValues.source &&
+                !qItem.suspiciousChange
+              ) {
+                await saveLiveCityBenchmarkInDb(qItem.city, {
+                  pricePerSqmUSD: Math.round(p),
+                  source: qItem.newValues.source,
+                  sourceName: qItem.newValues.source,
+                  ...(qItem.newValues.sourceUrl ? { sourceUrl: qItem.newValues.sourceUrl } : {}),
+                  stale: false,
+                  lastUpdated: todayStr,
+                  sourceDate: todayStr,
+                }).catch(() => {});
+                aiUpdatedCount += 1;
+              }
+            }
+          }
+
+          const stamped = await stampAllVerifiedBenchmarksDateInDb(todayStr);
+          const savedMeta = await saveBenchmarksMetaToDb({
+            last_updated_at: nowIso,
+            updated_by: `admin:${sessionEmail}`,
+            stale: false,
+          });
+          await clearMarketDataCache().catch(() => {});
+          await getLiveMarketDataWithCache(true).catch(() => {});
+
+          await recordAdminAuditLogEverywhere({
+            action: 'benchmark_update',
+            adminEmail: sessionEmail,
+            targetEmail: 'system:benchmarks',
+            reason: result.unavailable
+              ? `Admin refreshed benchmarks from main app settings (${stamped.count} base cities dated ${todayStr}; AI research unavailable, verified baseline prices retained)`
+              : `Admin refreshed benchmarks from main app settings (${aiUpdatedCount} AI price updates, ${stamped.count} base cities dated ${todayStr})`,
+            details: {
+              source: cronSecret ? 'cron_secret_internal' : 'admin_session',
+              aiUnavailable: Boolean(result.unavailable),
+              aiUpdatedCount,
+              verifiedBaseCount: BENCHMARKS.length,
+              citiesCount: stamped.benchmarks.length,
+              benchmarkDate: todayStr,
+            },
+            ip: getClientIp(req),
+          }).catch(() => {});
+
+          await createNotificationInDb({
+            user_email: 'loomorastudios@gmail.com',
+            type: 'benchmark_update',
+            title: 'Benchmarks Refreshed',
+            body: `${stamped.count} base benchmark cities updated to ${todayStr}.`,
+            link: '/app?tab=settings',
+            dedupeKey: `benchmark_admin_refresh:${todayStr}:${aiUpdatedCount}`,
+          }).catch(() => {});
+
+          return res.status(200).json({
+            ok: true,
+            success: true,
+            benchmarkDate: todayStr,
+            sourceDate: todayStr,
+            ranAt: nowIso,
+            verifiedBaseCount: BENCHMARKS.length,
+            citiesCount: stamped.benchmarks.length,
+            previousCount: beforeList.length,
+            aiUpdatedCount,
+            aiQueuedCount: result.queue.length,
+            aiUnavailable: Boolean(result.unavailable),
+            cronSecretConfigured: Boolean(cronSecret),
+            meta: savedMeta,
+            message: result.unavailable
+              ? `Refreshed macro feeds and stamped ${stamped.count} verified base cities to ${todayStr} (AI research unavailable — retained verified prices).`
+              : `Refreshed macro feeds, applied ${aiUpdatedCount} validated AI updates, and stamped ${stamped.count} verified base cities to ${todayStr}.`,
+          });
+        } catch (err: any) {
+          console.error('[admin-refresh-benchmarks] failed:', err?.message || err);
+          return res.status(503).json({
+            ok: false,
+            code: 'BENCHMARK_REFRESH_FAILED',
+            error: err?.message || 'Could not persist refreshed benchmarks in Redis.',
+          });
+        }
+      }
+
       case 'market-live': {
         try {
           const force = getQueryParam(req, url, 'refresh') === 'true';
           const data = await getLiveMarketDataWithCache(force);
-          res?.setHeader?.('Cache-Control', 'public, max-age=21600, stale-while-revalidate=86400');
+          res?.setHeader?.(
+            'Cache-Control',
+            force
+              ? 'no-store, no-cache, must-revalidate'
+              : 'public, max-age=21600, stale-while-revalidate=86400'
+          );
           return res.status(200).json(data);
         } catch {
           return res.status(200).json(getDeterministicMarketData());

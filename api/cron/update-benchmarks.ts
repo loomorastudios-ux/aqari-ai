@@ -9,10 +9,12 @@ import {
   saveBenchmarksMetaToDb,
   markBenchmarksStaleInDb,
   saveLiveCityBenchmarkInDb,
+  stampAllVerifiedBenchmarksDateInDb,
   appendBenchmarkChangeLogToDb,
   appendAdminAuditLogToDb,
   createNotificationInDb,
 } from '../../lib/serverStore.js';
+import { clearMarketDataCache, getLiveMarketDataWithCache } from '../../lib/marketData.js';
 
 function getEnv(key: string): string {
   try {
@@ -54,27 +56,33 @@ export default async function handler(req: any, res: any) {
     const result = await runAiBenchmarkResearch({ force });
     let afterList = beforeList;
     const nowIso = new Date().toISOString();
+    const todayStr = nowIso.slice(0, 10);
+    let aiUpdatedCount = 0;
 
-    if (result.unavailable) {
-      // Fetch failed: keep previous real positive values + sources, mark stale (never $0)
-      afterList = await markBenchmarksStaleInDb().catch(() => beforeList);
-    } else if (!result.skipped) {
-      // Persist any validated positive pricePerSqmUSD candidates from queue directly (never $0)
-      for (const qItem of result.queue || []) {
-        const p = qItem?.newValues?.pricePerSqmUSD;
-        if (typeof p === 'number' && Number.isFinite(p) && p > 0 && qItem.newValues.source && !qItem.suspiciousChange) {
-          await saveLiveCityBenchmarkInDb(qItem.city, {
-            pricePerSqmUSD: Math.round(p),
-            source: qItem.newValues.source,
-            sourceName: qItem.newValues.source,
-            ...(qItem.newValues.sourceUrl ? { sourceUrl: qItem.newValues.sourceUrl } : {}),
-            stale: false,
-            lastUpdated: nowIso.slice(0, 10),
-            sourceDate: nowIso.slice(0, 10),
-          }).catch(() => {});
+    if (!result.skipped) {
+      if (!result.unavailable) {
+        // Persist any validated positive pricePerSqmUSD candidates from queue directly (never $0)
+        for (const qItem of result.queue || []) {
+          const p = qItem?.newValues?.pricePerSqmUSD;
+          if (typeof p === 'number' && Number.isFinite(p) && p > 0 && qItem.newValues.source && !qItem.suspiciousChange) {
+            await saveLiveCityBenchmarkInDb(qItem.city, {
+              pricePerSqmUSD: Math.round(p),
+              source: qItem.newValues.source,
+              sourceName: qItem.newValues.source,
+              ...(qItem.newValues.sourceUrl ? { sourceUrl: qItem.newValues.sourceUrl } : {}),
+              stale: false,
+              lastUpdated: todayStr,
+              sourceDate: todayStr,
+            }).catch(() => {});
+            aiUpdatedCount += 1;
+          }
         }
       }
-      afterList = await getLiveCityBenchmarksFromDb().catch(() => beforeList);
+      // Stamp all 100 verified base cities with today's refresh date (preserving real positive prices/sources)
+      const stamped = await stampAllVerifiedBenchmarksDateInDb(todayStr);
+      afterList = stamped.benchmarks;
+      await clearMarketDataCache().catch(() => {});
+      await getLiveMarketDataWithCache(true).catch(() => {});
     } else {
       afterList = await getLiveCityBenchmarksFromDb().catch(() => beforeList);
     }
@@ -82,9 +90,9 @@ export default async function handler(req: any, res: any) {
     const savedMeta =
       !result.skipped
         ? await saveBenchmarksMetaToDb({
-            last_updated_at: result.unavailable ? prevMeta.last_updated_at : nowIso,
-            updated_by: result.unavailable ? prevMeta.updated_by : 'cron:update-benchmarks',
-            stale: Boolean(result.unavailable),
+            last_updated_at: nowIso,
+            updated_by: 'cron:update-benchmarks',
+            stale: false,
           })
         : prevMeta;
 

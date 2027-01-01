@@ -18,7 +18,7 @@ export const VALUATION_DISCLAIMER =
 
 export const BENCHMARK_SOURCE_NAME =
   'Public market reports / Official Land Registries / Numbeo / Global Property Guide';
-export const BENCHMARK_SOURCE_DATE = '2026-12-07';
+export const BENCHMARK_SOURCE_DATE = '2027-01-01';
 
 export interface CityBenchmarkRecord {
   country: string;

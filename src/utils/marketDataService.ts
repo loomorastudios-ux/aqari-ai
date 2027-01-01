@@ -72,11 +72,17 @@ export async function fetchLiveExchangeRates(): Promise<Record<CurrencyCode, num
  * Single source of truth for live market metrics across benchmark cities
  * GET /api/app?action=market-live (backed by World Bank, FRED, ExchangeRate API + city benchmarks)
  */
-export async function fetchLiveMarketData(): Promise<LiveMarketResponse> {
+export async function fetchLiveMarketData(forceRefresh = false): Promise<LiveMarketResponse> {
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch('/api/app?action=market-live', { signal: controller.signal });
+    const timeout = setTimeout(() => controller.abort(), forceRefresh ? 12000 : 6000);
+    const endpoint = forceRefresh
+      ? `/api/app?action=market-live&refresh=true&t=${Date.now()}`
+      : '/api/app?action=market-live';
+    const res = await fetch(endpoint, {
+      signal: controller.signal,
+      ...(forceRefresh ? { cache: 'no-store' as RequestCache } : {}),
+    });
     clearTimeout(timeout);
 
     if (res.ok) {
