@@ -1266,6 +1266,139 @@ export async function getAgeConfirmationFromDb(params: {
   });
 }
 
+export interface HomepageSimRunRecord {
+  email: string;
+  userId: string;
+  used: true;
+  usedAt: string;
+  snapshot: Record<string, any> | null;
+}
+
+const homepageSimEmailKey = (email: string) => `aqari:homepage_sim:email:${normalizeEmail(email)}`;
+const homepageSimUidKey = (uid: string) => `aqari:homepage_sim:uid:${String(uid || '').trim()}`;
+
+export async function getHomepageSimRunFromDb(params: {
+  email?: string;
+  userId?: string;
+}): Promise<HomepageSimRunRecord | null> {
+  const email = normalizeEmail(params.email || '');
+  const uid = String(params.userId || (email ? getUserIdForEmail(email) : '')).trim();
+  if (!email && !uid) return null;
+  return withRedis(async (redis) => {
+    const [byUid, byEmail] = await Promise.all([
+      uid ? redis.get<string>(homepageSimUidKey(uid)) : Promise.resolve(null),
+      email ? redis.get<string>(homepageSimEmailKey(email)) : Promise.resolve(null),
+    ]);
+    const parsed = safeParseJson<Partial<HomepageSimRunRecord>>(byUid || byEmail);
+    if (!parsed || !parsed.usedAt) return null;
+    return {
+      email: normalizeEmail(parsed.email || email),
+      userId: String(parsed.userId || uid),
+      used: true,
+      usedAt: String(parsed.usedAt),
+      snapshot: parsed.snapshot && typeof parsed.snapshot === 'object' ? parsed.snapshot : null,
+    };
+  });
+}
+
+export async function claimAndSaveHomepageSimRunInDb(params: {
+  email: string;
+  userId?: string;
+  usedAt: string;
+  snapshot: Record<string, any>;
+}): Promise<{
+  claimed: boolean;
+  record: HomepageSimRunRecord;
+}> {
+  const email = normalizeEmail(params.email);
+  const uid = String(params.userId || getUserIdForEmail(email)).trim();
+  if (!email || !uid) {
+    throw new Error('Cannot claim homepage simulator run without email and userId');
+  }
+  const payload: HomepageSimRunRecord = {
+    email,
+    userId: uid,
+    used: true,
+    usedAt: String(params.usedAt),
+    snapshot: params.snapshot,
+  };
+  const raw = JSON.stringify(payload);
+
+  return withRedis(async (redis) => {
+    const [existingUidRaw, existingEmailRaw] = await Promise.all([
+      redis.get<string>(homepageSimUidKey(uid)),
+      redis.get<string>(homepageSimEmailKey(email)),
+    ]);
+    const existingParsed = safeParseJson<Partial<HomepageSimRunRecord>>(
+      existingUidRaw || existingEmailRaw
+    );
+    if (existingParsed && existingParsed.usedAt) {
+      return {
+        claimed: false,
+        record: {
+          email: normalizeEmail(existingParsed.email || email),
+          userId: String(existingParsed.userId || uid),
+          used: true,
+          usedAt: String(existingParsed.usedAt),
+          snapshot:
+            existingParsed.snapshot && typeof existingParsed.snapshot === 'object'
+              ? existingParsed.snapshot
+              : null,
+        },
+      };
+    }
+
+    const uidClaimed = await redis.set(homepageSimUidKey(uid), raw, { nx: true });
+    if (!uidClaimed) {
+      const winnerRaw = await redis.get<string>(homepageSimUidKey(uid));
+      const winner = safeParseJson<Partial<HomepageSimRunRecord>>(winnerRaw);
+      return {
+        claimed: false,
+        record: {
+          email: normalizeEmail(winner?.email || email),
+          userId: String(winner?.userId || uid),
+          used: true,
+          usedAt: String(winner?.usedAt || payload.usedAt),
+          snapshot:
+            winner?.snapshot && typeof winner.snapshot === 'object' ? winner.snapshot : null,
+        },
+      };
+    }
+
+    const emailClaimed = await redis.set(homepageSimEmailKey(email), raw, { nx: true });
+    if (!emailClaimed) {
+      const winnerRaw = await redis.get<string>(homepageSimEmailKey(email));
+      const winner = safeParseJson<Partial<HomepageSimRunRecord>>(winnerRaw);
+      // Mirror the already-claimed record onto the uid key so both stay consistent
+      if (winner && winner.usedAt) {
+        await redis.set(homepageSimUidKey(uid), JSON.stringify(winner)).catch(() => {});
+      }
+      return {
+        claimed: false,
+        record: {
+          email: normalizeEmail(winner?.email || email),
+          userId: String(winner?.userId || uid),
+          used: true,
+          usedAt: String(winner?.usedAt || payload.usedAt),
+          snapshot:
+            winner?.snapshot && typeof winner.snapshot === 'object' ? winner.snapshot : null,
+        },
+      };
+    }
+
+    // Read-back verification so storage failures are never silent
+    const [verifyUid, verifyEmail] = await Promise.all([
+      redis.get<string>(homepageSimUidKey(uid)),
+      redis.get<string>(homepageSimEmailKey(email)),
+    ]);
+    if (!verifyUid || !verifyEmail) {
+      throw new Error('Homepage simulator flag read-back verification failed');
+    }
+
+    return { claimed: true, record: payload };
+  });
+}
+
 export async function getUserFromDb(rawEmail: string): Promise<ServerUserRecord | null> {
   const email = normalizeEmail(rawEmail);
   if (!email) return null;

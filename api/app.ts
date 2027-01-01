@@ -164,6 +164,8 @@ import {
   isClientIdFormat,
   resolveEmailByIdentifierFromDb,
   saveAgeConfirmationToDb,
+  getHomepageSimRunFromDb,
+  claimAndSaveHomepageSimRunInDb,
 } from '../lib/serverStore.js';
 import {
   NO_BENCHMARK_MESSAGE,
@@ -9501,6 +9503,23 @@ export default async function handler(req: any, res: any) {
           ageConfirmedAt: dbUser.ageConfirmedAt || null,
           underage_blocked: Boolean(dbUser.underage_blocked),
           marketing_unsubscribed: Boolean(dbUser.marketing_unsubscribed),
+          ...(await (async () => {
+            try {
+              const simRec = await getHomepageSimRunFromDb({
+                email: dbUser.email,
+                userId: resolvedUserId,
+              });
+              return {
+                homepage_sim_used: Boolean(simRec),
+                homepage_sim_used_at: simRec?.usedAt || null,
+              };
+            } catch {
+              return {
+                homepage_sim_used: null,
+                homepage_sim_used_at: null,
+              };
+            }
+          })()),
           isAdmin: Boolean(
             (await getSessionFromRequest(req))?.isAdminSession === true ||
               (sessionEmail && isAdminEmail(dbUser.email))
@@ -20830,6 +20849,321 @@ Return JSON with:
         }).catch(() => {});
 
         return res.status(200).json({ ok: true, success: true });
+      }
+
+      case 'homepagesimstatus':
+      case 'homepage-sim-status': {
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        const sessionEmail = await getSessionEmailFromReq(req);
+        if (!sessionEmail || !sessionEmail.includes('@')) {
+          return res.status(200).json({
+            ok: true,
+            authenticated: false,
+            used: false,
+            usedAt: null,
+            snapshot: null,
+          });
+        }
+        const existingUser = await getUserFromDb(sessionEmail).catch(() => null);
+        const resolvedUid = existingUser?.userId || getUserIdForEmail(sessionEmail);
+        try {
+          const rec = await getHomepageSimRunFromDb({
+            email: sessionEmail,
+            userId: resolvedUid,
+          });
+          return res.status(200).json({
+            ok: true,
+            authenticated: true,
+            used: Boolean(rec),
+            usedAt: rec?.usedAt || null,
+            snapshot: rec?.snapshot || null,
+          });
+        } catch (err: any) {
+          console.error('[homepage-sim-status] Redis read failed:', err?.message || err);
+          return res.status(503).json({
+            ok: false,
+            authenticated: true,
+            code: 'SIM_STATUS_UNAVAILABLE',
+            error: 'Could not verify homepage simulator usage in Redis.',
+            detail: String(err?.message || err || 'Storage unavailable'),
+          });
+        }
+      }
+
+      case 'homepagesimrun':
+      case 'homepage-sim-run': {
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        if (req.method !== 'POST') {
+          return res.status(405).json({ ok: false, error: 'Method not allowed' });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        if (!sessionEmail || !sessionEmail.includes('@')) {
+          return res.status(401).json({
+            ok: false,
+            code: 'AUTH_REQUIRED',
+            error: 'Please sign in to run your 1 free homepage simulation.',
+          });
+        }
+        const existingUser = await getUserFromDb(sessionEmail).catch(() => null);
+        if (existingUser?.underage_blocked) {
+          await destroySession(req, res);
+          clearEntitlementCookie(res);
+          return res.status(403).json({
+            ok: false,
+            code: 'UNDER_18_BLOCKED',
+            underage_blocked: true,
+            error: 'DARZONIQ AI is strictly for users 18 years or older. Your account has been closed.',
+          });
+        }
+        const resolvedUid = existingUser?.userId || getUserIdForEmail(sessionEmail);
+
+        // Enforce 1 free run per account (uid + email) BEFORE doing any calculation
+        let existingRun = null;
+        try {
+          existingRun = await getHomepageSimRunFromDb({
+            email: sessionEmail,
+            userId: resolvedUid,
+          });
+        } catch (err: any) {
+          console.error('[homepage-sim-run] Redis pre-check failed:', err?.message || err);
+          return res.status(503).json({
+            ok: false,
+            code: 'SIM_STORAGE_UNAVAILABLE',
+            error: 'Simulator gate could not verify Redis storage.',
+            detail: String(err?.message || err || 'Storage unavailable'),
+          });
+        }
+        if (existingRun) {
+          return res.status(403).json({
+            ok: false,
+            code: 'HOMEPAGE_SIM_LOCKED',
+            used: true,
+            usedAt: existingRun.usedAt,
+            snapshot: existingRun.snapshot || null,
+            error: 'Your 1 free homepage simulation has already been used. Continue in Analysis.',
+          });
+        }
+
+        const num = (v: unknown, fallback: number, min: number, max: number): number => {
+          const parsed = Number(v);
+          if (!Number.isFinite(parsed)) return fallback;
+          return Math.max(min, Math.min(max, parsed));
+        };
+
+        const purchasePriceUSD = num(parsedBody?.purchasePriceUSD, 0, 0, 1_000_000_000);
+        const annualRentUSD = num(parsedBody?.annualRentUSD, 0, 0, 100_000_000);
+        if (purchasePriceUSD <= 0 || annualRentUSD <= 0) {
+          return res.status(400).json({
+            ok: false,
+            code: 'INVALID_INPUTS',
+            error: 'Purchase price and annual rent must both be greater than 0.',
+          });
+        }
+
+        const requestedCity = String(parsedBody?.city || 'Muscat').trim();
+        const bench = findCityBenchmark(requestedCity) || BENCHMARKS[0];
+        const benchDefs = getCityBenchmarkIrrDefaults(bench, null);
+
+        const holdingYearsRaw = Number(parsedBody?.holdingPeriodYears ?? 5);
+        const holdingPeriodYears = [1, 3, 5, 10].includes(holdingYearsRaw) ? holdingYearsRaw : 5;
+        const serviceChargeAnnualUSD = num(parsedBody?.serviceChargeAnnualUSD, 0, 0, 10_000_000);
+        const maintenanceAnnualUSD = num(parsedBody?.maintenanceAnnualUSD, 0, 0, 10_000_000);
+        const vacancyPct = num(parsedBody?.vacancyPct, 5, 0, 95);
+        const annualPropertyTaxUSD = num(parsedBody?.annualPropertyTaxUSD, 0, 0, 10_000_000);
+        const transferTaxPct = num(parsedBody?.transferTaxPct, benchDefs.transferTaxPct, 0, 100);
+        const capitalGainsTaxPct = num(parsedBody?.capitalGainsTaxPct, benchDefs.capitalGainsTaxPct, 0, 60);
+        const closingCostsPct = num(parsedBody?.closingCostsPct, 2, 0, 25);
+        const sellingCostsPct = num(parsedBody?.sellingCostsPct, 3, 0, 25);
+        const annualRentGrowthPct = num(parsedBody?.annualRentGrowthPct, benchDefs.rentGrowthPct, -20, 30);
+        const annualAppreciationPct = num(parsedBody?.annualAppreciationPct, benchDefs.annualAppreciationPct, -50, 30);
+        const rawExitOverride = parsedBody?.exitPriceOverrideUSD;
+        const exitPriceOverrideUSD =
+          rawExitOverride !== null && rawExitOverride !== undefined && rawExitOverride !== ''
+            ? num(rawExitOverride, 0, 0, 5_000_000_000)
+            : null;
+        const downPaymentPct = num(parsedBody?.downPaymentPct, 30, 0, 100);
+        const interestRatePct = num(parsedBody?.interestRatePct, 5.5, 0, 30);
+        const operatingExpensePct = num(parsedBody?.operatingExpensePct, 15, 0, 99);
+        const loanTermYears = 25;
+        const baseRentMonthlyUSD = annualRentUSD / 12;
+
+        const realIrrResult = calculateRealPropertyIrr({
+          purchasePriceUSD,
+          annualRentUSD,
+          serviceChargeAnnualUSD,
+          maintenanceAnnualUSD,
+          vacancyPct,
+          annualPropertyTaxUSD,
+          transferTaxPct,
+          capitalGainsTaxPct,
+          closingCostsPct,
+          sellingCostsPct,
+          holdingPeriodYears,
+          annualRentGrowthPct,
+          annualAppreciationPct,
+          exitPriceOverrideUSD,
+          discountRatePct: 8,
+        });
+
+        const resUw = calculateUnderwriting({
+          priceUSD: purchasePriceUSD,
+          rentUSD: baseRentMonthlyUSD,
+          downPaymentPct,
+          interestRatePct,
+          operatingExpensePct,
+          loanTermYears,
+          amortizationYears: loanTermYears,
+          vacancyRatePct: vacancyPct,
+          hoaUSD: serviceChargeAnnualUSD,
+          maintenanceReserveUSD: maintenanceAnnualUSD,
+          propertyTaxUSD: annualPropertyTaxUSD,
+          closingCostsPct: transferTaxPct + closingCostsPct,
+          rentGrowthPct: annualRentGrowthPct,
+          appreciationPct: annualAppreciationPct,
+          sellingCostsPct,
+        });
+        const rateShockRes = calculateUnderwriting({
+          priceUSD: purchasePriceUSD,
+          rentUSD: baseRentMonthlyUSD,
+          downPaymentPct,
+          interestRatePct: interestRatePct + 2.0,
+          operatingExpensePct,
+          loanTermYears,
+          amortizationYears: loanTermYears,
+          vacancyRatePct: vacancyPct,
+        });
+        const vacShockRes = calculateUnderwriting({
+          priceUSD: purchasePriceUSD,
+          rentUSD: baseRentMonthlyUSD,
+          downPaymentPct,
+          interestRatePct,
+          operatingExpensePct,
+          loanTermYears,
+          amortizationYears: loanTermYears,
+          vacancyRatePct: 15,
+        });
+        const sensitivityScenarios = [-10, 0, 10].map((deltaPct) => {
+          const adjustedRentUSD = baseRentMonthlyUSD * (1 + deltaPct / 100);
+          const scRes = calculateUnderwriting({
+            priceUSD: purchasePriceUSD,
+            rentUSD: adjustedRentUSD,
+            downPaymentPct,
+            interestRatePct,
+            operatingExpensePct,
+            loanTermYears,
+            amortizationYears: loanTermYears,
+            vacancyRatePct: vacancyPct,
+          });
+          return {
+            deltaPct,
+            rentUSD: adjustedRentUSD,
+            capRate: scRes.capRate !== null ? scRes.capRate.toFixed(2) : null,
+            cashflowUSD: scRes.annualCashflowUSD,
+            coc: scRes.cashOnCash !== null ? scRes.cashOnCash.toFixed(2) : null,
+          };
+        });
+        const sensitivityBuffer = computeSensitivityBuffer({
+          priceUSD: purchasePriceUSD,
+          rentUSD: baseRentMonthlyUSD,
+          downPaymentPct,
+          interestRatePct,
+          operatingExpensePct,
+          vacancyRatePct: vacancyPct,
+          loanTermYears,
+        });
+
+        const formulaExitPriceUSD = Math.round(
+          purchasePriceUSD * Math.pow(1 + annualAppreciationPct / 100, holdingPeriodYears)
+        );
+        const activeExitPriceUSD =
+          exitPriceOverrideUSD !== null ? exitPriceOverrideUSD : formulaExitPriceUSD;
+
+        const usedAt = new Date().toISOString();
+        const snapshot = {
+          computedAt: usedAt,
+          inputs: {
+            city: bench.city,
+            purchasePriceUSD,
+            annualRentUSD,
+            holdingPeriodYears,
+            serviceChargeAnnualUSD,
+            maintenanceAnnualUSD,
+            vacancyPct,
+            annualPropertyTaxUSD,
+            transferTaxPct,
+            capitalGainsTaxPct,
+            closingCostsPct,
+            sellingCostsPct,
+            annualRentGrowthPct,
+            annualAppreciationPct,
+            exitPriceOverrideUSD,
+            activeExitPriceUSD,
+            downPaymentPct,
+            interestRatePct,
+            operatingExpensePct,
+            sourceName: bench.sourceName,
+            sourceUrl: bench.sourceUrl,
+            lastUpdated: benchDefs.lastUpdated,
+          },
+          realIrrResult,
+          sim: {
+            annGross: resUw.annualGrossRentUSD,
+            annOpex: resUw.annualOPEXUSD,
+            noi: resUw.netOperatingIncomeUSD,
+            noiReason: resUw.noiReason,
+            cap: resUw.capRate !== null ? resUw.capRate.toFixed(2) : null,
+            capReason: resUw.capRateReason,
+            annDebt: resUw.annualDebtServiceUSD,
+            annCf: resUw.annualCashflowUSD,
+            cfReason: resUw.monthlyCashflowReason,
+            coc: resUw.cashOnCash !== null ? resUw.cashOnCash.toFixed(2) : null,
+            cocReason: resUw.cashOnCashReason,
+            dscrVal: resUw.dscr,
+            dscrReason: resUw.dscrReason,
+            warnings: resUw.warnings,
+            rateShockCoC:
+              rateShockRes.cashOnCash !== null ? rateShockRes.cashOnCash.toFixed(2) : null,
+            rateShockReason: rateShockRes.cashOnCashReason,
+            vacSurgeCap:
+              vacShockRes.capRate !== null ? vacShockRes.capRate.toFixed(2) : null,
+            vacSurgeReason: vacShockRes.capRateReason,
+            sensitivityScenarios,
+          },
+          sensitivityBuffer,
+        };
+
+        try {
+          const { claimed, record } = await claimAndSaveHomepageSimRunInDb({
+            email: sessionEmail,
+            userId: resolvedUid,
+            usedAt,
+            snapshot,
+          });
+          if (!claimed) {
+            return res.status(403).json({
+              ok: false,
+              code: 'HOMEPAGE_SIM_LOCKED',
+              used: true,
+              usedAt: record.usedAt,
+              snapshot: record.snapshot || null,
+              error: 'Your 1 free homepage simulation has already been used. Continue in Analysis.',
+            });
+          }
+          return res.status(200).json({
+            ok: true,
+            used: true,
+            usedAt: record.usedAt,
+            snapshot: record.snapshot,
+          });
+        } catch (err: any) {
+          console.error('[homepage-sim-run] Redis save failed:', err?.message || err);
+          return res.status(500).json({
+            ok: false,
+            code: 'SIM_SAVE_FAILED',
+            error: 'Failed to lock homepage simulator run in Redis.',
+            detail: String(err?.message || err || 'Storage unavailable'),
+          });
+        }
       }
 
       case 'acceptterms':

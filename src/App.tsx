@@ -3705,7 +3705,8 @@ function AppContent() {
           <YieldSimulator
             currentCurrency={currency}
             user={user}
-            onAnalyzeSimulation={() => {}}
+            onAnalyzeSimulation={handleGoToTerminal}
+            onRequireAuth={() => setIsAuthOpen(true)}
             onOpenPricing={() => {
               const el = document.getElementById('pricing');
               el?.scrollIntoView({ behavior: 'smooth' });
