@@ -124,6 +124,7 @@ export interface ServerUserRecord {
   email: string;
   name: string;
   plan: PlanKey;
+  previous_plan?: PlanKey | null;
   billing_period?: BillingPeriod;
   license_start: number | null;
   license_end: number | null;
@@ -2118,6 +2119,12 @@ export async function updatePlan(params: {
       userId: uid,
       email: existing.email,
       plan: nextPlan,
+      previous_plan:
+        params.patch?.previous_plan !== undefined
+          ? params.patch.previous_plan
+          : nextPlan === 'institutional' && prevPlan !== 'institutional'
+          ? prevPlan
+          : existing.previous_plan ?? null,
       billing_period: resolvedPeriod,
       expired_from_plan: params.patch?.expired_from_plan ?? null,
       license_start: params.licenseStart !== undefined ? params.licenseStart : now,
@@ -3284,53 +3291,136 @@ export async function getEnterpriseInquiriesFromDb(): Promise<any[]> {
   });
 }
 
+export async function saveEnterpriseInquiriesToDb(list: any[]): Promise<any[]> {
+  const trimmed = (Array.isArray(list) ? list : []).slice(0, 500);
+  await withRedis(async (redis) => {
+    await redis.set(ENTERPRISE_INQUIRIES_KEY, JSON.stringify(trimmed));
+  });
+  return trimmed;
+}
+
 export async function updateEnterpriseInquiryStatusInDb(params: {
   requestId?: string;
   email?: string;
-  status: 'Active' | 'active' | 'approved' | 'rejected' | 'pending' | 'resolved';
+  status:
+    | 'PENDING'
+    | 'Pending'
+    | 'pending'
+    | 'LINK_SENT'
+    | 'PAID'
+    | 'ACTIVE'
+    | 'Active'
+    | 'active'
+    | 'approved'
+    | 'rejected'
+    | 'resolved';
   actor?: string;
   note?: string;
   plan?: string;
   pieces?: number;
   days?: number;
   durationDays?: number;
-  expiry?: string;
-  expiryDate?: string;
-  orderId?: string;
-  customPackageId?: string;
+  expiry?: string | null;
+  expiryDate?: string | null;
+  orderId?: string | null;
+  paddleTxnId?: string | null;
+  customPackageId?: string | null;
+  paymentLink?: string | null;
+  linkSentAt?: string | null;
+  linkPrice?: number | null;
+  linkPieces?: number | null;
+  linkDays?: number | null;
+  paidAt?: string | null;
+  paymentVerifiedViaWebhook?: boolean;
 }): Promise<{ updated: any | null; list: any[] }> {
   return withRedis(async (redis) => {
     const raw = await redis.get<string>(ENTERPRISE_INQUIRIES_KEY);
     const parsed = safeParseJson<any[]>(raw);
     const list = Array.isArray(parsed) ? parsed : [];
     const reqId = String(params.requestId || '').trim();
+    const pkgId = String(params.customPackageId || '').trim();
+    const txnId = String(params.paddleTxnId || params.orderId || '').trim();
     const targetEmail = normalizeEmail(params.email || '');
     const nowIso = new Date().toISOString();
+    const statusUpper = String(params.status || '').toUpperCase();
     const isActivating =
-      params.status === 'Active' || params.status === 'active' || params.status === 'approved';
+      statusUpper === 'ACTIVE' || statusUpper === 'PAID' || statusUpper === 'APPROVED';
+    const isLinkSent = statusUpper === 'LINK_SENT';
+    const isPending = statusUpper === 'PENDING';
     const effDays = params.durationDays ?? params.days ?? 30;
     const effExpiry = params.expiry || params.expiryDate || null;
     let updated: any | null = null;
     const nextList = list.map((item) => {
       if (!item) return item;
       const itemId = String(item.id || item.requestId || '').trim();
+      const itemPkgId = String(item.customPackageId || '').trim();
+      const itemTxnId = String(item.paddleTxnId || item.orderId || '').trim();
       const itemEmail = normalizeEmail(item.corporateEmail || item.email || '');
-      const itemStatus = String(item.status || 'Pending').toLowerCase();
+      const itemStatus = String(item.status || 'PENDING').toLowerCase();
+
       const matchesById = Boolean(reqId && itemId && itemId === reqId);
+      const matchesByPkg = Boolean(pkgId && itemPkgId && itemPkgId === pkgId);
+      const matchesByTxn = Boolean(txnId && itemTxnId && itemTxnId === txnId);
+      // Never loosely match by email when activating — activation must tie to an exact request/package/txn.
       const matchesByEmail = Boolean(
-        !reqId && targetEmail && itemEmail && itemEmail === targetEmail && itemStatus !== 'rejected'
+        !isActivating &&
+          !reqId &&
+          !pkgId &&
+          !txnId &&
+          targetEmail &&
+          itemEmail &&
+          itemEmail === targetEmail &&
+          itemStatus !== 'rejected'
       );
-      if ((matchesById || matchesByEmail) && !updated) {
+
+      if ((matchesById || matchesByPkg || matchesByTxn || matchesByEmail) && !updated) {
+        if (isPending) {
+          const cleared: any = {
+            ...item,
+            status: 'PENDING',
+            updatedAt: nowIso,
+            paymentVerifiedViaWebhook: false,
+            activatedAt: null,
+            approvedAt: null,
+            approvedBy: null,
+            approvedPlan: null,
+            approvedPieces: null,
+            approvedDays: null,
+            expiry: null,
+            expiryDate: null,
+            orderId: null,
+            paidAt: null,
+          };
+          if (params.note) cleared.adminNote = params.note;
+          updated = cleared;
+          return updated;
+        }
+
         updated = {
           ...item,
           status: params.status,
           updatedAt: nowIso,
+          ...(isLinkSent
+            ? {
+                linkSentAt: params.linkSentAt || nowIso,
+                linkSentBy: params.actor || 'admin',
+                ...(params.paymentLink ? { paymentLink: params.paymentLink } : {}),
+                ...(params.paddleTxnId ? { paddleTxnId: params.paddleTxnId } : {}),
+                ...(params.customPackageId ? { customPackageId: params.customPackageId } : {}),
+                ...(typeof params.linkPrice === 'number' ? { linkPrice: params.linkPrice } : {}),
+                ...(typeof params.linkPieces === 'number' ? { linkPieces: params.linkPieces } : {}),
+                ...(typeof params.linkDays === 'number' ? { linkDays: params.linkDays } : {}),
+                paymentVerifiedViaWebhook: false,
+              }
+            : {}),
           ...(isActivating
             ? {
                 activatedAt: nowIso,
                 approvedAt: nowIso,
-                approvedBy: params.actor || 'admin',
+                paidAt: params.paidAt || nowIso,
+                approvedBy: params.actor || 'paddle-webhook',
                 approvedPlan: params.plan || 'Enterprise Custom',
+                paymentVerifiedViaWebhook: Boolean(params.paymentVerifiedViaWebhook),
                 ...(typeof params.pieces === 'number'
                   ? { pieces: params.pieces, approvedPieces: params.pieces }
                   : {}),
@@ -3339,6 +3429,7 @@ export async function updateEnterpriseInquiryStatusInDb(params: {
                 approvedDays: effDays,
                 ...(effExpiry ? { expiry: effExpiry, expiryDate: effExpiry } : {}),
                 ...(params.orderId ? { orderId: params.orderId } : {}),
+                ...(params.paddleTxnId ? { paddleTxnId: params.paddleTxnId } : {}),
                 ...(params.customPackageId ? { customPackageId: params.customPackageId } : {}),
               }
             : {}),
@@ -3347,6 +3438,7 @@ export async function updateEnterpriseInquiryStatusInDb(params: {
                 rejectedAt: nowIso,
                 rejectedBy: params.actor || 'admin',
                 rejectReason: params.note || 'Rejected by Admin',
+                paymentVerifiedViaWebhook: false,
               }
             : {}),
           ...(params.note ? { adminNote: params.note } : {}),
@@ -3360,6 +3452,285 @@ export async function updateEnterpriseInquiryStatusInDb(params: {
     }
     return { updated, list: nextList };
   });
+}
+
+export function isTestEnterpriseRequestRecord(item: any): boolean {
+  if (!item || typeof item !== 'object') return false;
+  if (item.isTest === true || item.test_mode === true || item.test === true) return true;
+  const email = normalizeEmail(item.corporateEmail || item.email || '');
+  const company = String(item.companyName || item.org || item.organization || '').trim().toLowerCase();
+  const id = String(item.id || item.requestId || '').trim().toLowerCase();
+  const note = String(item.adminNote || item.note || '').trim().toLowerCase();
+
+  if (id.includes('test_') || id.includes('_test') || id.startsWith('test')) return true;
+  if (email.includes('@test.') || email.endsWith('.test') || email.endsWith('@example.com') || email.endsWith('@example.org')) return true;
+  const local = email.split('@')[0] || '';
+  if (
+    local === 'test' ||
+    local === 'demo' ||
+    local === 'qa' ||
+    local.startsWith('test+') ||
+    local.includes('+test') ||
+    local.startsWith('test_') ||
+    local.endsWith('_test')
+  ) {
+    return true;
+  }
+  if (/^test(\b|\s|-|_)/.test(company) || company === 'test request' || company === 'test corp') return true;
+  if (note.includes('[test]') || note.includes('test request')) return true;
+  return false;
+}
+
+export interface EnterpriseAuditResult {
+  totalChecked: number;
+  downgradedCount: number;
+  deletedTestCount: number;
+  revokedUsersCount: number;
+  fixed: number;
+  keptInquiries: any[];
+  usersToRevoke: {
+    email: string;
+    restoredPlan: PlanKey;
+    reason: string;
+  }[];
+  details: string[];
+}
+
+export function runEnterpriseAuditLogic(params: {
+  inquiries: any[];
+  users: ServerUserRecord[];
+  payments: UsedOrderRecord[];
+  orders: UnifiedOrderRecord[];
+  webhookLogs: WebhookLogEntry[];
+  deleteTestRequests?: boolean;
+}): EnterpriseAuditResult {
+  const deleteTests = params.deleteTestRequests !== false;
+  const verifiedTxnIds = new Set<string>();
+  const verifiedEnterpriseEmails = new Map<string, Set<string>>();
+
+  const addVerifiedTxn = (rawId: string | null | undefined, rawEmail?: string | null) => {
+    const id = normalizeOrderId(String(rawId || '')).toLowerCase();
+    if (!id) return;
+    verifiedTxnIds.add(id);
+    const em = normalizeEmail(rawEmail || '');
+    if (em) {
+      if (!verifiedEnterpriseEmails.has(em)) verifiedEnterpriseEmails.set(em, new Set());
+      verifiedEnterpriseEmails.get(em)!.add(id);
+    }
+  };
+
+  for (const wl of params.webhookLogs || []) {
+    const ev = String(wl?.event_name || wl?.event || '').toLowerCase();
+    const isCompletedEvent = ev === 'transaction.completed' || ev === 'transaction.paid';
+    const isVerified = wl?.signature_valid !== false && !wl?.error && !wl?.raw_error;
+    if (isCompletedEvent && isVerified) {
+      addVerifiedTxn(wl.order_id, wl.email);
+    }
+  }
+
+  for (const p of params.payments || []) {
+    const status = String(p?.status || '').toLowerCase();
+    const plan = normalizePlanKey(String(p?.plan || 'free'));
+    if (status === 'completed' && plan === 'institutional') {
+      addVerifiedTxn(p.order_id || p.transactionId, p.login_email || p.payment_email);
+    }
+  }
+
+  for (const o of params.orders || []) {
+    const status = String(o?.status || '').toLowerCase();
+    const activatedBy = String(o?.activated_by || '').toLowerCase();
+    const src = String(o?.source || '').toLowerCase();
+    if (
+      status === 'completed' &&
+      (activatedBy === 'paddle-webhook' || src === 'paddle webhook' || (src === 'custom' && activatedBy === 'paddle-webhook'))
+    ) {
+      addVerifiedTxn(o.txn_id, o.email);
+    }
+  }
+
+  const hasVerifiedPaymentForInquiry = (item: any): boolean => {
+    const txnCandidates = [item?.paddleTxnId, item?.orderId]
+      .map((x) => normalizeOrderId(String(x || '')).toLowerCase())
+      .filter(Boolean);
+    if (txnCandidates.some((t) => verifiedTxnIds.has(t))) {
+      return true;
+    }
+    return false;
+  };
+
+  const nowIso = new Date().toISOString();
+  const keptInquiries: any[] = [];
+  const details: string[] = [];
+  let deletedTestCount = 0;
+  let downgradedCount = 0;
+  const affectedEmails = new Set<string>();
+
+  for (const item of params.inquiries || []) {
+    if (!item) continue;
+    const itemId = String(item.id || item.requestId || 'unknown');
+    const itemEmail = normalizeEmail(item.corporateEmail || item.email || '');
+    const statusUpper = String(item.status || 'PENDING').toUpperCase();
+    const isActiveOrPaid =
+      statusUpper === 'ACTIVE' || statusUpper === 'PAID' || statusUpper === 'APPROVED';
+
+    if (deleteTests && isTestEnterpriseRequestRecord(item)) {
+      deletedTestCount += 1;
+      if (itemEmail) affectedEmails.add(itemEmail);
+      details.push(`Deleted test request ${itemId} (${itemEmail || 'no-email'})`);
+      continue;
+    }
+
+    if (isActiveOrPaid && !hasVerifiedPaymentForInquiry(item)) {
+      downgradedCount += 1;
+      if (itemEmail) affectedEmails.add(itemEmail);
+      details.push(`Downgraded unverified ${statusUpper} request ${itemId} (${itemEmail || 'no-email'}) -> PENDING`);
+      keptInquiries.push({
+        ...item,
+        status: 'PENDING',
+        updatedAt: nowIso,
+        auditDowngradedAt: nowIso,
+        paymentVerifiedViaWebhook: false,
+        activatedAt: null,
+        approvedAt: null,
+        approvedBy: null,
+        approvedPlan: null,
+        approvedPieces: null,
+        approvedDays: null,
+        expiry: null,
+        expiryDate: null,
+        orderId: null,
+        paidAt: null,
+        adminNote: 'Downgraded to PENDING by audit: no verified Paddle webhook payment for this exact request.',
+      });
+      continue;
+    }
+
+    keptInquiries.push(item);
+  }
+
+  const usersToRevoke: { email: string; restoredPlan: PlanKey; reason: string }[] = [];
+  for (const u of params.users || []) {
+    if (!u || !u.email) continue;
+    const uEmail = normalizeEmail(u.email);
+    const plan = normalizePlanKey(u.plan);
+    const hasInstitutionalState =
+      plan === 'institutional' || Boolean(u.custom_package_id);
+
+    if (!hasInstitutionalState) continue;
+
+    const lastOrder = normalizeOrderId(String(u.last_order_id || '')).toLowerCase();
+    const hasPaymentInUserList = Array.isArray(u.payments) && u.payments.some((p: any) => {
+      const pId = normalizeOrderId(String(p?.order_id || '')).toLowerCase();
+      const pPlan = normalizePlanKey(String(p?.plan || 'free'));
+      const pStatus = String(p?.status || 'completed').toLowerCase();
+      return pPlan === 'institutional' && pStatus === 'completed' && pId && verifiedTxnIds.has(pId);
+    });
+    const emailVerifiedSet = verifiedEnterpriseEmails.get(uEmail);
+    const hasVerifiedForUser =
+      (lastOrder && verifiedTxnIds.has(lastOrder)) ||
+      hasPaymentInUserList ||
+      Boolean(emailVerifiedSet && emailVerifiedSet.size > 0);
+
+    if (!hasVerifiedForUser || (affectedEmails.has(uEmail) && !hasVerifiedForUser)) {
+      const prevRaw = String(u.previous_plan || '').toLowerCase();
+      const restoredPlan: PlanKey =
+        prevRaw && prevRaw !== 'institutional'
+          ? normalizePlanKey(prevRaw)
+          : 'free';
+      usersToRevoke.push({
+        email: uEmail,
+        restoredPlan,
+        reason: 'Revoked unverified custom/enterprise entitlement (no verified Paddle webhook payment)',
+      });
+      details.push(`Revoked unverified institutional entitlement for ${uEmail} -> ${restoredPlan}`);
+    }
+  }
+
+  return {
+    totalChecked: (params.inquiries || []).length,
+    downgradedCount,
+    deletedTestCount,
+    revokedUsersCount: usersToRevoke.length,
+    fixed: downgradedCount + deletedTestCount + usersToRevoke.length,
+    keptInquiries,
+    usersToRevoke,
+    details,
+  };
+}
+
+export async function auditAndCleanupEnterpriseRequestsInDb(opts?: {
+  deleteTestRequests?: boolean;
+}): Promise<Omit<EnterpriseAuditResult, 'keptInquiries' | 'usersToRevoke'>> {
+  const [inquiries, users, payments, orders, webhookLogs] = await Promise.all([
+    getEnterpriseInquiriesFromDb().catch(() => []),
+    getAllServerUsersFromDb().catch(() => []),
+    getAllPaymentsFromDb().catch(() => []),
+    getOrdersListFromDb(1000).catch(() => []),
+    getWebhookLogsFromDb(200).catch(() => []),
+  ]);
+
+  const result = runEnterpriseAuditLogic({
+    inquiries,
+    users,
+    payments,
+    orders,
+    webhookLogs,
+    deleteTestRequests: opts?.deleteTestRequests !== false,
+  });
+
+  if (result.downgradedCount > 0 || result.deletedTestCount > 0) {
+    await saveEnterpriseInquiriesToDb(result.keptInquiries);
+  }
+
+  for (const rev of result.usersToRevoke) {
+    const existing = users.find((u) => normalizeEmail(u.email) === rev.email);
+    if (!existing) continue;
+    const freeUsed = Math.max(0, Number(existing.free_analyses_used ?? 0));
+    const extraCredits = Math.max(0, Number(existing.extra_credits || 0));
+    const targetPlan = rev.restoredPlan;
+    const freeRemaining = Math.max(0, 3 - freeUsed);
+    const restoredPlanLimit =
+      targetPlan === 'free'
+        ? freeRemaining
+        : getBillingPlanTerms(targetPlan, normalizeBillingPeriod(existing.billing_period)).analyses;
+
+    await updatePlan({
+      emailOrUserId: rev.email,
+      newPlan: targetPlan,
+      period: targetPlan === 'free' ? 'monthly' : normalizeBillingPeriod(existing.billing_period),
+      reason: rev.reason,
+      adminEmail: 'enterprise-audit',
+      licenseStart: targetPlan === 'free' ? null : existing.license_start,
+      licenseEnd: targetPlan === 'free' ? null : existing.license_end,
+      analysesTotal: targetPlan === 'free' ? 3 + extraCredits : restoredPlanLimit + extraCredits,
+      analysesUsed: targetPlan === 'free' ? freeUsed : Math.min(restoredPlanLimit, Math.max(0, Number(existing.analyses_used || 0))),
+      analysesLeft:
+        targetPlan === 'free'
+          ? freeRemaining + extraCredits
+          : Math.max(0, restoredPlanLimit - Math.max(0, Number(existing.analyses_used || 0))) + extraCredits,
+      patch: {
+        previous_plan: null,
+        custom_analyses_limit: null,
+        custom_package_id: null,
+        custom_features: null,
+        contract_end_date: null,
+        white_label_enabled: targetPlan === 'enterprise',
+        custom_api_enabled: false,
+        status: 'active',
+        expiry_date: targetPlan === 'free' ? null : existing.expiry_date ?? null,
+      },
+      actionName: 'enterprise-audit-revoke',
+    }).catch(() => {});
+  }
+
+  return {
+    totalChecked: result.totalChecked,
+    downgradedCount: result.downgradedCount,
+    deletedTestCount: result.deletedTestCount,
+    revokedUsersCount: result.revokedUsersCount,
+    fixed: result.fixed,
+    details: result.details,
+  };
 }
 
 export async function saveApiKeyToDb(token: string, rawEmail: string): Promise<void> {

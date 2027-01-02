@@ -41,17 +41,42 @@ async function sendWebPushToUser(params: {
   dedupeKey?: string;
   icon?: string;
   badge?: string;
-}): Promise<{ configured: boolean; sent: number; removed: number; failed: number; deduped?: boolean }> {
+}): Promise<{
+  configured: boolean;
+  sent: number;
+  removed: number;
+  failed: number;
+  deduped?: boolean;
+  subscriptionCount?: number;
+  error?: string;
+}> {
   try {
-    if (!isWebPushConfigured()) return { configured: false, sent: 0, removed: 0, failed: 0 };
+    if (!isWebPushConfigured()) {
+      return {
+        configured: false,
+        subscriptionCount: 0,
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        error: 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing on the server.',
+      };
+    }
     const mod = await import('../lib/webPush.js');
     if (typeof mod?.sendWebPushToUser !== 'function') {
-      return { configured: false, sent: 0, removed: 0, failed: 0 };
+      return {
+        configured: false,
+        subscriptionCount: 0,
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        error: 'WebPush module unavailable.',
+      };
     }
     return await mod.sendWebPushToUser(params);
   } catch (err: any) {
-    console.warn('[WebPush] Isolated send error:', err?.message || err);
-    return { configured: false, sent: 0, removed: 0, failed: 0 };
+    const msg = String(err?.message || err || 'unknown error');
+    console.warn('[WebPush] Isolated send error:', msg);
+    return { configured: false, sent: 0, removed: 0, failed: 0, error: msg };
   }
 }
 import {
@@ -96,6 +121,7 @@ import {
   appendEnterpriseInquiryToDb as appendEnterpriseInquiryStoreDb,
   getEnterpriseInquiriesFromDb as getEnterpriseInquiriesStoreDb,
   updateEnterpriseInquiryStatusInDb,
+  auditAndCleanupEnterpriseRequestsInDb,
   readEnterpriseOrgFromDb as readEnterpriseOrgStoreDb,
   saveEnterpriseOrgToDb as saveEnterpriseOrgStoreDb,
   addOrgToUserIndexDb as addOrgToUserIndexStoreDb,
@@ -6004,6 +6030,8 @@ export default async function handler(req: any, res: any) {
             'admin-add-entitlement',
             'admin-approve-enterprise',
             'admin-reject-enterprise',
+            'admin-audit-enterprise',
+            'adminAuditEnterprise',
             'admin-enterprise-reply',
             'adminEnterpriseReply',
             'adminGetEnterpriseRequests',
@@ -6029,6 +6057,8 @@ export default async function handler(req: any, res: any) {
             'notifySubscribe',
             'vapidPublicKey',
             'vapid-public-key',
+            'test-push',
+            'sendTestPush',
             'sendMessage',
             'getMessages',
             'getOverviewStats',
@@ -6907,6 +6937,17 @@ export default async function handler(req: any, res: any) {
             error: 'email and subscription are required',
           });
         }
+        const subEndpoint = String(subscription?.endpoint || '').trim();
+        const hasValidKeys = Boolean(subscription?.keys?.p256dh && subscription?.keys?.auth);
+        if (!subEndpoint || !/^https:\/\//i.test(subEndpoint) || !hasValidKeys) {
+          return res.status(400).json({
+            ok: false,
+            success: false,
+            subscribed: false,
+            hasEndpoint: false,
+            error: 'Valid Web Push subscription with https endpoint, p256dh, and auth keys is required.',
+          });
+        }
         const clientId = getClientIdForEmail(subEmail) || null;
         const device = String(parsedBody?.device || req.headers?.['user-agent'] || '').slice(0, 160) || null;
         const saved = await savePushSubscriptionInDb(subEmail, subscription, {
@@ -6919,7 +6960,74 @@ export default async function handler(req: any, res: any) {
           subscribed: true,
           email: saved.email,
           client_id: saved.client_id || null,
-          hasEndpoint: Boolean(subscription?.endpoint),
+          hasEndpoint: true,
+        });
+      }
+
+      case 'test-push':
+      case 'testpush':
+      case 'sendtestpush': {
+        if (req.method !== 'POST' && req.method !== 'GET') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const sessionEmail = await getSessionEmailFromReq(req);
+        const adminCheck = await verifyAdminCodeRequest(req, parsedBody, url).catch(() => ({
+          ok: false,
+          email: '',
+        }));
+        const isCallerAdmin = Boolean(adminCheck?.ok || (sessionEmail && normalizeEmail(sessionEmail) === normalizeEmail(getAdminEmail())));
+        if (!sessionEmail && !isCallerAdmin) {
+          return res.status(401).json({
+            ok: false,
+            success: false,
+            error: 'Authentication required to send test push.',
+          });
+        }
+        const requestedTarget = normalizeEmail(
+          String(parsedBody?.email || getQueryParam(req, url, 'email') || '').trim()
+        );
+        const targetEmail =
+          isCallerAdmin && requestedTarget
+            ? requestedTarget
+            : normalizeEmail(sessionEmail || getAdminEmail());
+        const storedSubs = await getPushSubscriptionsFromDb(targetEmail).catch(() => []);
+        const validSubCount = storedSubs.filter((r) => {
+          const ep = String(r?.subscription?.endpoint || '').trim();
+          return Boolean(ep && /^https:\/\//i.test(ep) && r?.subscription?.keys?.p256dh && r?.subscription?.keys?.auth);
+        }).length;
+        const vapidConfigured = isWebPushConfigured();
+        if (!vapidConfigured) {
+          return res.status(200).json({
+            ok: false,
+            success: false,
+            configured: false,
+            vapidConfigured: false,
+            targetEmail,
+            subscriptionCount: validSubCount,
+            sent: 0,
+            removed: 0,
+            failed: 0,
+            error: 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing in server environment.',
+          });
+        }
+        const pushRes = await sendWebPushToUser({
+          email: targetEmail,
+          title: 'DARZONIQ Test Push',
+          body: `Test notification delivered at ${new Date().toISOString().slice(11, 19)} UTC`,
+          url: isCallerAdmin ? '/admin' : '/app',
+          tag: `darzoniq-test-push-${Date.now()}`,
+        });
+        return res.status(200).json({
+          ok: pushRes.sent > 0,
+          success: pushRes.sent > 0,
+          configured: pushRes.configured,
+          vapidConfigured,
+          targetEmail,
+          subscriptionCount: pushRes.subscriptionCount ?? validSubCount,
+          sent: pushRes.sent,
+          removed: pushRes.removed,
+          failed: pushRes.failed,
+          ...(pushRes.error ? { error: pushRes.error } : {}),
         });
       }
 
@@ -7280,35 +7388,33 @@ export default async function handler(req: any, res: any) {
         const total = allReqs.length;
         const startIdx = (pageVal - 1) * limitVal;
         const sliceRaw = allReqs.slice(startIdx, startIdx + limitVal);
-        const nowTs = Date.now();
-        const slice = await Promise.all(
-          sliceRaw.map(async (item: any) => {
-            const reqEmail = normalizeEmail(item?.corporateEmail || item?.email || '');
-            if (!reqEmail) return item;
-            const liveUser = await getUserFromDb(reqEmail).catch(() => null);
-            if (!liveUser) return item;
-            const livePlan = normalizePlanKey(liveUser.plan);
-            const liveEnd = Number(liveUser.license_end || 0);
-            const isActiveCustom = livePlan === 'institutional' && (!liveEnd || liveEnd > nowTs);
-            if (isActiveCustom) {
-              const expiryIso =
-                liveUser.contract_end_date ||
-                (liveEnd > 0 ? new Date(liveEnd).toISOString() : item.expiry || item.expiryDate || null);
-              const livePieces = Math.max(0, Number(liveUser.analyses_left ?? liveUser.custom_analyses_limit ?? 0));
-              return {
-                ...item,
-                status: 'Active',
-                pieces: livePieces || Number(item.approvedPieces ?? item.pieces ?? 0),
-                approvedPieces: livePieces || Number(item.approvedPieces ?? item.pieces ?? 0),
-                durationDays: Number(item.durationDays ?? item.days ?? item.approvedDays ?? 30),
-                days: Number(item.durationDays ?? item.days ?? item.approvedDays ?? 30),
-                expiry: expiryIso,
-                expiryDate: expiryIso,
-              };
-            }
-            return item;
-          })
-        );
+        const slice = sliceRaw.map((item: any) => {
+          const rawStatus = String(item?.status || 'PENDING').toUpperCase();
+          const hasVerifiedWebhook = Boolean(
+            item?.paymentVerifiedViaWebhook === true &&
+              (item?.paddleTxnId || item?.orderId)
+          );
+          // Strict lifecycle: NEVER synthesize ACTIVE from user.plan.
+          // Only verified Paddle webhook payments tied to this exact request can be PAID/ACTIVE.
+          let normalizedStatus: string = 'PENDING';
+          if (rawStatus === 'REJECTED') {
+            normalizedStatus = 'REJECTED';
+          } else if (
+            (rawStatus === 'ACTIVE' || rawStatus === 'PAID' || rawStatus === 'APPROVED') &&
+            hasVerifiedWebhook
+          ) {
+            normalizedStatus = 'ACTIVE';
+          } else if (rawStatus === 'LINK_SENT' || item?.paymentLink) {
+            normalizedStatus = 'LINK_SENT';
+          } else {
+            normalizedStatus = 'PENDING';
+          }
+          return {
+            ...item,
+            status: normalizedStatus,
+            paymentVerifiedViaWebhook: hasVerifiedWebhook,
+          };
+        });
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.status(200).json({
           ok: true,
@@ -7319,6 +7425,36 @@ export default async function handler(req: any, res: any) {
           hasMore: startIdx + slice.length < total,
           requests: slice,
           items: slice,
+        });
+      }
+
+      case 'admin-audit-enterprise':
+      case 'adminauditenterprise': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        const deleteTestRequests = parsedBody?.deleteTestRequests !== false;
+        const report = await auditAndCleanupEnterpriseRequestsInDb({ deleteTestRequests });
+        await recordAdminAuditLogEverywhere({
+          action: 'admin-audit-enterprise',
+          adminEmail: adminAuth.email,
+          targetEmail: 'all-enterprise-requests',
+          reason: `Audited ${report.totalChecked} requests; fixed ${report.fixed} (downgraded: ${report.downgradedCount}, deleted tests: ${report.deletedTestCount}, revoked users: ${report.revokedUsersCount})`,
+          details: { ...report, via: adminAuth.via },
+          ip: getClientIp(req),
+        }).catch(() => {});
+        await invalidateAdminStatsCache().catch(() => {});
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          ...report,
         });
       }
 
@@ -7337,108 +7473,12 @@ export default async function handler(req: any, res: any) {
         if (req.method !== 'POST') {
           return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
         }
-        const body = parsedBody || {};
-        const requestId = String(body.requestId || body.id || '').trim();
-        let targetEmail = normalizeEmail(body.email || body.corporateEmail || '');
-        const entPieces = Math.max(1, Math.round(Number(body.pieces ?? body.analyses ?? 999)));
-        const entDays = Math.max(1, Math.min(3650, Math.round(Number(body.days ?? 30))));
-        const entPlanLabel = String(body.plan || 'Enterprise Custom').trim() || 'Enterprise Custom';
-
-        if (!targetEmail && requestId) {
-          const allReqs = await getEnterpriseInquiriesFromDb();
-          const match = allReqs.find(
-            (r: any) => String(r?.id || r?.requestId || '').trim() === requestId
-          );
-          if (match) {
-            targetEmail = normalizeEmail(match.corporateEmail || match.email || '');
-          }
-        }
-        if (!targetEmail || !targetEmail.includes('@')) {
-          return res.status(400).json({
-            ok: false,
-            success: false,
-            error: 'Valid requestId or email is required to approve Enterprise.',
-          });
-        }
-
-        const existingUser =
-          (await getUserFromDb(targetEmail)) ||
-          (await getOrCreateServerUser(targetEmail));
-        const now = Date.now();
-        const expiryMs = now + entDays * 24 * 60 * 60 * 1000;
-        const expiryIso = new Date(expiryMs).toISOString();
-        const extraCredits = Math.max(0, Number(existingUser.extra_credits || 0));
-
-        const { user: activatedUser } = await updatePlanInStore({
-          emailOrUserId: targetEmail,
-          newPlan: 'enterprise',
-          period: entDays >= 360 ? 'yearly' : 'monthly',
-          reason: String(body.reason || `Approved ${entPlanLabel}`),
-          adminEmail: adminAuth.email,
-          licenseStart: now,
-          licenseEnd: expiryMs,
-          analysesTotal: entPieces + extraCredits,
-          analysesUsed: 0,
-          analysesLeft: entPieces + extraCredits,
-          patch: {
-            billing_period: entDays >= 360 ? 'yearly' : 'monthly',
-            custom_analyses_limit: entPieces,
-            white_label_enabled: true,
-            custom_api_enabled: true,
-            admin_locked: false,
-            admin_lock_reason: null,
-            cancel_status: 'none',
-            status: 'active',
-          },
-          ip: getClientIp(req),
-          actionName: 'admin-approve-enterprise',
-        });
-
-        sendWebPushToUser({
-          email: targetEmail,
-          title: `تم تفعيل باقة ${entPlanLabel}`,
-          body: `${entPieces} تحليل لمدة ${entDays} يوم. اضغط لفتح لوحة التحليل.`,
-          url: '/app',
-          tag: 'aqari-plan-activated-enterprise',
-          dedupeKey: `ent_act:${targetEmail}:${now}`,
-        }).catch(() => {});
-
-        const { updated: updatedInquiry } = await updateEnterpriseInquiryStatusInDb({
-          requestId,
-          email: targetEmail,
-          status: 'Active',
-          actor: adminAuth.email,
-          note: String(body.reason || `Approved ${entPlanLabel} (${entPieces} pieces, ${entDays}d)`),
-          plan: entPlanLabel,
-          pieces: entPieces,
-          days: entDays,
-          durationDays: entDays,
-          expiry: expiryIso,
-          expiryDate: expiryIso,
-        });
-
-        await recordAdminAuditLogEverywhere({
-          action: 'admin-approve-enterprise',
-          adminEmail: adminAuth.email,
-          targetEmail,
-          reason: String(body.reason || `Approved ${entPlanLabel}`),
-          details: { requestId, plan: entPlanLabel, pieces: entPieces, days: entDays, via: adminAuth.via },
-          ip: getClientIp(req),
-        });
-
-        await invalidateAdminStatsCache();
-
-        return res.status(200).json({
-          ok: true,
-          success: true,
-          activated: true,
-          email: targetEmail,
-          plan: entPlanLabel,
-          pieces: entPieces,
-          days: entDays,
-          expiry_date: expiryIso,
-          request: updatedInquiry,
-          user: sanitizeUserForClient(activatedUser as any),
+        return res.status(400).json({
+          ok: false,
+          success: false,
+          code: 'PAYMENT_WEBHOOK_REQUIRED',
+          error:
+            'Enterprise/Custom requests cannot be manually activated. Lifecycle is strictly PENDING -> LINK_SENT (create payment link) -> PAID/ACTIVE only on verified Paddle webhook payment for that exact request.',
         });
       }
 
@@ -7836,13 +7876,31 @@ export default async function handler(req: any, res: any) {
           ip: getClientIp(req),
         });
 
+        await updateEnterpriseInquiryStatusInDb({
+          requestId: requestId || undefined,
+          email: targetEmail,
+          status: 'LINK_SENT',
+          actor: adminAuth.email,
+          note: `Payment link sent (${currencyCode} ${amount}, ${pieces} pieces, ${days}d)`,
+          paymentLink: checkoutUrl,
+          paddleTxnId: resolvedTxnId || paddleTxnId,
+          customPackageId,
+          linkPrice: amount,
+          linkPieces: pieces,
+          linkDays: days,
+          linkSentAt: new Date(nowMsg).toISOString(),
+        }).catch(() => {});
+
         await invalidateAdminStatsCache();
 
         return res.status(200).json({
           ok: true,
+          status: 'LINK_SENT',
           url: checkoutUrl,
           checkoutUrl,
           paymentLink: checkoutUrl,
+          paddleTxnId: resolvedTxnId || paddleTxnId,
+          customPackageId,
         });
       }
 
@@ -7963,6 +8021,22 @@ export default async function handler(req: any, res: any) {
         const { reused } = await upsertThreadMessageInDb(targetEmail, msgObj, {
           status: 'Replied',
         });
+
+        if (rawPaymentLink) {
+          await updateEnterpriseInquiryStatusInDb({
+            requestId: String(body.requestId || body.id || '').trim() || undefined,
+            email: targetEmail,
+            status: 'LINK_SENT',
+            actor: adminAuth.email,
+            note: 'Payment link sent via admin reply',
+            paymentLink: rawPaymentLink,
+            paddleTxnId: resolvedTxnId || undefined,
+            ...(Number.isFinite(parsedPrice) && parsedPrice > 0 ? { linkPrice: parsedPrice } : {}),
+            ...(Number.isFinite(parsedPieces) && parsedPieces > 0 ? { linkPieces: parsedPieces } : {}),
+            ...(Number.isFinite(parsedDays) && parsedDays > 0 ? { linkDays: parsedDays } : {}),
+            linkSentAt: new Date(nowMsg).toISOString(),
+          }).catch(() => {});
+        }
 
         await createNotificationInDb({
           user_email: targetEmail,
@@ -10457,9 +10531,9 @@ export default async function handler(req: any, res: any) {
               await updateEnterpriseInquiryStatusInDb({
                 requestId: String(cd.requestId || '').trim() || undefined,
                 email: loginEmail,
-                status: 'Active',
+                status: 'ACTIVE',
                 actor: 'paddle-verify',
-                note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via payment ${txnData.id}`,
+                note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via verified Paddle payment ${txnData.id}`,
                 plan: entPlan,
                 pieces: nextTotalBalance,
                 days: entDays,
@@ -10467,7 +10541,10 @@ export default async function handler(req: any, res: any) {
                 expiry: new Date(entExpiryMs).toISOString(),
                 expiryDate: new Date(entExpiryMs).toISOString(),
                 orderId: String(txnData.id),
+                paddleTxnId: String(txnData.id),
                 customPackageId: entPackageId,
+                paidAt: new Date(paymentDateMs).toISOString(),
+                paymentVerifiedViaWebhook: true,
               }).catch(() => {});
               await invalidateAdminStatsCache().catch(() => {});
             }
@@ -13306,6 +13383,15 @@ export default async function handler(req: any, res: any) {
               msg.replyByDate ? `Need Reply By: ${msg.replyByDate}\n` : ''
             }${msg.attachedAnalysisTitle ? `Attached Property: ${msg.attachedAnalysisTitle}\n` : ''}\nMessage:\n${text}`,
             eventType: 'analyst_question',
+          }).catch(() => {});
+
+          sendWebPushToUser({
+            email: getAdminEmail(),
+            title: `رسالة محلل جديدة من ${email}`,
+            body: text.slice(0, 140),
+            url: '/admin',
+            tag: `aqari-analyst-${email}`,
+            dedupeKey: `push_analyst:${msg.id}`,
           }).catch(() => {});
 
           return res.status(200).json({
@@ -17311,9 +17397,9 @@ export default async function handler(req: any, res: any) {
               await updateEnterpriseInquiryStatusInDb({
                 requestId: String(cd.requestId || '').trim() || undefined,
                 email: targetEmail,
-                status: 'Active',
+                status: 'ACTIVE',
                 actor: 'paddle-webhook',
-                note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via webhook ${orderId}`,
+                note: `Activated ${entPlan} (${entPieces} pieces, ${entDays}d) via verified webhook ${orderId}`,
                 plan: entPlan,
                 pieces: nextTotalBalance,
                 days: entDays,
@@ -17321,7 +17407,26 @@ export default async function handler(req: any, res: any) {
                 expiry: new Date(entExpiryMs).toISOString(),
                 expiryDate: new Date(entExpiryMs).toISOString(),
                 orderId,
+                paddleTxnId: orderId,
                 customPackageId: entPackageId,
+                paidAt: new Date(entNow).toISOString(),
+                paymentVerifiedViaWebhook: true,
+              }).catch(() => {});
+              sendWebPushToUser({
+                email: targetEmail,
+                title: `تم تفعيل باقة ${entPlan}`,
+                body: `${nextTotalBalance} تحليل متاح الآن لمدة ${entDays} يوم.`,
+                url: '/app',
+                tag: `aqari-ent-paid-${orderId}`,
+                dedupeKey: `push_ent_paid_user:${orderId}`,
+              }).catch(() => {});
+              sendWebPushToUser({
+                email: getAdminEmail(),
+                title: `دفع باقة مخصصة: ${entPlan}`,
+                body: `${targetEmail} — $${entAmount} (${entPieces} قطعة / ${entDays} يوم)`,
+                url: '/admin',
+                tag: `aqari-ent-admin-${orderId}`,
+                dedupeKey: `push_ent_paid_admin:${orderId}`,
               }).catch(() => {});
               await invalidateAdminStatsCache().catch(() => {});
             }
@@ -17365,6 +17470,22 @@ export default async function handler(req: any, res: any) {
                   amount: matchedCreditPack.priceUSD,
                 },
                 ip: getClientIp(req),
+              }).catch(() => {});
+              sendWebPushToUser({
+                email: targetEmail,
+                title: `تم إضافة ${creditsAdded} قطعة تحليل`,
+                body: `تم تأكيد شراء ${matchedCreditPack.label} بنجاح.`,
+                url: '/app',
+                tag: `aqari-credits-${orderId}`,
+                dedupeKey: `push_credits_user:${orderId}`,
+              }).catch(() => {});
+              sendWebPushToUser({
+                email: getAdminEmail(),
+                title: `شراء رصيد جديد: ${matchedCreditPack.label}`,
+                body: `${targetEmail} — $${matchedCreditPack.priceUSD} (+${creditsAdded} قطعة)`,
+                url: '/admin',
+                tag: `aqari-credits-admin-${orderId}`,
+                dedupeKey: `push_credits_admin:${orderId}`,
               }).catch(() => {});
             }
           } else if (resolvedPlan !== 'free') {
@@ -17494,6 +17615,14 @@ export default async function handler(req: any, res: any) {
                   title: `شراء باقة جديدة: ${PLAN_DEFINITIONS[resolvedPlan].displayName} من ${targetEmail}`,
                   body: `تم إتمام الدفع عبر Paddle بقيمة $${amountUSD > 0 ? amountUSD : periodTerms.price} (${resolvedPeriod}).`,
                   link: '/admin',
+                }).catch(() => {});
+                sendWebPushToUser({
+                  email: getAdminEmail(),
+                  title: `شراء باقة جديدة: ${PLAN_DEFINITIONS[resolvedPlan].displayName}`,
+                  body: `${targetEmail} — $${amountUSD > 0 ? amountUSD : periodTerms.price} (${resolvedPeriod})`,
+                  url: '/admin',
+                  tag: `aqari-purchase-${orderId}`,
+                  dedupeKey: `push_purchase_admin:${orderId}`,
                 }).catch(() => {});
               }
             }
@@ -18084,6 +18213,15 @@ export default async function handler(req: any, res: any) {
           subject: `DARZONIQ Tool Issue Reported (${planName}) - ${email}`,
           text: `User: ${email}\nPlan: ${planName}\nSuccessful Analyses: ${updatedUser.successful_analyses}\nReported At: ${iso}\n\nDescription:\n${description}`,
           eventType: 'tool_issue_reported',
+        }).catch(() => {});
+
+        sendWebPushToUser({
+          email: getAdminEmail(),
+          title: `بلاغ عطل جديد من ${email}`,
+          body: description.slice(0, 140),
+          url: '/admin',
+          tag: `aqari-issue-${issueRecord?.id || now}`,
+          dedupeKey: `push_issue:${issueRecord?.id || `${email}:${now}`}`,
         }).catch(() => {});
 
         const cancellationEligibility = evaluateCancelRefundEligibility(updatedUser, now);
@@ -20399,7 +20537,8 @@ Return JSON with:
           durationDays,
           days: durationDays,
           companyName: existingUser?.name || contactEmail.split('@')[0],
-          status: 'Pending',
+          status: 'PENDING',
+          paymentVerifiedViaWebhook: false,
           createdAt: new Date(now).toISOString(),
         };
 
@@ -20411,6 +20550,15 @@ Return JSON with:
           title: `طلب باقة مخصصة جديد من ${contactEmail}`,
           body: `القطع: ${pieces} — المدة: ${durationDays} يوم`,
           link: '/admin',
+        }).catch(() => {});
+
+        sendWebPushToUser({
+          email: getAdminEmail(),
+          title: `طلب باقة مخصصة جديد`,
+          body: `${contactEmail} — ${pieces} قطعة / ${durationDays} يوم`,
+          url: '/admin',
+          tag: `aqari-ent-req-${inquiry.id}`,
+          dedupeKey: `push_ent_req:${inquiry.id}`,
         }).catch(() => {});
 
         await dispatchEmailAlert({
@@ -21811,6 +21959,8 @@ Return JSON with:
             'admin-add-entitlement',
             'admin-approve-enterprise',
             'admin-reject-enterprise',
+            'admin-audit-enterprise',
+            'adminAuditEnterprise',
             'admin-enterprise-reply',
             'adminEnterpriseReply',
             'adminGetEnterpriseRequests',
@@ -21867,6 +22017,8 @@ Return JSON with:
             'notifySubscribe',
             'vapidPublicKey',
             'vapid-public-key',
+            'test-push',
+            'sendTestPush',
             'acceptTerms',
             'unsubscribe',
             'exportMyData',

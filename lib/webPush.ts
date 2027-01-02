@@ -96,9 +96,11 @@ export interface SendWebPushParams {
 export interface SendWebPushResult {
   configured: boolean;
   deduped?: boolean;
+  subscriptionCount?: number;
   sent: number;
   removed: number;
   failed: number;
+  error?: string;
 }
 
 export async function sendWebPushToUser(
@@ -107,12 +109,26 @@ export async function sendWebPushToUser(
   try {
     const wp = await ensureVapidConfigured();
     if (!wp) {
-      return { configured: false, sent: 0, removed: 0, failed: 0 };
+      return {
+        configured: false,
+        subscriptionCount: 0,
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        error: 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing on the server.',
+      };
     }
 
     const email = String(params.email || '').trim().toLowerCase();
     if (!email) {
-      return { configured: true, sent: 0, removed: 0, failed: 0 };
+      return {
+        configured: true,
+        subscriptionCount: 0,
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        error: 'Missing recipient email.',
+      };
     }
 
     if (params.dedupeKey) {
@@ -122,9 +138,22 @@ export async function sendWebPushToUser(
       }
     }
 
-    const subs = await getPushSubscriptionsFromDb(email);
-    if (!subs.length) {
-      return { configured: true, sent: 0, removed: 0, failed: 0 };
+    const allSubs = await getPushSubscriptionsFromDb(email);
+    const validSubs = allSubs.filter((record) => {
+      const sub = record?.subscription;
+      const endpoint = String(sub?.endpoint || '').trim();
+      return Boolean(endpoint && /^https:\/\//i.test(endpoint) && sub?.keys?.p256dh && sub?.keys?.auth);
+    });
+
+    if (!validSubs.length) {
+      return {
+        configured: true,
+        subscriptionCount: 0,
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        error: 'No valid Web Push endpoint subscriptions stored for this user.',
+      };
     }
 
     const targetUrl = params.url || '/app';
@@ -141,13 +170,12 @@ export async function sendWebPushToUser(
     let sent = 0;
     let removed = 0;
     let failed = 0;
+    let lastError = '';
 
     await Promise.all(
-      subs.map(async (record) => {
-        const sub = record?.subscription;
-        const endpoint = String(sub?.endpoint || '').trim();
-        const hasKeys = Boolean(sub?.keys?.p256dh && sub?.keys?.auth);
-        if (!endpoint || !hasKeys) return;
+      validSubs.map(async (record) => {
+        const sub = record.subscription;
+        const endpoint = String(sub.endpoint).trim();
 
         try {
           await wp.sendNotification(sub, payload, {
@@ -161,15 +189,24 @@ export async function sendWebPushToUser(
             removed += await removePushSubscriptionFromDb(email, endpoint);
           } else {
             failed += 1;
-            console.warn('[WebPush] Delivery failed:', statusCode || err?.message || 'unknown');
+            lastError = String(statusCode || err?.message || 'unknown push delivery error');
+            console.warn('[WebPush] Delivery failed:', lastError);
           }
         }
       })
     );
 
-    return { configured: true, sent, removed, failed };
+    return {
+      configured: true,
+      subscriptionCount: validSubs.length,
+      sent,
+      removed,
+      failed,
+      ...(lastError ? { error: lastError } : {}),
+    };
   } catch (err: any) {
-    console.warn('[WebPush] Unexpected isolated error:', err?.message || err);
-    return { configured: false, sent: 0, removed: 0, failed: 0 };
+    const msg = String(err?.message || err || 'unexpected error');
+    console.warn('[WebPush] Unexpected isolated error:', msg);
+    return { configured: false, sent: 0, removed: 0, failed: 0, error: msg };
   }
 }

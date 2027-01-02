@@ -110,6 +110,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [cancellationsList, setCancellationsList] = useState<any[]>([]);
   const [resolvingIssueEmail, setResolvingIssueEmail] = useState<string | null>(null);
   const [issuesMsg, setIssuesMsg] = useState<string | null>(null);
+  const [auditRunning, setAuditRunning] = useState(false);
+  const [auditReport, setAuditReport] = useState<any | null>(null);
+  const [testPushRunning, setTestPushRunning] = useState(false);
+  const [testPushResult, setTestPushResult] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 
@@ -3234,6 +3238,88 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* ADMIN BACKUP & EMAIL ALERTS TAB */}
         {adminTab === 'logs' && (
           <div className="space-y-6 text-xs font-mono">
+            <div className="glass-panel p-5 border border-[#D4AF37]/30 space-y-4">
+              <div className="font-bold uppercase text-[#D4AF37]">
+                Enterprise Lifecycle Audit &amp; Web Push Verification
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={auditRunning}
+                  onClick={async () => {
+                    setAuditRunning(true);
+                    setAuditReport(null);
+                    try {
+                      const res = await fetch('/api/app?action=admin-audit-enterprise', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({ deleteTestRequests: true }),
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      setAuditReport({ status: res.status, ...data });
+                    } catch (err: any) {
+                      setAuditReport({ ok: false, error: String(err?.message || err) });
+                    } finally {
+                      setAuditRunning(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer disabled:opacity-50 min-h-[44px]"
+                >
+                  {auditRunning ? 'Auditing...' : 'Audit & Cleanup Enterprise Requests'}
+                </button>
+                <button
+                  type="button"
+                  disabled={testPushRunning}
+                  onClick={async () => {
+                    setTestPushRunning(true);
+                    setTestPushResult(null);
+                    try {
+                      const res = await fetch('/api/app?action=test-push', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'include',
+                        body: JSON.stringify({}),
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      setTestPushResult({ status: res.status, ...data });
+                    } catch (err: any) {
+                      setTestPushResult({ ok: false, error: String(err?.message || err) });
+                    } finally {
+                      setTestPushRunning(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer disabled:opacity-50 min-h-[44px]"
+                >
+                  {testPushRunning ? 'Sending...' : 'Send Test Web Push'}
+                </button>
+              </div>
+              {auditReport && (
+                <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-[11px] space-y-1">
+                  <div className={auditReport.ok ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {auditReport.ok
+                      ? `Audit fixed: ${auditReport.fixed ?? 0} (checked: ${auditReport.totalChecked ?? 0}, downgraded: ${auditReport.downgradedCount ?? 0}, test deleted: ${auditReport.deletedTestCount ?? 0}, users revoked: ${auditReport.revokedUsersCount ?? 0})`
+                      : `Audit error: ${auditReport.error || 'failed'}`}
+                  </div>
+                  {Array.isArray(auditReport.details) && auditReport.details.length > 0 && (
+                    <div className="text-zinc-400 max-h-32 overflow-y-auto space-y-0.5 pt-1">
+                      {auditReport.details.map((line: string, i: number) => (
+                        <div key={i}>• {line}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {testPushResult && (
+                <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-[11px]">
+                  <div className={testPushResult.ok ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {testPushResult.ok
+                      ? `Push PASS — sent: ${testPushResult.sent}, subs: ${testPushResult.subscriptionCount}, removed: ${testPushResult.removed}`
+                      : `Push FAIL — vapidConfigured: ${String(Boolean(testPushResult.vapidConfigured))}, subs: ${testPushResult.subscriptionCount ?? 0}, sent: ${testPushResult.sent ?? 0}, failed: ${testPushResult.failed ?? 0}${testPushResult.error ? ` — ${testPushResult.error}` : ''}`}
+                  </div>
+                </div>
+              )}
+            </div>
             <div className="glass-panel p-5 border border-white/10 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold uppercase text-[#D4AF37]">
