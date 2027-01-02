@@ -135,6 +135,15 @@ export default async function handler(req: any, res: any) {
       },
       { pass: 0, fail: 0, warn: 0 }
     );
+    const failedChecks = checks.filter((c) => c.status === 'fail');
+    const warnChecks = checks.filter((c) => c.status === 'warn');
+    const failedNames = failedChecks.map((c) => c.name);
+    const failedDetails = failedChecks.map((c) => ({ name: c.name, details: c.details }));
+    const failedSummaryText = failedChecks
+      .map((c) => `${c.name}: ${c.details}`)
+      .join('; ');
+    const warnNames = warnChecks.map((c) => c.name);
+
     const finished_at = new Date().toISOString();
     const report = {
       id: `aud_rep_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -143,6 +152,9 @@ export default async function handler(req: any, res: any) {
       finished_at,
       summary: { total: checks.length, ...counts },
       checks,
+      failed_checks: failedNames,
+      failed_details: failedDetails,
+      warn_checks: warnNames,
       triggered_by: 'cron:daily-audit',
       seen_at: null,
       hidden_from_security: false,
@@ -155,15 +167,32 @@ export default async function handler(req: any, res: any) {
       action: 'auto_maintenance_audit',
       adminEmail: 'cron:daily-audit',
       targetEmail: 'system:audit',
-      reason: `Daily 24h audit finished: ${counts.pass} pass, ${counts.warn} warn, ${counts.fail} fail`,
-      details: { reportId: report.id, summary: report.summary },
+      reason:
+        failedChecks.length > 0
+          ? `Daily 24h audit FAILED [${failedNames.join(', ')}]: ${failedSummaryText}`
+          : `Daily 24h audit finished: ${counts.pass} pass, ${counts.warn} warn, ${counts.fail} fail`,
+      details: {
+        reportId: report.id,
+        summary: report.summary,
+        failed_checks: failedNames,
+        failed_details: failedDetails,
+        warn_checks: warnNames,
+      },
     }).catch(() => {});
 
     await createNotificationInDb({
       user_email: 'loomorastudios@gmail.com',
       type: 'audit_report',
-      title: `Daily Audit Report: ${counts.fail > 0 ? `${counts.fail} failed` : 'All systems healthy'}`,
-      body: `Pass: ${counts.pass} | Warn: ${counts.warn} | Fail: ${counts.fail}`,
+      title:
+        failedChecks.length > 0
+          ? `Daily Audit FAILED: ${failedNames.join(', ')}`
+          : warnChecks.length > 0
+          ? `Daily Audit Warning: ${warnNames.join(', ')}`
+          : 'Daily Audit Report: All systems healthy',
+      body:
+        failedChecks.length > 0
+          ? `Failed: ${failedSummaryText} | Pass: ${counts.pass} | Warn: ${counts.warn}`
+          : `Pass: ${counts.pass} | Warn: ${counts.warn} | Fail: ${counts.fail}`,
       link: '/admin',
     }).catch(() => {});
 

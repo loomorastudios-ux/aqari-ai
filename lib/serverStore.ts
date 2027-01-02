@@ -5925,6 +5925,9 @@ export interface FullAuditReportRecord {
   finished_at: string;
   summary: { total: number; pass: number; warn: number; fail: number };
   checks: Array<{ name: string; category: 'internal' | 'external'; status: 'pass' | 'fail' | 'warn'; details: string; ms: number }>;
+  failed_checks?: string[];
+  failed_details?: Array<{ name: string; details: string }>;
+  warn_checks?: string[];
   triggered_by: string;
   seen_at?: string | null;
   hidden_from_security?: boolean;

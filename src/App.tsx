@@ -360,7 +360,20 @@ function AppContent() {
     return 'USD';
   });
 
-  const [user, setUser] = useState<User | null>(() => getSessionUser());
+  const [user, setUser] = useState<User | null>(() => {
+    const cached = getSessionUser();
+    if (!cached) return null;
+    // Never trust localStorage age confirmation — always require fresh server confirmation.
+    return {
+      ...cached,
+      birthYear: null,
+      ageConfirmedAt: null,
+      ageConfirmed18Plus: false,
+      underageBlocked: false,
+    };
+  });
+  const [ageVerifiedServer, setAgeVerifiedServer] = useState(false);
+  const [ageGateSessionError, setAgeGateSessionError] = useState<string | null>(null);
 
   const [demoSlug, setDemoSlug] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -559,7 +572,7 @@ function AppContent() {
       setIsAuthOpen(true);
       return;
     }
-    if (!user.birthYear || !user.ageConfirmedAt || user.underageBlocked) {
+    if (!ageVerifiedServer || !user.birthYear || !user.ageConfirmedAt || user.underageBlocked) {
       window.scrollTo(0, 0);
       return;
     }
@@ -989,20 +1002,20 @@ function AppContent() {
       contractEndDate: meData?.contract_end_date ?? data?.user?.contract_end_date ?? existing?.contractEndDate ?? null,
       cancellationEligibility: meData?.cancellationEligibility ?? data?.cancellationEligibility ?? null,
       termsAcceptedAt: meData?.terms_accepted_at ?? data?.user?.terms_accepted_at ?? existing?.termsAcceptedAt ?? null,
-      ageConfirmed18Plus: Boolean(meData?.age_confirmed_18_plus ?? data?.user?.age_confirmed_18_plus ?? existing?.ageConfirmed18Plus),
+      ageConfirmed18Plus: Boolean(meData?.age_confirmed_18_plus ?? data?.user?.age_confirmed_18_plus),
       birthYear:
         meData && 'birthYear' in meData
           ? typeof meData.birthYear === 'number'
             ? Number(meData.birthYear)
             : null
-          : typeof (data?.user?.birthYear ?? existing?.birthYear) === 'number'
-          ? Number(data?.user?.birthYear ?? existing?.birthYear)
+          : typeof data?.user?.birthYear === 'number'
+          ? Number(data.user.birthYear)
           : null,
       ageConfirmedAt:
         meData && 'ageConfirmedAt' in meData
           ? meData.ageConfirmedAt || null
-          : data?.user?.ageConfirmedAt ?? existing?.ageConfirmedAt ?? null,
-      underageBlocked: Boolean(meData?.underage_blocked ?? data?.user?.underage_blocked ?? existing?.underageBlocked),
+          : data?.user?.ageConfirmedAt ?? null,
+      underageBlocked: Boolean(meData?.underage_blocked ?? data?.user?.underage_blocked),
       marketingUnsubscribed: Boolean(meData?.marketing_unsubscribed ?? data?.user?.marketing_unsubscribed ?? existing?.marketingUnsubscribed),
       expiryEmailSent: false,
     };
@@ -1603,10 +1616,20 @@ function AppContent() {
     }
 
     if (!resolvedUser) {
+      setAgeVerifiedServer(false);
       return;
     }
 
-    if (!resolvedUser.birthYear || !resolvedUser.ageConfirmedAt || resolvedUser.underageBlocked) {
+    const serverConfirmedAge = Boolean(
+      typeof resolvedUser.birthYear === 'number' &&
+        resolvedUser.birthYear >= 1900 &&
+        Boolean(resolvedUser.ageConfirmedAt) &&
+        !resolvedUser.underageBlocked
+    );
+    setAgeVerifiedServer(serverConfirmedAge);
+    setAgeGateSessionError(null);
+
+    if (!serverConfirmedAge) {
       // Must complete age verification before terminal access
       window.scrollTo(0, 0);
       return;
@@ -1630,6 +1653,8 @@ function AppContent() {
     }
     clearSession();
     setUser(null);
+    setAgeVerifiedServer(false);
+    setAgeGateSessionError(null);
     setAnalysesHistory([]);
     setExpiredFromPlan(null);
     setTerminalToast(null);
@@ -1652,8 +1677,14 @@ function AppContent() {
 
         if (res.status === 401) {
           if (user?.email) {
-            clearSession();
-            setUser(null);
+            if (!ageVerifiedServer) {
+              // Do NOT auto-dismiss the age gate on transient 401 — keep blocking and ask to sign out/retry.
+              setAgeGateSessionError('Session could not be verified. Please sign out and sign in again to complete age confirmation.');
+            } else {
+              clearSession();
+              setUser(null);
+              setAgeVerifiedServer(false);
+            }
           }
           setServerSynced(true);
           return;
@@ -1669,14 +1700,20 @@ function AppContent() {
         const data = await res.json();
         if (!data?.authenticated || !data?.email) {
           if (user?.email) {
-            clearSession();
-            setUser(null);
+            if (!ageVerifiedServer) {
+              setAgeGateSessionError('Session expired. Please sign out and sign in again.');
+            } else {
+              clearSession();
+              setUser(null);
+              setAgeVerifiedServer(false);
+            }
           }
           setServerSynced(true);
           return;
         }
 
         setMeError(null);
+        setAgeGateSessionError(null);
         if (Array.isArray(data.analyses_history)) {
           setAnalysesHistory(data.analyses_history);
         }
@@ -1814,6 +1851,14 @@ function AppContent() {
         const serverAgeConfirmedAt = data.ageConfirmedAt || null;
         const serverUnderageBlocked = Boolean(data.underage_blocked);
         const serverMarketingUnsubscribed = Boolean(data.marketing_unsubscribed);
+        const isServerAgeOk = Boolean(
+          typeof serverBirthYear === 'number' &&
+            serverBirthYear >= 1900 &&
+            Boolean(serverAgeConfirmedAt) &&
+            !serverUnderageBlocked &&
+            data.ageRequired !== true
+        );
+        setAgeVerifiedServer(isServerAgeOk);
 
         const changed =
           !user ||
@@ -2773,7 +2818,8 @@ function AppContent() {
   }
 
   const isAgeGateRequired = Boolean(
-    user?.email && (!user.birthYear || !user.ageConfirmedAt || user.underageBlocked)
+    user?.email &&
+      (!ageVerifiedServer || !user.birthYear || !user.ageConfirmedAt || user.underageBlocked)
   );
   const isTerminal = route === 'terminal' && !!user && !isAgeGateRequired;
 
@@ -4624,11 +4670,12 @@ function AppContent() {
           </div>
         </div>
       )}
-      {user?.email && (!user.birthYear || !user.ageConfirmedAt || user.underageBlocked) && (
+      {isAgeGateRequired && user?.email && (
         <AgeTermsGateModal
           userEmail={user.email}
           lang={lang}
           initialUnderageBlocked={Boolean(user.underageBlocked)}
+          sessionError={ageGateSessionError}
           onAccepted={({ acceptedAt, birthYear, ageConfirmedAt }) => {
             const updated = {
               ...user,
@@ -4638,6 +4685,8 @@ function AppContent() {
               ageConfirmedAt,
               underageBlocked: false,
             };
+            setAgeVerifiedServer(true);
+            setAgeGateSessionError(null);
             handleSaveUser(updated);
             setSyncTrigger((t) => t + 1);
           }}

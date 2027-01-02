@@ -6,6 +6,7 @@ interface AgeTermsGateModalProps {
   userEmail: string;
   lang?: 'en' | 'ar';
   initialUnderageBlocked?: boolean;
+  sessionError?: string | null;
   onAccepted: (payload: { acceptedAt: string; birthYear: number; ageConfirmedAt: string }) => void;
   onOpenLegal: (slug: 'terms' | 'privacy') => void;
   onSignOut: () => void;
@@ -22,6 +23,7 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
   userEmail,
   lang = 'en',
   initialUnderageBlocked = false,
+  sessionError = null,
   onAccepted,
   onOpenLegal,
   onSignOut,
@@ -32,6 +34,18 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [underageBlocked, setUnderageBlocked] = useState(Boolean(initialUnderageBlocked));
+
+  // Block Escape key and prevent any accidental modal dismissal
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, []);
 
   const dobNormalized = toEnglishDigits(dob).trim();
   const dobIsValidFormat = /^\d{4}-\d{2}-\d{2}$/.test(dobNormalized);
@@ -65,9 +79,6 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 403 && (data?.code === 'UNDER_18_BLOCKED' || data?.underage_blocked)) {
-        try {
-          localStorage.removeItem(`aqari_terms_gate_v1:${userEmail.trim().toLowerCase()}`);
-        } catch {}
         setUnderageBlocked(true);
         setError(
           isAr
@@ -96,18 +107,6 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
         setSubmitting(false);
         return;
       }
-      try {
-        localStorage.setItem(
-          `aqari_terms_gate_v1:${userEmail.trim().toLowerCase()}`,
-          JSON.stringify({
-            accepted: true,
-            terms_accepted_at: savedAt,
-            age_confirmed_18_plus: true,
-            birthYear: savedBirthYear,
-            ageConfirmedAt: savedAgeConfirmedAt,
-          })
-        );
-      } catch {}
       onAccepted({
         acceptedAt: savedAt,
         birthYear: savedBirthYear,
@@ -292,9 +291,9 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
           </span>
         </label>
 
-        {error && (
+        {(error || sessionError) && (
           <div className="rounded-xl border border-rose-500/40 bg-rose-950/50 p-3 text-xs font-mono text-rose-200">
-            {error}
+            {error || sessionError}
           </div>
         )}
 

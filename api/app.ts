@@ -4200,6 +4200,56 @@ async function appendAdminAuditLogToDb(entry: {
   return appendAdminAuditLogStoreDb(entry);
 }
 
+function parseClientDevice(req: any): { device: string; userAgent: string } {
+  const rawUa = String(req?.headers?.['user-agent'] || req?.headers?.['User-Agent'] || '').trim();
+  if (!rawUa) return { device: 'Unknown device', userAgent: '' };
+  let browser = 'Browser';
+  if (/Edg\//i.test(rawUa)) browser = 'Edge';
+  else if (/Chrome\//i.test(rawUa) && !/Chromium/i.test(rawUa)) browser = 'Chrome';
+  else if (/Safari\//i.test(rawUa) && !/Chrome\//i.test(rawUa)) browser = 'Safari';
+  else if (/Firefox\//i.test(rawUa)) browser = 'Firefox';
+  else if (/curl/i.test(rawUa)) browser = 'curl';
+  let os = 'OS';
+  if (/iPhone|iPad|iPod/i.test(rawUa)) os = 'iOS';
+  else if (/Android/i.test(rawUa)) os = 'Android';
+  else if (/Windows/i.test(rawUa)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(rawUa)) os = 'macOS';
+  else if (/Linux/i.test(rawUa)) os = 'Linux';
+  return { device: `${browser} / ${os}`, userAgent: rawUa.slice(0, 220) };
+}
+
+function classifySecuritySeverity(
+  entry: any,
+  configuredAdminEmail: string
+): { severity: 'normal' | 'medium' | 'high'; label: string } {
+  const action = String(entry?.action || '').toLowerCase();
+  const reason = String(entry?.reason || '').toLowerCase();
+  const text = `${action} ${reason}`;
+  const adminEmailNorm = normalizeEmail(configuredAdminEmail || 'loomorastudios@gmail.com');
+  const actorEmail = normalizeEmail(
+    String(entry?.targetEmail || entry?.adminEmail || entry?.email || entry?.details?.email || '')
+  );
+  const isFailure = /fail|invalid|unauth|lockout|locked_out|fraud|spoof|under_18|denied|error/.test(text);
+  const isAdminLoginSuccess =
+    (action === 'admin_login_success' ||
+      action === 'admin_login' ||
+      entry?.details?.isOwnAdminLogin === true) &&
+    !isFailure;
+  if (isAdminLoginSuccess && actorEmail && actorEmail === adminEmailNorm) {
+    return { severity: 'normal', label: 'Normal admin login' };
+  }
+  if (entry?.details?.severity === 'normal' && !isFailure) {
+    return { severity: 'normal', label: String(entry?.details?.severityLabel || 'Normal') };
+  }
+  if (isFailure) {
+    return { severity: 'high', label: 'High' };
+  }
+  if (/webhook-security|suspicious|brute|tamper/.test(text)) {
+    return { severity: 'high', label: 'High' };
+  }
+  return { severity: 'medium', label: 'Medium' };
+}
+
 async function recordAdminAuditLogEverywhere(params: {
   action: string;
   adminEmail: string;
@@ -4209,8 +4259,10 @@ async function recordAdminAuditLogEverywhere(params: {
   ip: string;
 }): Promise<void> {
   const cleanReason = String(params.reason || params.action || '').trim();
+  const cleanIp = String(params.ip || params.details?.ip || '127.0.0.1').trim();
   const payloadDetails = {
     ...(params.details || {}),
+    ip: cleanIp,
     reason: cleanReason,
   };
   await Promise.all([
@@ -4219,7 +4271,7 @@ async function recordAdminAuditLogEverywhere(params: {
       targetEmail: params.targetEmail || 'system',
       action: params.action,
       details: payloadDetails,
-      ip: params.ip || '127.0.0.1',
+      ip: cleanIp,
     }).catch(() => {}),
     appendAdminAuditLogToDb({
       action: params.action,
@@ -14836,7 +14888,25 @@ export default async function handler(req: any, res: any) {
         }
 
         if (!authorized) {
+          const { device, userAgent } = parseClientDevice(req);
           const rlFail = await persistentRateLimit(lockKey, 5, 5 * 60 * 1000);
+          await recordAdminAuditLogEverywhere({
+            action: 'admin_login_failed',
+            adminEmail: providedEmail || 'unknown',
+            targetEmail: providedEmail || 'system:admin-login',
+            reason: `Failed admin login attempt (${authMethod}) from ${ip} on ${device}`,
+            ip,
+            details: {
+              email: providedEmail || 'unknown',
+              ip,
+              device,
+              userAgent,
+              authMethod,
+              severity: 'high',
+              severityLabel: 'High',
+              remainingAttempts: rlFail.remaining,
+            },
+          }).catch(() => {});
           if (!rlFail.allowed || rlFail.remaining <= 0) {
             return res.status(429).json({
               success: false,
@@ -14858,6 +14928,27 @@ export default async function handler(req: any, res: any) {
           getConfiguredAdminEmail() ||
           'admin@aqari.local';
         const user = await recordUserLogin(adminEmail, 'DARZONIQ Admin');
+        const { device, userAgent } = parseClientDevice(req);
+        const isOwnAdminLogin = normalizeEmail(user.email) === normalizeEmail(getAdminEmail());
+        await recordAdminAuditLogEverywhere({
+          action: 'admin_login_success',
+          adminEmail: user.email,
+          targetEmail: user.email,
+          reason: isOwnAdminLogin
+            ? `Normal admin login (${user.email}) from ${ip} on ${device}`
+            : `Admin login (${user.email}) from ${ip} on ${device}`,
+          ip,
+          details: {
+            email: user.email,
+            ip,
+            device,
+            userAgent,
+            authMethod,
+            isOwnAdminLogin,
+            severity: isOwnAdminLogin ? 'normal' : 'medium',
+            severityLabel: isOwnAdminLogin ? 'Normal admin login' : 'Medium',
+          },
+        }).catch(() => {});
         await createSession(
           res,
           {
@@ -15734,30 +15825,71 @@ export default async function handler(req: any, res: any) {
           getSecuritySeenStateFromDb(),
         ]);
 
+        const configuredAdminEmail = getAdminEmail();
         // Unseen audit reports ONLY (permanently removed once seen_at is set in DB)
         const unseenReports = reports
           .filter((r) => !r.seen_at && !r.hidden_from_security && !seenState.seenIds.has(r.id))
-          .map((r) => ({
-            id: r.id,
-            source: 'audit_report',
-            created_at: r.created_at || r.finished_at,
-            seen_at: null,
-            summary: r.summary,
-            triggered_by: r.triggered_by,
-          }));
+          .map((r) => {
+            const failedChecks = Array.isArray(r.failed_checks)
+              ? r.failed_checks
+              : (Array.isArray(r.checks) ? r.checks.filter((c) => c.status === 'fail').map((c) => c.name) : []);
+            const failedDetails = Array.isArray(r.failed_details)
+              ? r.failed_details
+              : (Array.isArray(r.checks)
+                  ? r.checks.filter((c) => c.status === 'fail').map((c) => ({ name: c.name, details: c.details }))
+                  : []);
+            const warnChecks = Array.isArray(r.warn_checks)
+              ? r.warn_checks
+              : (Array.isArray(r.checks) ? r.checks.filter((c) => c.status === 'warn').map((c) => c.name) : []);
+            const failCount = failedChecks.length || Number(r.summary?.fail || 0);
+            const severity = failCount > 0 ? 'high' : warnChecks.length > 0 ? 'medium' : 'normal';
+            const message =
+              failedDetails.length > 0
+                ? `Failed checks: ${failedDetails.map((f) => `${f.name} (${f.details})`).join('; ')}`
+                : warnChecks.length > 0
+                ? `Warnings: ${warnChecks.join(', ')}`
+                : 'All audit checks passed';
+            return {
+              id: r.id,
+              source: 'audit_report',
+              created_at: r.created_at || r.finished_at,
+              seen_at: null,
+              summary: r.summary,
+              failed_checks: failedChecks,
+              failed_details: failedDetails,
+              warn_checks: warnChecks,
+              severity,
+              severityLabel: severity === 'high' ? 'High' : severity === 'medium' ? 'Medium' : 'Normal',
+              message,
+              triggered_by: r.triggered_by,
+            };
+          });
 
-        // Unseen security log alerts ONLY
-        const unseenLogAlerts = (Array.isArray(logs) ? logs : []).filter((l: any) => {
-          const isSec = /security|fail|lock|unauth|invalid|fraud|webhook-security/i.test(
-            `${l?.action || ''} ${l?.reason || ''} ${JSON.stringify(l?.details || {})}`
-          );
-          if (!isSec) return false;
-          const id = String(l?.id || '');
-          if (id && seenState.seenIds.has(id)) return false;
-          const ts = Date.parse(String(l?.timestamp || l?.created_at || '')) || 0;
-          if (seenState.seenBeforeMs > 0 && ts > 0 && ts <= seenState.seenBeforeMs) return false;
-          return true;
-        });
+        // Unseen security log alerts ONLY (normalized with IP, device, email, and severity)
+        const unseenLogAlerts = (Array.isArray(logs) ? logs : [])
+          .filter((l: any) => {
+            const isSec = /security|fail|lock|unauth|invalid|fraud|webhook-security|admin_login/i.test(
+              `${l?.action || ''} ${l?.reason || ''} ${JSON.stringify(l?.details || {})}`
+            );
+            if (!isSec) return false;
+            const id = String(l?.id || '');
+            if (id && seenState.seenIds.has(id)) return false;
+            const ts = Date.parse(String(l?.timestamp || l?.created_at || '')) || 0;
+            if (seenState.seenBeforeMs > 0 && ts > 0 && ts <= seenState.seenBeforeMs) return false;
+            return true;
+          })
+          .map((l: any) => {
+            const { severity, label } = classifySecuritySeverity(l, configuredAdminEmail);
+            return {
+              ...l,
+              source: 'security_log',
+              email: String(l?.targetEmail || l?.adminEmail || l?.details?.email || 'unknown'),
+              ip: String(l?.ip || l?.details?.ip || 'unknown'),
+              device: String(l?.details?.device || l?.details?.userAgent || 'unknown'),
+              severity,
+              severityLabel: label,
+            };
+          });
 
         const combined = [...unseenReports, ...unseenLogAlerts];
         res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -16076,6 +16208,11 @@ export default async function handler(req: any, res: any) {
           },
           { pass: 0, fail: 0, warn: 0 }
         );
+        const failedChecks = checks.filter((c) => c.status === 'fail');
+        const warnChecks = checks.filter((c) => c.status === 'warn');
+        const failedNames = failedChecks.map((c) => c.name);
+        const failedDetails = failedChecks.map((c) => ({ name: c.name, details: c.details }));
+        const warnNames = warnChecks.map((c) => c.name);
         const finished_at = new Date().toISOString();
         const reportRecord = {
           id: `aud_rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -16084,6 +16221,9 @@ export default async function handler(req: any, res: any) {
           finished_at,
           summary: { total: checks.length, ...summary },
           checks,
+          failed_checks: failedNames,
+          failed_details: failedDetails,
+          warn_checks: warnNames,
           triggered_by: adminAuth.email,
           seen_at: null,
           hidden_from_security: false,
@@ -16098,6 +16238,15 @@ export default async function handler(req: any, res: any) {
           started_at,
           finished_at,
           checks,
+          failed_checks: failedNames,
+          failed_details: failedDetails,
+          warn_checks: warnNames,
+          message:
+            failedNames.length > 0
+              ? `Failed checks: ${failedDetails.map((f) => `${f.name} (${f.details})`).join('; ')}`
+              : warnNames.length > 0
+              ? `Warnings: ${warnNames.join(', ')}`
+              : 'All audit checks passed.',
           summary: reportRecord.summary,
         });
       }
@@ -16346,7 +16495,24 @@ export default async function handler(req: any, res: any) {
               });
             }
             if (!verifyAdminCode(rawAdminCode)) {
+              const { device, userAgent } = parseClientDevice(req);
               const rlFail = await persistentRateLimit(lockKey, 5, 5 * 60 * 1000);
+              await recordAdminAuditLogEverywhere({
+                action: 'admin_login_failed',
+                adminEmail: rawFallbackEmail,
+                targetEmail: rawFallbackEmail,
+                reason: `Failed admin code sign-in from ${ip} on ${device}`,
+                ip,
+                details: {
+                  email: rawFallbackEmail,
+                  ip,
+                  device,
+                  userAgent,
+                  authMethod: 'admin_code',
+                  severity: 'high',
+                  severityLabel: 'High',
+                },
+              }).catch(() => {});
               if (!rlFail.allowed || rlFail.remaining <= 0) {
                 return res.status(429).json({
                   success: false,
@@ -16379,6 +16545,29 @@ export default async function handler(req: any, res: any) {
           }
 
           const user = await recordUserLogin(verifiedEmail, verifiedName);
+          if (isAdminSession || isAdminEmail(user.email)) {
+            const { device, userAgent } = parseClientDevice(req);
+            const isOwnAdminLogin = normalizeEmail(user.email) === normalizeEmail(getAdminEmail());
+            await recordAdminAuditLogEverywhere({
+              action: 'admin_login_success',
+              adminEmail: user.email,
+              targetEmail: user.email,
+              reason: isOwnAdminLogin
+                ? `Normal admin login (${user.email}) from ${ip} on ${device}`
+                : `Admin login (${user.email}) from ${ip} on ${device}`,
+              ip,
+              details: {
+                email: user.email,
+                ip,
+                device,
+                userAgent,
+                authMethod,
+                isOwnAdminLogin,
+                severity: isOwnAdminLogin ? 'normal' : 'medium',
+                severityLabel: isOwnAdminLogin ? 'Normal admin login' : 'Medium',
+              },
+            }).catch(() => {});
+          }
           await createSession(
             res,
             {
