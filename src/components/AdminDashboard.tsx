@@ -114,6 +114,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [auditReport, setAuditReport] = useState<any | null>(null);
   const [testPushRunning, setTestPushRunning] = useState(false);
   const [testPushResult, setTestPushResult] = useState<any | null>(null);
+  const [pushDiagRunning, setPushDiagRunning] = useState(false);
+  const [pushDiagResult, setPushDiagResult] = useState<any | null>(null);
+  const [expiryStatsRunning, setExpiryStatsRunning] = useState(false);
+  const [expiryStatsResult, setExpiryStatsResult] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
 
@@ -3275,7 +3279,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     setTestPushRunning(true);
                     setTestPushResult(null);
                     try {
-                      const res = await fetch('/api/app?action=test-push', {
+                      const res = await fetch('/api/app?action=sendTestPush', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         credentials: 'include',
@@ -3292,6 +3296,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer disabled:opacity-50 min-h-[44px]"
                 >
                   {testPushRunning ? 'Sending...' : 'Send Test Web Push'}
+                </button>
+                <button
+                  type="button"
+                  disabled={pushDiagRunning}
+                  onClick={async () => {
+                    setPushDiagRunning(true);
+                    setPushDiagResult(null);
+                    try {
+                      const res = await fetch('/api/app?action=pushDiagnostics', {
+                        method: 'GET',
+                        credentials: 'include',
+                        cache: 'no-store',
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      setPushDiagResult({ status: res.status, ...data });
+                    } catch (err: any) {
+                      setPushDiagResult({ ok: false, error: String(err?.message || err) });
+                    } finally {
+                      setPushDiagRunning(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold cursor-pointer disabled:opacity-50 min-h-[44px]"
+                >
+                  {pushDiagRunning ? 'Checking...' : 'Push Diagnostics'}
+                </button>
+                <button
+                  type="button"
+                  disabled={expiryStatsRunning}
+                  onClick={async () => {
+                    setExpiryStatsRunning(true);
+                    setExpiryStatsResult(null);
+                    try {
+                      const res = await fetch('/api/app?action=expiryStats', {
+                        method: 'GET',
+                        credentials: 'include',
+                        cache: 'no-store',
+                      });
+                      const data = await res.json().catch(() => ({}));
+                      setExpiryStatsResult({ status: res.status, ...data });
+                    } catch (err: any) {
+                      setExpiryStatsResult({ ok: false, error: String(err?.message || err) });
+                    } finally {
+                      setExpiryStatsRunning(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-zinc-700 hover:bg-zinc-600 text-white font-bold cursor-pointer disabled:opacity-50 min-h-[44px]"
+                >
+                  {expiryStatsRunning ? 'Loading...' : 'Expiry Stats'}
                 </button>
               </div>
               {auditReport && (
@@ -3310,13 +3362,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   )}
                 </div>
               )}
+              {pushDiagResult && (
+                <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-[11px] space-y-1">
+                  <div className={pushDiagResult.vapidConfigured ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    Push Diag — VAPID Pub: {String(Boolean(pushDiagResult.vapidPublicKeyPresent))} | VAPID Priv: {String(Boolean(pushDiagResult.vapidPrivateKeyPresent))} | Subject Valid: {String(Boolean(pushDiagResult.vapidSubjectValid))} | Admin Subs: {pushDiagResult.adminSubscriptionCount ?? 0} | Total Subs: {pushDiagResult.totalSubscriptionCount ?? 0} ({pushDiagResult.totalUsersWithSubscriptions ?? 0} users)
+                  </div>
+                  {pushDiagResult.vapidInitError && (
+                    <div className="text-rose-300">VAPID error: {pushDiagResult.vapidInitError}</div>
+                  )}
+                  <div className="text-zinc-300">
+                    Last Push:{' '}
+                    {pushDiagResult.lastPushResult
+                      ? `${pushDiagResult.lastPushResult.ok ? 'OK' : 'FAIL'} | sent: ${pushDiagResult.lastPushResult.sent}, failed: ${pushDiagResult.lastPushResult.failed}, subs: ${pushDiagResult.lastPushResult.subscriptionCount} @ ${pushDiagResult.lastPushResult.timestamp}${pushDiagResult.lastPushResult.error ? ` — ${pushDiagResult.lastPushResult.error}` : ''}`
+                      : 'No push attempts recorded yet'}
+                  </div>
+                </div>
+              )}
               {testPushResult && (
                 <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-[11px]">
                   <div className={testPushResult.ok ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
                     {testPushResult.ok
                       ? `Push PASS — sent: ${testPushResult.sent}, subs: ${testPushResult.subscriptionCount}, removed: ${testPushResult.removed}`
-                      : `Push FAIL — vapidConfigured: ${String(Boolean(testPushResult.vapidConfigured))}, subs: ${testPushResult.subscriptionCount ?? 0}, sent: ${testPushResult.sent ?? 0}, failed: ${testPushResult.failed ?? 0}${testPushResult.error ? ` — ${testPushResult.error}` : ''}`}
+                      : `Push FAIL — vapidConfigured: ${String(Boolean(testPushResult.vapidConfigured))}, pub: ${String(Boolean(testPushResult.vapidPublicKeyPresent))}, priv: ${String(Boolean(testPushResult.vapidPrivateKeyPresent))}, subs: ${testPushResult.subscriptionCount ?? 0}, sent: ${testPushResult.sent ?? 0}, failed: ${testPushResult.failed ?? 0}${testPushResult.error ? ` — ${testPushResult.error}` : ''}`}
                   </div>
+                </div>
+              )}
+              {expiryStatsResult && (
+                <div className="p-3 rounded-xl bg-black/60 border border-white/10 text-[11px] space-y-1">
+                  {expiryStatsResult.ok ? (
+                    <>
+                      <div className="text-amber-300 font-bold">
+                        Expiring &lt;24h: {expiryStatsResult.expiringWithin24h?.count ?? 0} | Expired Last 7d: {expiryStatsResult.expiredLast7Days?.count ?? 0} (checked {expiryStatsResult.totalUsersChecked ?? 0} users)
+                      </div>
+                      {Array.isArray(expiryStatsResult.expiringWithin24h?.items) &&
+                        expiryStatsResult.expiringWithin24h.items.length > 0 && (
+                          <div className="text-zinc-300">
+                            <span className="text-amber-400 font-semibold">Within 24h:</span>{' '}
+                            {expiryStatsResult.expiringWithin24h.items
+                              .map((it: any) => `${it.email} (${it.plan}, ${it.expiryIso})`)
+                              .join(' • ')}
+                          </div>
+                        )}
+                      {Array.isArray(expiryStatsResult.expiredLast7Days?.items) &&
+                        expiryStatsResult.expiredLast7Days.items.length > 0 && (
+                          <div className="text-zinc-300">
+                            <span className="text-rose-400 font-semibold">Expired 7d:</span>{' '}
+                            {expiryStatsResult.expiredLast7Days.items
+                              .map((it: any) => `${it.email} (${it.plan}, ${it.expiryIso})`)
+                              .join(' • ')}
+                          </div>
+                        )}
+                    </>
+                  ) : (
+                    <div className="text-rose-400 font-bold">
+                      Expiry Stats error: {expiryStatsResult.error || 'failed'}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

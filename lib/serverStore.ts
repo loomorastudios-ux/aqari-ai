@@ -3454,6 +3454,69 @@ export async function updateEnterpriseInquiryStatusInDb(params: {
   });
 }
 
+export async function deleteEnterpriseInquiryInDb(rawRequestId: string): Promise<{
+  ok: boolean;
+  status: number;
+  code?: string;
+  error?: string;
+  deleted?: any;
+  remainingCount?: number;
+}> {
+  const requestId = String(rawRequestId || '').trim();
+  if (!requestId) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'MISSING_REQUEST_ID',
+      error: 'requestId is required.',
+    };
+  }
+  return withRedis(async (redis) => {
+    const raw = await redis.get<string>(ENTERPRISE_INQUIRIES_KEY);
+    const parsed = safeParseJson<any[]>(raw);
+    const list = Array.isArray(parsed) ? parsed : [];
+    const idx = list.findIndex(
+      (item: any) =>
+        String(item?.id || '').trim() === requestId ||
+        String(item?.requestId || '').trim() === requestId
+    );
+    if (idx === -1) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'NOT_FOUND',
+        error: `Enterprise request "${requestId}" not found.`,
+      };
+    }
+    const target = list[idx];
+    const rawStatus = String(target?.status || 'PENDING').toUpperCase();
+    const hasVerifiedWebhook = Boolean(
+      target?.paymentVerifiedViaWebhook === true && (target?.paddleTxnId || target?.orderId)
+    );
+    const isPaidOrActive =
+      rawStatus === 'PAID' ||
+      hasVerifiedWebhook ||
+      Boolean(target?.paidAt) ||
+      ((rawStatus === 'ACTIVE' || rawStatus === 'APPROVED') && hasVerifiedWebhook);
+    if (isPaidOrActive) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'CANNOT_DELETE_PAID',
+        error: 'Cannot delete a PAID/verified enterprise request. Only PENDING, LINK_SENT, or REJECTED requests can be deleted.',
+      };
+    }
+    const nextList = list.filter((_, i) => i !== idx);
+    await redis.set(ENTERPRISE_INQUIRIES_KEY, JSON.stringify(nextList));
+    return {
+      ok: true,
+      status: 200,
+      deleted: target,
+      remainingCount: nextList.length,
+    };
+  });
+}
+
 export function isTestEnterpriseRequestRecord(item: any): boolean {
   if (!item || typeof item !== 'object') return false;
   if (item.isTest === true || item.test_mode === true || item.test === true) return true;
@@ -5722,6 +5785,92 @@ export async function getPushSubscriptionsFromDb(
     });
   } catch {
     return [];
+  }
+}
+
+export interface LastPushResultRecord {
+  ok: boolean;
+  configured: boolean;
+  targetEmail: string;
+  title?: string;
+  subscriptionCount: number;
+  sent: number;
+  removed: number;
+  failed: number;
+  statusCode?: number | null;
+  error?: string | null;
+  timestamp: string;
+}
+
+const LAST_PUSH_RESULT_KEY = 'aqari:last_push_result:v1';
+let lastPushResultMemory: LastPushResultRecord | null = null;
+
+export async function saveLastPushResultInDb(record: LastPushResultRecord): Promise<void> {
+  lastPushResultMemory = record;
+  try {
+    await withRedis(async (redis) => {
+      await redis.set(LAST_PUSH_RESULT_KEY, JSON.stringify(record), {
+        ex: 90 * 24 * 60 * 60,
+      });
+    });
+  } catch {
+    // Keep memory copy if Redis is transiently unavailable
+  }
+}
+
+export async function getLastPushResultFromDb(): Promise<LastPushResultRecord | null> {
+  try {
+    const stored = await withRedis(async (redis) => {
+      const raw = await redis.get<string>(LAST_PUSH_RESULT_KEY);
+      return safeParseJson<LastPushResultRecord>(raw);
+    });
+    if (stored && stored.timestamp) return stored;
+  } catch {
+    // Fall back to memory copy
+  }
+  return lastPushResultMemory;
+}
+
+export async function getPushSubscriptionSummaryFromDb(): Promise<{
+  totalUsersWithSubscriptions: number;
+  totalSubscriptionCount: number;
+  byEmail: Array<{ email: string; count: number; latestDevice: string | null; updatedAt: string | null }>;
+}> {
+  try {
+    return await withRedis(async (redis) => {
+      const keys = (await (redis as any).keys?.('aqari:push_subs:v1:*')) || [];
+      if (!Array.isArray(keys) || keys.length === 0) {
+        return { totalUsersWithSubscriptions: 0, totalSubscriptionCount: 0, byEmail: [] };
+      }
+      const byEmail: Array<{ email: string; count: number; latestDevice: string | null; updatedAt: string | null }> = [];
+      let totalSubscriptionCount = 0;
+      for (const key of keys.slice(0, 200)) {
+        const raw = await redis.get<string>(String(key));
+        const parsed = safeParseJson<StoredPushSubscription[]>(raw);
+        const list = Array.isArray(parsed) ? parsed : [];
+        const valid = list.filter((record) => {
+          const ep = String(record?.subscription?.endpoint || '').trim();
+          return Boolean(ep && /^https:\/\//i.test(ep) && record?.subscription?.keys?.p256dh && record?.subscription?.keys?.auth);
+        });
+        if (valid.length > 0) {
+          const email = String(key).replace(/^aqari:push_subs:v1:/, '');
+          totalSubscriptionCount += valid.length;
+          byEmail.push({
+            email,
+            count: valid.length,
+            latestDevice: valid[0]?.device || null,
+            updatedAt: valid[0]?.updated_at || null,
+          });
+        }
+      }
+      return {
+        totalUsersWithSubscriptions: byEmail.length,
+        totalSubscriptionCount,
+        byEmail,
+      };
+    });
+  } catch {
+    return { totalUsersWithSubscriptions: 0, totalSubscriptionCount: 0, byEmail: [] };
   }
 }
 

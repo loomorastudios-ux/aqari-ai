@@ -18,19 +18,70 @@ import {
 // library issues NEVER crash login, payments, stats, or health.
 function getVapidPublicKey(): string {
   try {
-    return String(process?.env?.VAPID_PUBLIC_KEY || '').replace(/^["']|["']$/g, '').trim();
+    return String(process?.env?.VAPID_PUBLIC_KEY || '')
+      .replace(/^["']|["']$/g, '')
+      .replace(/\s+/g, '')
+      .trim();
   } catch {
     return '';
   }
 }
 function isWebPushConfigured(): boolean {
   try {
-    const pub = String(process?.env?.VAPID_PUBLIC_KEY || '').replace(/^["']|["']$/g, '').trim();
-    const priv = String(process?.env?.VAPID_PRIVATE_KEY || '').replace(/^["']|["']$/g, '').trim();
+    const pub = String(process?.env?.VAPID_PUBLIC_KEY || '')
+      .replace(/^["']|["']$/g, '')
+      .replace(/\s+/g, '')
+      .trim();
+    const priv = String(process?.env?.VAPID_PRIVATE_KEY || '')
+      .replace(/^["']|["']$/g, '')
+      .replace(/\s+/g, '')
+      .trim();
     return Boolean(pub && priv);
   } catch {
     return false;
   }
+}
+async function getWebPushDiagnosticsSafe(): Promise<{
+  vapidPublicKeyPresent: boolean;
+  vapidPrivateKeyPresent: boolean;
+  vapidConfigured: boolean;
+  vapidSubject: string;
+  vapidSubjectValid: boolean;
+  vapidInitError: string | null;
+}> {
+  try {
+    const mod = await import('../lib/webPush.js');
+    if (typeof mod?.getVapidDiagnostics === 'function') {
+      return mod.getVapidDiagnostics();
+    }
+  } catch {
+    // Fallback below
+  }
+  const pub = Boolean(getVapidPublicKey());
+  const priv = Boolean(
+    String(process?.env?.VAPID_PRIVATE_KEY || '')
+      .replace(/^["']|["']$/g, '')
+      .replace(/\s+/g, '')
+      .trim()
+  );
+  const rawSub = String(process?.env?.VAPID_SUBJECT || '')
+    .replace(/^["']|["']$/g, '')
+    .trim();
+  const subject = rawSub
+    ? /^mailto:|^https:\/\//i.test(rawSub)
+      ? rawSub
+      : rawSub.includes('@')
+      ? `mailto:${rawSub}`
+      : rawSub
+    : 'mailto:loomorastudios@gmail.com';
+  return {
+    vapidPublicKeyPresent: pub,
+    vapidPrivateKeyPresent: priv,
+    vapidConfigured: pub && priv,
+    vapidSubject: subject,
+    vapidSubjectValid: /^mailto:[^\s@]+@[^\s@]+\.[^\s@]+$|^https:\/\/[^\s]+$/i.test(subject),
+    vapidInitError: !pub || !priv ? 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing in server environment.' : null,
+  };
 }
 async function sendWebPushToUser(params: {
   email: string;
@@ -48,17 +99,32 @@ async function sendWebPushToUser(params: {
   failed: number;
   deduped?: boolean;
   subscriptionCount?: number;
+  statusCode?: number | null;
   error?: string;
 }> {
   try {
     if (!isWebPushConfigured()) {
+      const error = 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing on the server.';
+      await saveLastPushResultInDb({
+        ok: false,
+        configured: false,
+        targetEmail: String(params.email || '').trim().toLowerCase(),
+        title: String(params.title || '').slice(0, 80),
+        subscriptionCount: 0,
+        sent: 0,
+        removed: 0,
+        failed: 0,
+        statusCode: null,
+        error,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
       return {
         configured: false,
         subscriptionCount: 0,
         sent: 0,
         removed: 0,
         failed: 0,
-        error: 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing on the server.',
+        error,
       };
     }
     const mod = await import('../lib/webPush.js');
@@ -121,6 +187,7 @@ import {
   appendEnterpriseInquiryToDb as appendEnterpriseInquiryStoreDb,
   getEnterpriseInquiriesFromDb as getEnterpriseInquiriesStoreDb,
   updateEnterpriseInquiryStatusInDb,
+  deleteEnterpriseInquiryInDb,
   auditAndCleanupEnterpriseRequestsInDb,
   readEnterpriseOrgFromDb as readEnterpriseOrgStoreDb,
   saveEnterpriseOrgToDb as saveEnterpriseOrgStoreDb,
@@ -161,6 +228,9 @@ import {
   markAllNotificationsReadInDb,
   savePushSubscriptionInDb,
   getPushSubscriptionsFromDb,
+  saveLastPushResultInDb,
+  getLastPushResultFromDb,
+  getPushSubscriptionSummaryFromDb,
   markMarketingUnsubscribedInDb,
   updateFeedbackMetaInDb,
   updateThreadMetaInDb,
@@ -6111,6 +6181,15 @@ export default async function handler(req: any, res: any) {
             'vapid-public-key',
             'test-push',
             'sendTestPush',
+            'pushDiagnostics',
+            'push-diagnostics',
+            'adminPushDiagnostics',
+            'deleteEnterpriseRequest',
+            'admin-delete-enterprise-request',
+            'adminDeleteEnterpriseRequest',
+            'expiryStats',
+            'expiry-stats',
+            'adminExpiryStats',
             'sendMessage',
             'getMessages',
             'getOverviewStats',
@@ -7016,6 +7095,51 @@ export default async function handler(req: any, res: any) {
         });
       }
 
+      case 'pushdiagnostics':
+      case 'push-diagnostics':
+      case 'adminpushdiagnostics': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        const adminEmail = normalizeEmail(getAdminEmail());
+        const targetEmail = normalizeEmail(
+          String(getQueryParam(req, url, 'email') || parsedBody?.email || adminEmail).trim()
+        );
+        const [vapidDiag, adminSubs, targetSubs, summary, lastPushResult] = await Promise.all([
+          getWebPushDiagnosticsSafe(),
+          getPushSubscriptionsFromDb(adminEmail).catch(() => []),
+          getPushSubscriptionsFromDb(targetEmail).catch(() => []),
+          getPushSubscriptionSummaryFromDb(),
+          getLastPushResultFromDb(),
+        ]);
+        const countValid = (list: any[]) =>
+          list.filter((r) => {
+            const ep = String(r?.subscription?.endpoint || '').trim();
+            return Boolean(ep && /^https:\/\//i.test(ep) && r?.subscription?.keys?.p256dh && r?.subscription?.keys?.auth);
+          }).length;
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          ...vapidDiag,
+          adminEmail,
+          adminSubscriptionCount: countValid(adminSubs),
+          targetEmail,
+          targetSubscriptionCount: countValid(targetSubs),
+          totalUsersWithSubscriptions: summary.totalUsersWithSubscriptions,
+          totalSubscriptionCount: summary.totalSubscriptionCount,
+          subscriptionsByUser: summary.byEmail,
+          lastPushResult: lastPushResult || null,
+        });
+      }
+
       case 'test-push':
       case 'testpush':
       case 'sendtestpush': {
@@ -7042,24 +7166,46 @@ export default async function handler(req: any, res: any) {
           isCallerAdmin && requestedTarget
             ? requestedTarget
             : normalizeEmail(sessionEmail || getAdminEmail());
-        const storedSubs = await getPushSubscriptionsFromDb(targetEmail).catch(() => []);
+        const [vapidDiag, storedSubs] = await Promise.all([
+          getWebPushDiagnosticsSafe(),
+          getPushSubscriptionsFromDb(targetEmail).catch(() => []),
+        ]);
         const validSubCount = storedSubs.filter((r) => {
           const ep = String(r?.subscription?.endpoint || '').trim();
           return Boolean(ep && /^https:\/\//i.test(ep) && r?.subscription?.keys?.p256dh && r?.subscription?.keys?.auth);
         }).length;
-        const vapidConfigured = isWebPushConfigured();
-        if (!vapidConfigured) {
+        if (!vapidDiag.vapidConfigured || !vapidDiag.vapidSubjectValid) {
+          const error =
+            vapidDiag.vapidInitError ||
+            (!vapidDiag.vapidSubjectValid
+              ? `Invalid VAPID_SUBJECT: "${vapidDiag.vapidSubject}"`
+              : 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing in server environment.');
+          const record = {
+            ok: false,
+            configured: false,
+            targetEmail,
+            title: 'DARZONIQ Test Push',
+            subscriptionCount: validSubCount,
+            sent: 0,
+            removed: 0,
+            failed: 0,
+            statusCode: null,
+            error,
+            timestamp: new Date().toISOString(),
+          };
+          await saveLastPushResultInDb(record).catch(() => {});
           return res.status(200).json({
             ok: false,
             success: false,
             configured: false,
-            vapidConfigured: false,
+            ...vapidDiag,
             targetEmail,
             subscriptionCount: validSubCount,
             sent: 0,
             removed: 0,
             failed: 0,
-            error: 'VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing in server environment.',
+            lastPushResult: record,
+            error,
           });
         }
         const pushRes = await sendWebPushToUser({
@@ -7069,17 +7215,115 @@ export default async function handler(req: any, res: any) {
           url: isCallerAdmin ? '/admin' : '/app',
           tag: `darzoniq-test-push-${Date.now()}`,
         });
+        const lastPushResult = await getLastPushResultFromDb().catch(() => null);
         return res.status(200).json({
           ok: pushRes.sent > 0,
           success: pushRes.sent > 0,
           configured: pushRes.configured,
-          vapidConfigured,
+          ...vapidDiag,
           targetEmail,
           subscriptionCount: pushRes.subscriptionCount ?? validSubCount,
           sent: pushRes.sent,
           removed: pushRes.removed,
           failed: pushRes.failed,
+          statusCode: pushRes.statusCode ?? null,
+          lastPushResult,
           ...(pushRes.error ? { error: pushRes.error } : {}),
+        });
+      }
+
+      case 'expirystats':
+      case 'expiry-stats':
+      case 'adminexpirystats':
+      case 'admin-expiry-stats': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        const allUsers = await getAllUsersFromAppDb();
+        const nowMs = Date.now();
+        const oneDayMs = 24 * 60 * 60 * 1000;
+        const sevenDaysMs = 7 * oneDayMs;
+        const parseExpiryMs = (u: any): number => {
+          const candidates = [u?.license_end, u?.contract_end_date, u?.subscription_end, u?.expiry_date];
+          for (const raw of candidates) {
+            if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+            if (typeof raw === 'string' && raw.trim()) {
+              const num = Number(raw.trim());
+              if (Number.isFinite(num) && num > 1_000_000_000_000) return num;
+              const parsed = Date.parse(raw.trim());
+              if (Number.isFinite(parsed) && parsed > 0) return parsed;
+            }
+          }
+          return 0;
+        };
+        const expiringWithin24hItems: Array<{
+          email: string;
+          plan: string;
+          expiryMs: number;
+          expiryIso: string;
+          hoursLeft: number;
+        }> = [];
+        const expiredLast7DaysItems: Array<{
+          email: string;
+          plan: string;
+          expiryMs: number;
+          expiryIso: string;
+          daysAgo: number;
+        }> = [];
+        for (const u of allUsers) {
+          const email = normalizeEmail(String(u?.email || ''));
+          if (!email) continue;
+          const pk = normalizePlanKey(u?.plan);
+          if (pk === 'free') continue;
+          const endMs = parseExpiryMs(u);
+          if (endMs <= 0) continue;
+          const expiryIso = new Date(endMs).toISOString();
+          if (endMs > nowMs && endMs - nowMs <= oneDayMs) {
+            expiringWithin24hItems.push({
+              email,
+              plan: pk,
+              expiryMs: endMs,
+              expiryIso,
+              hoursLeft: Math.round(((endMs - nowMs) / (60 * 60 * 1000)) * 10) / 10,
+            });
+          } else if (endMs <= nowMs && nowMs - endMs <= sevenDaysMs) {
+            expiredLast7DaysItems.push({
+              email,
+              plan: pk,
+              expiryMs: endMs,
+              expiryIso,
+              daysAgo: Math.round(((nowMs - endMs) / oneDayMs) * 10) / 10,
+            });
+          }
+        }
+        expiringWithin24hItems.sort((a, b) => a.expiryMs - b.expiryMs);
+        expiredLast7DaysItems.sort((a, b) => b.expiryMs - a.expiryMs);
+        res?.setHeader?.('Cache-Control', 'no-store, no-cache, must-revalidate');
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          source: 'redis_real_entitlements',
+          computedAt: new Date(nowMs).toISOString(),
+          totalUsersChecked: allUsers.length,
+          expiring24hCount: expiringWithin24hItems.length,
+          expiredLast7dCount: expiredLast7DaysItems.length,
+          expiringWithin24h: {
+            count: expiringWithin24hItems.length,
+            emails: expiringWithin24hItems.map((i) => i.email),
+            items: expiringWithin24hItems,
+          },
+          expiredLast7Days: {
+            count: expiredLast7DaysItems.length,
+            emails: expiredLast7DaysItems.map((i) => i.email),
+            items: expiredLast7DaysItems,
+          },
         });
       }
 
@@ -7507,6 +7751,62 @@ export default async function handler(req: any, res: any) {
           ok: true,
           success: true,
           ...report,
+        });
+      }
+
+      case 'admindeleteenterpriserequest':
+      case 'admin-delete-enterprise-request':
+      case 'deleteenterpriserequest':
+      case 'delete-enterprise-request': {
+        const adminAuth = await verifyAdminCodeRequest(req, parsedBody, url);
+        if (!adminAuth.ok) {
+          return res.status(adminAuth.status).json({
+            ok: false,
+            success: false,
+            error: adminAuth.error,
+            ...(adminAuth.code ? { code: adminAuth.code } : {}),
+            ...(adminAuth.missing ? { missing: adminAuth.missing } : {}),
+          });
+        }
+        if (req.method !== 'DELETE' && req.method !== 'POST') {
+          return res.status(405).json({ ok: false, success: false, error: 'Method not allowed' });
+        }
+        const requestId = String(
+          parsedBody?.requestId ||
+            parsedBody?.id ||
+            getQueryParam(req, url, 'requestId') ||
+            getQueryParam(req, url, 'id') ||
+            ''
+        ).trim();
+        const result = await deleteEnterpriseInquiryInDb(requestId);
+        if (!result.ok) {
+          return res.status(result.status).json({
+            ok: false,
+            success: false,
+            code: result.code,
+            error: result.error,
+          });
+        }
+        await recordAdminAuditLogEverywhere({
+          action: 'admin-delete-enterprise-request',
+          adminEmail: adminAuth.email,
+          targetEmail: String(result.deleted?.corporateEmail || result.deleted?.email || 'unknown'),
+          reason: `Deleted enterprise request ${requestId} (prior status: ${String(result.deleted?.status || 'PENDING')})`,
+          details: {
+            requestId,
+            deletedStatus: result.deleted?.status || 'PENDING',
+            remainingCount: result.remainingCount,
+            via: adminAuth.via,
+          },
+          ip: getClientIp(req),
+        }).catch(() => {});
+        await invalidateAdminStatsCache().catch(() => {});
+        return res.status(200).json({
+          ok: true,
+          success: true,
+          deletedId: requestId,
+          deletedStatus: result.deleted?.status || 'PENDING',
+          remainingCount: result.remainingCount,
         });
       }
 
@@ -22208,6 +22508,15 @@ Return JSON with:
             'vapid-public-key',
             'test-push',
             'sendTestPush',
+            'pushDiagnostics',
+            'push-diagnostics',
+            'adminPushDiagnostics',
+            'deleteEnterpriseRequest',
+            'admin-delete-enterprise-request',
+            'adminDeleteEnterpriseRequest',
+            'expiryStats',
+            'expiry-stats',
+            'adminExpiryStats',
             'acceptTerms',
             'unsubscribe',
             'exportMyData',
