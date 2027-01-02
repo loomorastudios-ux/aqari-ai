@@ -1,15 +1,20 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ShieldCheck, FileText, Loader2, Ban, Calendar } from 'lucide-react';
 import { toEnglishDigits } from '../utils/formatters';
+import { computeAgeFromDob } from '../utils/ageGateState';
 
 interface AgeTermsGateModalProps {
-  userEmail: string;
+  mode?: 'guest' | 'account';
+  userEmail?: string;
   lang?: 'en' | 'ar';
+  initialDob?: string;
   initialUnderageBlocked?: boolean;
   sessionError?: string | null;
   onAccepted: (payload: { acceptedAt: string; birthYear: number; ageConfirmedAt: string }) => void;
+  onGuestAccepted?: (payload: { dob: string; birthYear: number; acceptedAt: string }) => void;
+  onGuestUnderageBlocked?: (payload: { dob: string; birthYear: number; acceptedAt: string }) => void;
   onOpenLegal: (slug: 'terms' | 'privacy') => void;
-  onSignOut: () => void;
+  onSignOut?: () => void;
 }
 
 function formatDobEnglish(raw: string): string {
@@ -20,23 +25,34 @@ function formatDobEnglish(raw: string): string {
 }
 
 export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
-  userEmail,
+  mode = 'account',
+  userEmail = '',
   lang = 'en',
+  initialDob = '',
   initialUnderageBlocked = false,
   sessionError = null,
   onAccepted,
+  onGuestAccepted,
+  onGuestUnderageBlocked,
   onOpenLegal,
   onSignOut,
 }) => {
   const isAr = lang === 'ar';
-  const [dob, setDob] = useState('');
+  const isGuest = mode === 'guest';
+  const [dob, setDob] = useState(() => (initialDob ? formatDobEnglish(initialDob) : ''));
   const [checked, setChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [underageBlocked, setUnderageBlocked] = useState(Boolean(initialUnderageBlocked));
 
+  useEffect(() => {
+    if (initialUnderageBlocked) {
+      setUnderageBlocked(true);
+    }
+  }, [initialUnderageBlocked]);
+
   // Block Escape key and prevent any accidental modal dismissal
-  React.useEffect(() => {
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -61,9 +77,44 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
       }
       return;
     }
+
+    const dobCheck = computeAgeFromDob(dobNormalized);
+    if (!dobCheck.valid || typeof dobCheck.birthYear !== 'number') {
+      setError(
+        isAr
+          ? 'يرجى إدخال تاريخ ميلاد صحيح في الماضي.'
+          : dobCheck.error || 'Please enter a valid past date of birth.'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (isGuest) {
+      if (!dobCheck.isAdult) {
+        setUnderageBlocked(true);
+        setError(
+          isAr
+            ? 'منصة دارزونيك مخصصة حصرياً لمن أعمارهم 18 عاماً فأكثر.'
+            : 'DARZONIQ AI is strictly for users 18 years or older.'
+        );
+        onGuestUnderageBlocked?.({
+          dob: dobNormalized,
+          birthYear: dobCheck.birthYear,
+          acceptedAt: nowIso,
+        });
+        return;
+      }
+      onGuestAccepted?.({
+        dob: dobNormalized,
+        birthYear: dobCheck.birthYear,
+        acceptedAt: nowIso,
+      });
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
-    const nowIso = new Date().toISOString();
     try {
       const res = await fetch('/api/app?action=acceptTerms', {
         method: 'POST',
@@ -143,13 +194,15 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
                 : 'DARZONIQ AI is strictly for users 18 years or older per our Terms of Service. Access and purchases are permanently blocked for this account.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="min-h-[44px] w-full rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-sm font-bold text-white cursor-pointer transition"
-          >
-            {isAr ? 'تسجيل الخروج' : 'Sign Out'}
-          </button>
+          {!isGuest && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="min-h-[44px] w-full rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-sm font-bold text-white cursor-pointer transition"
+            >
+              {isAr ? 'تسجيل الخروج' : 'Sign Out'}
+            </button>
+          )}
         </div>
       </div>
     );
@@ -316,13 +369,15 @@ export const AgeTermsGateModal: React.FC<AgeTermsGateModalProps> = ({
               </>
             )}
           </button>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="min-h-[40px] w-full rounded-xl border border-white/10 bg-transparent px-4 py-2 text-xs text-zinc-400 hover:bg-white/[0.05] hover:text-white cursor-pointer"
-          >
-            {isAr ? 'تسجيل الخروج' : 'Sign out'}
-          </button>
+          {!isGuest && onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="min-h-[40px] w-full rounded-xl border border-white/10 bg-transparent px-4 py-2 text-xs text-zinc-400 hover:bg-white/[0.05] hover:text-white cursor-pointer"
+            >
+              {isAr ? 'تسجيل الخروج' : 'Sign out'}
+            </button>
+          )}
         </div>
       </div>
     </div>

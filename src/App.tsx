@@ -1,5 +1,5 @@
 // © 2026 Loomora Studios - DARZONIQ™ - All rights reserved. Unauthorized copying prohibited.
-import React, { useState, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import Lenis from 'lenis';
 import { CurrencyCode, PropertyListing, RemoteConfig, User, MarketMatrixRow } from './types';
 import {
@@ -71,6 +71,14 @@ const AdminDashboard = React.lazy(() =>
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { IOSInstallBanner } from './components/IOSInstallBanner';
 import { AgeTermsGateModal } from './components/AgeTermsGateModal';
+import {
+  AgeGateStatus,
+  PendingGuestAge,
+  resolveServerAgeGateStatus,
+  savePendingGuestAge,
+  loadPendingGuestAge,
+  clearPendingGuestAge,
+} from './utils/ageGateState';
 import { CookieConsentBanner, openCookiePreferences } from './components/CookieConsentBanner';
 import { checkAndSendExpiryEmail } from './utils/emailService';
 import { formatAnalysisDateGB } from './utils/formatters';
@@ -372,8 +380,20 @@ function AppContent() {
       underageBlocked: false,
     };
   });
-  const [ageVerifiedServer, setAgeVerifiedServer] = useState(false);
+  const [splashDone, setSplashDone] = useState<boolean>(false);
+  const handleSplashComplete = useCallback(() => {
+    setSplashDone(true);
+  }, []);
+  const [ageGateStatus, setAgeGateStatus] = useState<AgeGateStatus>('unknown');
+  const ageGateStatusRef = useRef<AgeGateStatus>(ageGateStatus);
+  ageGateStatusRef.current = ageGateStatus;
+  const [ageGateUnderageBlocked, setAgeGateUnderageBlocked] = useState<boolean>(() =>
+    Boolean(loadPendingGuestAge()?.isUnder18)
+  );
   const [ageGateSessionError, setAgeGateSessionError] = useState<string | null>(null);
+  const [legalOverlaySlug, setLegalOverlaySlug] = useState<'terms' | 'privacy' | null>(null);
+  const ageSaveInFlightRef = useRef(false);
+  const guestPendingDobRef = useRef<PendingGuestAge | null>(loadPendingGuestAge());
 
   const [demoSlug, setDemoSlug] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -572,7 +592,7 @@ function AppContent() {
       setIsAuthOpen(true);
       return;
     }
-    if (!ageVerifiedServer || !user.birthYear || !user.ageConfirmedAt || user.underageBlocked) {
+    if (ageGateStatus !== 'confirmed' || !user.birthYear || !user.ageConfirmedAt || user.underageBlocked) {
       window.scrollTo(0, 0);
       return;
     }
@@ -1616,23 +1636,111 @@ function AppContent() {
     }
 
     if (!resolvedUser) {
-      setAgeVerifiedServer(false);
+      setAgeGateStatus('unconfirmed');
       return;
     }
 
-    const serverConfirmedAge = Boolean(
-      typeof resolvedUser.birthYear === 'number' &&
-        resolvedUser.birthYear >= 1900 &&
-        Boolean(resolvedUser.ageConfirmedAt) &&
-        !resolvedUser.underageBlocked
-    );
-    setAgeVerifiedServer(serverConfirmedAge);
-    setAgeGateSessionError(null);
+    const serverAgeStatus = resolveServerAgeGateStatus({
+      birthYear: resolvedUser.birthYear,
+      ageConfirmedAt: resolvedUser.ageConfirmedAt,
+      underageBlocked: resolvedUser.underageBlocked,
+      ageRequired: (authTokens?.sessionPayload as any)?.ageRequired,
+    });
 
-    if (!serverConfirmedAge) {
-      // Must complete age verification before terminal access
+    if (serverAgeStatus === 'confirmed') {
+      clearPendingGuestAge();
+      guestPendingDobRef.current = null;
+      setAgeGateUnderageBlocked(false);
+      setAgeGateSessionError(null);
+      setAgeGateStatus('confirmed');
+    } else if (resolvedUser.underageBlocked) {
+      clearPendingGuestAge();
+      guestPendingDobRef.current = null;
+      setAgeGateUnderageBlocked(true);
+      setAgeGateSessionError(null);
+      setAgeGateStatus('unconfirmed');
       window.scrollTo(0, 0);
       return;
+    } else {
+      const pendingGuest = guestPendingDobRef.current || loadPendingGuestAge();
+      if (pendingGuest && !pendingGuest.isUnder18) {
+        ageSaveInFlightRef.current = true;
+        setAgeGateStatus('unknown');
+        setAgeGateSessionError(null);
+        try {
+          const saveRes = await fetch('/api/app?action=acceptTerms', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            cache: 'no-store',
+            body: JSON.stringify({
+              email: resolvedUser.email,
+              dob: pendingGuest.dob,
+              ageConfirmed18Plus: true,
+              termsAccepted: true,
+            }),
+          });
+          const saveData = await saveRes.json().catch(() => ({}));
+          if (saveRes.status === 403 && (saveData?.code === 'UNDER_18_BLOCKED' || saveData?.underage_blocked)) {
+            clearPendingGuestAge();
+            guestPendingDobRef.current = null;
+            setAgeGateUnderageBlocked(true);
+            setAgeGateSessionError(
+              saveData?.error ||
+                'DARZONIQ AI is strictly for users 18 years or older. Your account has been closed.'
+            );
+            setAgeGateStatus('unconfirmed');
+            window.scrollTo(0, 0);
+            return;
+          }
+          if (
+            saveRes.ok &&
+            saveData?.ok !== false &&
+            typeof saveData?.birthYear === 'number' &&
+            saveData.birthYear >= 1900 &&
+            saveData?.ageConfirmedAt
+          ) {
+            const persistedUser: User = {
+              ...resolvedUser,
+              birthYear: Math.floor(saveData.birthYear),
+              ageConfirmedAt: String(saveData.ageConfirmedAt),
+              termsAcceptedAt: String(saveData.terms_accepted_at || saveData.ageConfirmedAt),
+              ageConfirmed18Plus: true,
+              underageBlocked: false,
+            };
+            handleSaveUser(persistedUser);
+            resolvedUser = persistedUser;
+            clearPendingGuestAge();
+            guestPendingDobRef.current = null;
+            setAgeGateUnderageBlocked(false);
+            setAgeGateSessionError(null);
+            setAgeGateStatus('confirmed');
+          } else {
+            setAgeGateSessionError(
+              saveData?.error ||
+                'Could not save your pending date of birth to your account. Please confirm again.'
+            );
+            setAgeGateStatus('unconfirmed');
+            window.scrollTo(0, 0);
+            return;
+          }
+        } catch {
+          setAgeGateSessionError(
+            'Network error saving your date of birth to your account. Please confirm again.'
+          );
+          setAgeGateStatus('unconfirmed');
+          window.scrollTo(0, 0);
+          return;
+        } finally {
+          ageSaveInFlightRef.current = false;
+        }
+      } else {
+        setAgeGateUnderageBlocked(false);
+        setAgeGateSessionError(null);
+        setAgeGateStatus('unconfirmed');
+        window.scrollTo(0, 0);
+        return;
+      }
     }
 
     window.history.pushState({}, '', '/app');
@@ -1652,9 +1760,13 @@ function AppContent() {
       removeRememberedAccount(user.email);
     }
     clearSession();
+    clearPendingGuestAge();
+    guestPendingDobRef.current = null;
     setUser(null);
-    setAgeVerifiedServer(false);
+    setAgeGateUnderageBlocked(false);
     setAgeGateSessionError(null);
+    setLegalOverlaySlug(null);
+    setAgeGateStatus('unconfirmed');
     setAnalysesHistory([]);
     setExpiredFromPlan(null);
     setTerminalToast(null);
@@ -1669,6 +1781,7 @@ function AppContent() {
   // Server-authoritative /api/app?action=me Sync: ALWAYS use verified HttpOnly session cookie
   useEffect(() => {
     const syncMeFromServer = async () => {
+      if (ageSaveInFlightRef.current) return;
       try {
         const res = await fetch(`/api/app?action=me&t=${Date.now()}`, {
           credentials: 'include',
@@ -1676,36 +1789,83 @@ function AppContent() {
         });
 
         if (res.status === 401) {
+          if (ageSaveInFlightRef.current) return;
           if (user?.email) {
-            if (!ageVerifiedServer) {
+            if (ageGateStatusRef.current !== 'confirmed') {
               // Do NOT auto-dismiss the age gate on transient 401 — keep blocking and ask to sign out/retry.
               setAgeGateSessionError('Session could not be verified. Please sign out and sign in again to complete age confirmation.');
+              setAgeGateStatus('unconfirmed');
             } else {
               clearSession();
               setUser(null);
-              setAgeVerifiedServer(false);
+              const pending = guestPendingDobRef.current || loadPendingGuestAge();
+              if (pending?.isUnder18) {
+                setAgeGateUnderageBlocked(true);
+                setAgeGateStatus('unconfirmed');
+              } else if (pending && !pending.isUnder18) {
+                setAgeGateStatus('confirmed');
+              } else {
+                setAgeGateStatus('unconfirmed');
+              }
+            }
+          } else {
+            const pending = guestPendingDobRef.current || loadPendingGuestAge();
+            guestPendingDobRef.current = pending;
+            if (pending?.isUnder18) {
+              setAgeGateUnderageBlocked(true);
+              setAgeGateStatus('unconfirmed');
+            } else if (pending && !pending.isUnder18) {
+              setAgeGateStatus('confirmed');
+            } else {
+              setAgeGateStatus('unconfirmed');
             }
           }
           setServerSynced(true);
           return;
         }
 
+        if (res.status === 403) {
+          const data403 = await res.json().catch(() => ({}));
+          if (data403?.code === 'UNDER_18_BLOCKED' || data403?.underage_blocked) {
+            clearPendingGuestAge();
+            guestPendingDobRef.current = null;
+            setAgeGateUnderageBlocked(true);
+            setAgeGateSessionError(data403?.error || 'DARZONIQ AI is strictly for users 18 years or older.');
+            setAgeGateStatus('unconfirmed');
+            setServerSynced(true);
+            return;
+          }
+        }
+
         if (!res.ok) {
           if (user?.email && typeof user.analysesLeft !== 'number') {
             setMeError(`Unable to load credits from server (HTTP ${res.status}).`);
           }
+          // Fail-closed: never auto-confirm on error
+          setAgeGateStatus((prev) => (prev === 'confirmed' ? prev : 'unconfirmed'));
           setServerSynced(true);
           return;
         }
         const data = await res.json();
         if (!data?.authenticated || !data?.email) {
+          if (ageSaveInFlightRef.current) return;
           if (user?.email) {
-            if (!ageVerifiedServer) {
+            if (ageGateStatusRef.current !== 'confirmed') {
               setAgeGateSessionError('Session expired. Please sign out and sign in again.');
+              setAgeGateStatus('unconfirmed');
             } else {
               clearSession();
               setUser(null);
-              setAgeVerifiedServer(false);
+              const pending = guestPendingDobRef.current || loadPendingGuestAge();
+              setAgeGateStatus(pending && !pending.isUnder18 ? 'confirmed' : 'unconfirmed');
+            }
+          } else {
+            const pending = guestPendingDobRef.current || loadPendingGuestAge();
+            if (pending?.isUnder18) {
+              setAgeGateUnderageBlocked(true);
+              setAgeGateStatus('unconfirmed');
+            } else {
+              setAgeGateStatus(pending && !pending.isUnder18 ? 'confirmed' : 'unconfirmed');
             }
           }
           setServerSynced(true);
@@ -1851,14 +2011,24 @@ function AppContent() {
         const serverAgeConfirmedAt = data.ageConfirmedAt || null;
         const serverUnderageBlocked = Boolean(data.underage_blocked);
         const serverMarketingUnsubscribed = Boolean(data.marketing_unsubscribed);
-        const isServerAgeOk = Boolean(
-          typeof serverBirthYear === 'number' &&
-            serverBirthYear >= 1900 &&
-            Boolean(serverAgeConfirmedAt) &&
-            !serverUnderageBlocked &&
-            data.ageRequired !== true
-        );
-        setAgeVerifiedServer(isServerAgeOk);
+        const nextAgeStatus = resolveServerAgeGateStatus({
+          birthYear: serverBirthYear,
+          ageConfirmedAt: serverAgeConfirmedAt,
+          underageBlocked: serverUnderageBlocked,
+          ageRequired: data.ageRequired,
+        });
+        if (!ageSaveInFlightRef.current) {
+          if (nextAgeStatus === 'confirmed') {
+            clearPendingGuestAge();
+            guestPendingDobRef.current = null;
+            setAgeGateUnderageBlocked(false);
+            setAgeGateSessionError(null);
+            setAgeGateStatus('confirmed');
+          } else {
+            setAgeGateUnderageBlocked(serverUnderageBlocked);
+            setAgeGateStatus('unconfirmed');
+          }
+        }
 
         const changed =
           !user ||
@@ -2035,6 +2205,10 @@ function AppContent() {
       } catch {
         if (user?.email && typeof user.analysesLeft !== 'number') {
           setMeError('Network error loading account credits from server. Please retry.');
+        }
+        // Fail-closed: never auto-confirm on network failure
+        if (!ageSaveInFlightRef.current) {
+          setAgeGateStatus((prev) => (prev === 'confirmed' ? prev : 'unconfirmed'));
         }
       } finally {
         setServerSynced(true);
@@ -2229,7 +2403,7 @@ function AppContent() {
   if (isMaintenanceActive && route !== 'admin' && !isOwnerAdminEmail(user?.email)) {
     return (
       <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-6 text-center relative overflow-hidden select-none">
-        <CinematicSplash lang={lang} />
+        <CinematicSplash lang={lang} onComplete={handleSplashComplete} />
         <AmbientBackground />
         <div className="z-10 max-w-xl w-full p-10 rounded-3xl bg-zinc-950/90 border border-[#D4AF37]/40 shadow-[0_0_80px_rgba(212,175,55,0.18)] space-y-6">
           <div className="flex justify-center">
@@ -2817,11 +2991,109 @@ function AppContent() {
     );
   }
 
-  const isAgeGateRequired = Boolean(
-    user?.email &&
-      (!ageVerifiedServer || !user.birthYear || !user.ageConfirmedAt || user.underageBlocked)
-  );
-  const isTerminal = route === 'terminal' && !!user && !isAgeGateRequired;
+  // Strict Age Gate State Machine: unknown | unconfirmed | confirmed
+  // NEVER render homepage or terminal while status is unknown or unconfirmed!
+  if (ageGateStatus !== 'confirmed') {
+    const isAccountGate = Boolean(user?.email);
+    const pendingGuest = guestPendingDobRef.current || loadPendingGuestAge();
+    return (
+      <div className="min-h-screen bg-[#00020f] text-slate-100 relative overflow-hidden">
+        <CinematicSplash lang={lang} onComplete={handleSplashComplete} />
+        {ageGateStatus === 'unknown' ? (
+          <div
+            className="fixed inset-0 z-[9990] flex flex-col items-center justify-center bg-[#00020f] gap-4 p-6"
+            aria-busy="true"
+            aria-live="polite"
+          >
+            <img
+              src="/darzoniq-icon-v3-192.png"
+              alt="DARZONIQ AI"
+              className="h-14 w-14 rounded-2xl border border-[#D4AF37]/40 bg-[#00020f] object-contain p-1"
+            />
+            <Loader2 className="h-6 w-6 animate-spin text-[#D4AF37]" />
+            <p className="text-xs font-mono uppercase tracking-widest text-zinc-400">
+              {lang === 'ar' ? 'جاري التحقق...' : 'Verifying access...'}
+            </p>
+          </div>
+        ) : splashDone ? (
+          <>
+            <AgeTermsGateModal
+              mode={isAccountGate ? 'account' : 'guest'}
+              userEmail={user?.email || ''}
+              lang={lang}
+              initialDob={!isAccountGate && pendingGuest && !pendingGuest.isUnder18 ? pendingGuest.dob : ''}
+              initialUnderageBlocked={Boolean(user?.underageBlocked || ageGateUnderageBlocked)}
+              sessionError={ageGateSessionError}
+              onAccepted={({ acceptedAt, birthYear, ageConfirmedAt }) => {
+                if (!user) return;
+                const updated = {
+                  ...user,
+                  termsAcceptedAt: acceptedAt,
+                  ageConfirmed18Plus: true,
+                  birthYear,
+                  ageConfirmedAt,
+                  underageBlocked: false,
+                };
+                clearPendingGuestAge();
+                guestPendingDobRef.current = null;
+                setAgeGateUnderageBlocked(false);
+                setAgeGateSessionError(null);
+                setLegalOverlaySlug(null);
+                handleSaveUser(updated);
+                setAgeGateStatus('confirmed');
+                setSyncTrigger((t) => t + 1);
+              }}
+              onGuestAccepted={({ dob, birthYear, acceptedAt }) => {
+                const record: PendingGuestAge = { dob, birthYear, acceptedAt, isUnder18: false };
+                savePendingGuestAge(record);
+                guestPendingDobRef.current = record;
+                setAgeGateUnderageBlocked(false);
+                setAgeGateSessionError(null);
+                setLegalOverlaySlug(null);
+                setAgeGateStatus('confirmed');
+              }}
+              onGuestUnderageBlocked={({ dob, birthYear, acceptedAt }) => {
+                const record: PendingGuestAge = { dob, birthYear, acceptedAt, isUnder18: true };
+                savePendingGuestAge(record);
+                guestPendingDobRef.current = record;
+                setAgeGateUnderageBlocked(true);
+                setAgeGateStatus('unconfirmed');
+              }}
+              onOpenLegal={(slug) => setLegalOverlaySlug(slug)}
+              onSignOut={isAccountGate ? () => void handleSignOut() : undefined}
+            />
+            {legalOverlaySlug && (
+              <div className="fixed inset-0 z-[10060] overflow-y-auto bg-black/95 backdrop-blur-xl">
+                <div className="sticky top-0 z-10 flex items-center justify-between border-b border-white/10 bg-black/90 px-4 py-3 backdrop-blur-md">
+                  <span className="text-xs font-mono uppercase tracking-wider text-[#D4AF37]">
+                    {legalOverlaySlug === 'terms' ? 'Terms of Service' : 'Privacy Policy'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLegalOverlaySlug(null)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1.5 text-xs font-bold text-[#D4AF37] hover:bg-[#D4AF37]/20 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                    <span>{lang === 'ar' ? 'العودة للتأكيد' : 'Back to Confirmation'}</span>
+                  </button>
+                </div>
+                <LegalPages
+                  slug={legalOverlaySlug}
+                  pricingData={pricingData}
+                  onGoHome={() => setLegalOverlaySlug(null)}
+                  onNavigateLegal={(slug) => {
+                    if (slug === 'terms' || slug === 'privacy') setLegalOverlaySlug(slug);
+                  }}
+                />
+              </div>
+            )}
+          </>
+        ) : null}
+      </div>
+    );
+  }
+
+  const isTerminal = route === 'terminal' && !!user && ageGateStatus === 'confirmed';
 
   return (
     <>
@@ -2830,7 +3102,7 @@ function AppContent() {
           Maintenance ON - Admin bypass
         </div>
       )}
-      <CinematicSplash lang={lang} />
+      <CinematicSplash lang={lang} onComplete={handleSplashComplete} />
 
       {terminalToast && (
         <div id="terminalToast" className="fixed top-20 left-4 right-4 sm:left-auto sm:right-6 z-50 p-4 rounded-2xl bg-zinc-900 border border-[#D4AF37]/50 text-white text-xs font-mono shadow-[0_10px_35px_rgba(0,0,0,0.8)] animate-in fade-in slide-in-from-top-4 duration-200 flex items-center gap-2.5 backdrop-blur-xl">
@@ -2845,9 +3117,7 @@ function AppContent() {
         style={{ display: isTerminal ? 'block' : 'none' }}
         className="min-h-screen bg-black text-slate-100 selection:bg-[#D4AF37]/30 selection:text-white relative"
       >
-        {user && isAgeGateRequired ? (
-          <DashboardSkeleton label="Age verification required before accessing terminal..." />
-        ) : user && !serverSynced ? (
+        {user && !serverSynced ? (
           <DashboardSkeleton label="Loading Server License & Credits..." />
         ) : user && meError && typeof user.analysesLeft !== 'number' ? (
           <div className="min-h-screen bg-black text-white flex items-center justify-center p-6">
@@ -4670,30 +4940,7 @@ function AppContent() {
           </div>
         </div>
       )}
-      {isAgeGateRequired && user?.email && (
-        <AgeTermsGateModal
-          userEmail={user.email}
-          lang={lang}
-          initialUnderageBlocked={Boolean(user.underageBlocked)}
-          sessionError={ageGateSessionError}
-          onAccepted={({ acceptedAt, birthYear, ageConfirmedAt }) => {
-            const updated = {
-              ...user,
-              termsAcceptedAt: acceptedAt,
-              ageConfirmed18Plus: true,
-              birthYear,
-              ageConfirmedAt,
-              underageBlocked: false,
-            };
-            setAgeVerifiedServer(true);
-            setAgeGateSessionError(null);
-            handleSaveUser(updated);
-            setSyncTrigger((t) => t + 1);
-          }}
-          onOpenLegal={(slug) => navigateLegal(slug)}
-          onSignOut={() => void handleSignOut()}
-        />
-      )}
+
       <CookieConsentBanner lang={lang} onOpenPrivacy={() => navigateLegal('privacy')} />
       <IOSInstallBanner lang={lang} />
     </>

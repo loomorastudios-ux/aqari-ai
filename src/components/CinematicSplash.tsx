@@ -1,13 +1,24 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 
 interface CinematicSplashProps {
   lang?: 'en' | 'ar';
+  onComplete?: () => void;
 }
 
 const SPLASH_SESSION_KEY = 'darzoniq_splash_seen_v3';
 const LETTERS = ['D', 'A', 'R', 'Z', 'O', 'N', 'I', 'Q'];
 
-export const CinematicSplash: React.FC<CinematicSplashProps> = ({ lang = 'en' }) => {
+export const CinematicSplash: React.FC<CinematicSplashProps> = ({ lang = 'en', onComplete }) => {
+  const completedRef = useRef(false);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+
+  const fireComplete = useCallback(() => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    onCompleteRef.current?.();
+  }, []);
+
   const [visible, setVisible] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -29,11 +40,15 @@ export const CinematicSplash: React.FC<CinematicSplashProps> = ({ lang = 'en' })
     } catch {}
     window.setTimeout(() => {
       setVisible(false);
+      fireComplete();
     }, 360);
-  }, []);
+  }, [fireComplete]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      fireComplete();
+      return;
+    }
     try {
       sessionStorage.setItem(SPLASH_SESSION_KEY, '1');
     } catch {}
@@ -51,7 +66,7 @@ export const CinematicSplash: React.FC<CinematicSplashProps> = ({ lang = 'en' })
       window.clearTimeout(exitTimer);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [visible, dismiss]);
+  }, [visible, dismiss, fireComplete]);
 
   if (!visible) return null;
 
